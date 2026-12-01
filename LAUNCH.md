@@ -538,3 +538,292 @@ coming, authenticated with HMAC over device id, timestamp and nonce. Telegram
 is still the interface that exists today.
 ```
 
+# v0.3.0 launch copy
+
+**Post only once the builds in [docs/BUILDING-THE-APP.md](docs/BUILDING-THE-APP.md) exist; drop any store line whose link does not exist yet.**
+
+This release adds a phone interface to the daemon, not a replacement for
+Telegram. Keep the early-beta caveats. Start with the X thread, then Show HN
+the next day, then Reddit a day later. Use the build guide for anyone who wants
+to try it; replace link placeholders only with working links.
+
+**Links:**
+
+- repo: https://github.com/ankithm-113/vigyl
+- build guide: https://github.com/ankithm-113/vigyl/blob/main/docs/BUILDING-THE-APP.md
+- demo: [demo link]
+- Android sideload: [APK link]
+- iOS testing (if available): [TestFlight link]
+- Google Play testing (if available): [Play Store link]
+
+---
+
+## 1. X / Twitter — thread of 5
+
+Post 1 — attach a screen recording of the CMD and AGENTS tabs:
+
+```
+Vigyl v0.3.0 adds an iOS and Android app alongside Telegram.
+
+Type "run the tests" from your phone and follow the output. The daemon still runs on your own machine, with your own model key.
+
+Free, open source, AGPL-3.0.
+```
+
+Post 2:
+
+```
+Four tabs: CMD for commands and approvals, AGENTS for the four agents' actual state, HISTORY for past commands and SERVERS for switching between machines.
+
+The agent view comes from actual daemon events.
+```
+
+Post 3:
+
+```
+Destructive commands stop and show the exact command before you approve.
+
+Face ID or fingerprint, with passcode fallback. No screen lock means no prompt. Deny never prompts.
+
+The approval expires on the daemon's clock.
+```
+
+Post 4:
+
+```
+A limit worth being explicit about: the connection is plain WebSocket, not TLS. Use trusted Wi-Fi or a VPN.
+
+Notifications for approvals, failures and successful heals are local. They work while the app is open or in the background, not fully closed.
+```
+
+Post 5:
+
+```
+Early beta. Build it yourself with EAS, or try the Android APK.
+
+Android: [APK link]
+iOS: [TestFlight link]
+Google Play: [Play Store link]
+
+The code and build guide:
+https://github.com/ankithm-113/vigyl
+```
+
+---
+
+## 2. Hacker News — Show HN
+
+Submit the repo at <https://news.ycombinator.com/submit> once there is a
+working build people can try.
+
+**Title:**
+
+```
+Show HN: Vigyl, a self-hosted server companion for iOS and Android
+```
+
+**URL:**
+
+```
+https://github.com/ankithm-113/vigyl
+```
+
+**First comment:**
+
+```
+I started Vigyl as a way to run commands on my own machine from Telegram.
+v0.3.0 adds a mobile app (Expo SDK 58 / React Native). Telegram still works.
+The daemon runs on your machine with your OpenAI or Anthropic key.
+
+A command's output streams into CMD. The AGENTS tab is the Digital Twin:
+the Supervisor, Machine Peer, Monitor and MCP Guy each report their actual
+state from daemon events. HISTORY shows past commands and SERVERS lets you
+switch between machines.
+
+The failed-build loop from v0.1.0 is still there. Classify the error, let
+the model write a patch, retry up to three times. The classifier uses eight
+types of failure and a regex rule engine; the cloud model only classifies
+failures the rules cannot name. The rules take about 1.5 ms and got every
+case in our benchmark corpus right, not every possible build failure.
+There is no local model in the loop. Firebase, GitHub and Postgres are
+available through MCP, read-only by default with approval for actions.
+
+Destructive commands pause on an approval showing exactly what will run.
+Approve asks for biometrics or device passcode if configured; deny and
+phones with no screen lock do not prompt. An expired approval is not sent.
+
+The app signs its WebSocket connection using HMAC-SHA256. The pairing
+secret stays in the phone's secure storage. This authenticates the client,
+but the connection is not encrypted: use trusted Wi-Fi or a VPN. The daemon
+binds localhost by default. Local notifications work while the app is open
+or in the background, not once it is fully closed.
+
+This is free, AGPL-3.0 and still an early beta. Build it with EAS:
+Android can be sideloaded; iPhone device builds require a paid Apple
+Developer account. Expo Go works for testing except Face ID.
+
+Build guide:
+https://github.com/ankithm-113/vigyl/blob/main/docs/BUILDING-THE-APP.md
+
+Demo: [demo link]
+Android APK: [APK link]
+TestFlight: [TestFlight link]
+Google Play: [Play Store link]
+
+I'd like feedback on whether the agent view actually helps explain what
+the daemon is doing, and what you tried that did not work.
+```
+
+---
+
+## 3. Reddit — r/selfhosted
+
+The self-hosted daemon is the story here, not the app's framework. As with
+v0.2.0, hold this draft if the sub's current rules do not allow an early beta;
+do not describe it as production-ready to get it posted.
+
+**Title:**
+
+```
+Vigyl v0.3.0: a phone interface for a daemon running on your own server
+```
+
+**Body:**
+
+```
+I've been building Vigyl, a self-hosted daemon that takes commands in plain
+English and streams their output. It used to have a Telegram interface only.
+Now there is an iOS and Android app as well, and Telegram still works.
+
+The four tabs cover commands and approvals, the live state of the daemon's
+four agents, command history and switching between servers. Destructive
+commands ask first and show the exact command; approval prompts for
+biometrics or passcode when the phone has a screen lock.
+
+There is no hosted backend to sign up for. You run the daemon on your
+machine with your own OpenAI or Anthropic key. Pairing uses a device ID and
+secret stored in the phone's secure storage. The connection signs in with
+HMAC, but it is plain WebSocket, not TLS. Use a trusted home network or VPN.
+
+Notifications are generated on the phone, not pushed through a server.
+They work while the app is open or in the background, not fully closed.
+
+It's free, AGPL-3.0 and an early beta. Android APKs can be sideloaded;
+you can also build it yourself with EAS.
+
+Repo: https://github.com/ankithm-113/vigyl
+Android: [APK link]
+TestFlight: [TestFlight link]
+Google Play: [Play Store link]
+
+For those who manage a home server from a phone: what would you want to
+see before trusting this on your own machine?
+```
+
+---
+
+## 4. Reddit — r/reactnative
+
+Choose r/reactnative rather than r/devops this time: the new work is the
+Expo app and how it presents real daemon state. Check the current posting
+rules before submitting.
+
+**Title:**
+
+```
+An Expo SDK 58 app for a self-hosted daemon: live output, real agent state and local notifications
+```
+
+**Body:**
+
+```
+I've added a React Native / Expo SDK 58 app to Vigyl, a self-hosted daemon
+that already had a Telegram interface.
+
+The part I wanted to get right was the Digital Twin tab. Rather than
+animate four agents on a timer, it shows the state the daemon actually
+reports. CMD streams output and handles approvals, HISTORY lets you expand
+past output, and SERVERS switches between machines.
+
+For destructive commands, the phone shows the exact command and asks for
+Face ID or fingerprint on approval, with passcode fallback. If the phone
+has no screen lock, approving does not prompt. Denying never prompts.
+An approval can expire while the biometric prompt is open; the app does
+not send the expired approval.
+
+Notifications are local and deduplicated across reconnects. They work
+while the app is open or in the background, not fully closed. There is no
+push token. The device secret lives in SecureStore; the WebSocket connection
+is signed with HMAC but not encrypted, so it is for trusted networks or VPNs.
+
+The code is AGPL-3.0. This is an early beta. Expo Go works for testing
+except Face ID; a native iPhone build requires a paid Apple Developer
+account. Android can be built as an APK and sideloaded.
+
+Repo: https://github.com/ankithm-113/vigyl
+Demo: [demo link]
+
+I'm interested in how others present live backend state on a phone,
+especially when a connection will drop and reconnect.
+```
+
+---
+
+## 5. Answers to have ready
+
+**"Why no TLS?"**
+
+```
+TLS has not shipped; this release is intended for trusted networks or VPNs.
+The connection is plain ws://. HMAC authenticates a device;
+it does not encrypt the traffic. The daemon binds 127.0.0.1 by default and
+warns when bound elsewhere. The app asks before connecting to a non-local
+host, once per server and host. Use it on trusted home Wi-Fi or a VPN such
+as Tailscale, not over the public internet. This is a real limitation,
+not something authentication makes safe.
+```
+
+**"Why not Phi-3 or another small local model?"**
+
+```
+I tried that in v0.2.0. The small local models scored 36% on the benchmark
+cases that mattered and took 10-50 seconds per call; Phi-3 itself could
+not complete the experiment on the test machine. The rule engine now
+classifies the whole benchmark corpus correctly in about 1.5 ms. That is
+a result on that corpus, not a promise of perfect accuracy. The cloud
+model handles classification when the rules cannot. @vigylx/slm still
+exists as an experiment, but no local model is in the loop.
+```
+
+**"Why local notifications only? Can I close the app?"**
+
+```
+The events already arrive from your own daemon. The app turns those into
+local notifications without a push service or push token. You get an
+alert once for an approval request, failed command or successful self-heal
+while the app is open or in the background. If the app is fully closed,
+you will not get an alert. Remote push is not in this release.
+```
+
+**"What if my phone has no screen lock?"**
+
+```
+The daemon still requires approval for destructive commands, and you
+still see the exact command and must tap Approve. Without a device screen
+lock there is no biometric or passcode prompt, so someone with access
+to your unlocked phone could approve. Set a screen lock. Deny never asks
+for biometrics, and an expired approval is not sent.
+```
+
+**"Is it on the stores?"**
+
+```
+Not yet. You can build the app yourself using docs/BUILDING-THE-APP.md.
+Android APKs can be sideloaded. Native iPhone device builds need a paid
+Apple Developer account; Expo Go works for testing except Face ID.
+TestFlight and Google Play distribution are separate from building.
+```
+
+Update this last answer if distribution actually goes live; use the verified
+link and say whether it is a testing track or a public store release.
+
