@@ -1,0 +1,391 @@
+import { test, type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { EventEmitter } from 'eventemitter3';
+import { WebSocket } from 'ws';
+import { VigylWebSocketServer, addDevice, type WsServerOptions } from '@vigylx/daemon';
+import { WorkspaceStorage, type KeyValueStore, type Workspace } from './storage';
+import { VIGYLWSClient, type SentRequest, type WebSocketConstructor } from './wsClient';
+import { CONNECTION_LOST, createConnectionController, type ClientLike } from './connectionController';
+import { createWorkspaceStore } from '../stores/workspaceStore';
+import { createCommandStore } from '../stores/commandStore';
+import { createConnectionStore } from '../stores/connectionStore';
+
+const nodeRandom = (n: number) => new Uint8Array(randomBytes(n));
+const TIMEOUT = 15_000;
+
+class MemoryStore implements KeyValueStore {
+  readonly values = new Map<string, string>();
+  async getItemAsync(key: string) { return this.values.get(key) ?? null; }
+  async setItemAsync(key: string, value: string) { this.values.set(key, value); }
+  async deleteItemAsync(key: string) { this.values.delete(key); }
+}
+
+async function waitFor(check: () => boolean, what: string, ms = 5_000): Promise<void> {
+  const until = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > until) throw new Error('timed out waiting for ' + what);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function stores() {
+  const storage = new WorkspaceStorage(new MemoryStore());
+  return {
+    storage,
+    workspaces: createWorkspaceStore(storage),
+    commands: createCommandStore(),
+    connection: createConnectionStore(),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// The whole Week 1 loop, against the real daemon WebSocket server
+// ---------------------------------------------------------------------------
+
+async function realDaemon(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'vigyl-controller-test-'));
+  const device = await addDevice(root);
+  const options: WsServerOptions = { workspaceRoot: root, port: 0 };
+  const denied: string[] = [];
+  const server = new VigylWebSocketServer(
+    {
+      async handleCommand(text, progress) {
+        progress('Working on ' + text);
+        if (text === 'clean up the build folder') {
+          return {
+            status: 'approval_required',
+            approvalId: 'approval-' + Math.random().toString(16).slice(2),
+            command: 'rm -rf build',
+            description: 'Delete the build folder.',
+            reasons: ['matches rule: rm -rf'],
+            expiresAt: Date.now() + 5 * 60_000,
+          };
+        }
+        if (text === 'wait for ever') return new Promise(() => undefined);
+        progress('Still working');
+        return { status: 'completed', description: 'Finished ' + text };
+      },
+      async approve(_id, progress) {
+        progress('Running rm -rf build');
+        return { status: 'completed', description: 'Build folder removed.' };
+      },
+      deny(id) {
+        denied.push(id);
+        return true;
+      },
+    },
+    options,
+  );
+  let running = false;
+  t.after(async () => {
+    if (running) await server.stop();
+    await rm(root, { recursive: true, force: true });
+  });
+  const port = await server.start();
+  running = true;
+  options.port = port;
+  return {
+    device,
+    port,
+    denied,
+    restart: async () => {
+      await server.stop();
+      running = false;
+      await server.start();
+      running = true;
+    },
+  };
+}
+
+function controllerFor(t: TestContext, s: ReturnType<typeof stores>) {
+  const controller = createConnectionController({
+    workspaces: s.workspaces,
+    commands: s.commands,
+    connection: s.connection,
+    createClient: (workspace, getCredentials) =>
+      new VIGYLWSClient(workspace, {
+        getCredentials,
+        randomBytes: nodeRandom,
+        WebSocketImpl: WebSocket as unknown as WebSocketConstructor,
+      }),
+  });
+  t.after(() => controller.dispose());
+  return controller;
+}
+
+test('the Week 1 loop: add a server, connect, run, approve, deny', { timeout: TIMEOUT }, async (t) => {
+  const daemon = await realDaemon(t);
+  const s = stores();
+  const controller = controllerFor(t, s);
+
+  // Add the server with its secret, as the SERVERS tab will, then reload.
+  const workspace: Workspace = { id: 'office', name: 'Office', host: '127.0.0.1', port: daemon.port, deviceId: daemon.device.deviceId };
+  await s.workspaces.getState().addWorkspace(workspace, daemon.device.secret);
+  await s.workspaces.getState().load();
+  assert.equal(JSON.stringify(s.workspaces.getState()).includes(daemon.device.secret), false);
+
+  await waitFor(() => s.connection.getState().status === 'connected', 'connected');
+  assert.ok(Math.abs(s.connection.getState().serverNow() - Date.now()) < 5_000, 'clock offset from the daemon hello');
+
+  // A plain command: progress then the result, on its own entry.
+  const id = controller.send('npm test');
+  await waitFor(() => s.commands.getState().commands.find((e) => e.id === id)?.status === 'success', 'success');
+  const done = s.commands.getState().commands.find((e) => e.id === id)!;
+  assert.deepEqual(done.output, ['Working on npm test', 'Still working']);
+  assert.equal(done.message, 'Finished npm test');
+
+  // A command that needs approval: the daemon's exact command reaches the entry.
+  const risky = controller.send('clean up the build folder');
+  await waitFor(() => s.commands.getState().commands.find((e) => e.id === risky)?.status === 'awaiting_approval', 'approval');
+  const waiting = s.commands.getState().commands.find((e) => e.id === risky)!;
+  assert.equal(waiting.approval?.command, 'rm -rf build');
+  assert.ok((waiting.approval?.expiresAt ?? 0) > Date.now());
+
+  // Approve: the approved run's progress and result land on the ORIGINAL entry.
+  controller.approve(risky, waiting.approval!.approvalId);
+  assert.equal(s.commands.getState().commands.find((e) => e.id === risky)?.approval?.decision, 'approved');
+  await waitFor(() => s.commands.getState().commands.find((e) => e.id === risky)?.status === 'success', 'approved run');
+  const approved = s.commands.getState().commands.find((e) => e.id === risky)!;
+  assert.ok(approved.output.includes('Running rm -rf build'));
+  assert.equal(approved.message, 'Build folder removed.');
+
+  // Deny: ends as denied, never as a success.
+  const second = controller.send('clean up the build folder');
+  await waitFor(() => s.commands.getState().commands.find((e) => e.id === second)?.status === 'awaiting_approval', 'second approval');
+  const secondApproval = s.commands.getState().commands.find((e) => e.id === second)!.approval!;
+  controller.deny(second, secondApproval.approvalId);
+  await waitFor(() => s.commands.getState().commands.find((e) => e.id === second)?.message === 'Denied.', 'denied reply');
+  assert.equal(s.commands.getState().commands.find((e) => e.id === second)?.status, 'denied');
+  assert.deepEqual(daemon.denied, [secondApproval.approvalId]);
+});
+
+test('a daemon restart closes unanswered commands but keeps approvals waiting', { timeout: TIMEOUT }, async (t) => {
+  const daemon = await realDaemon(t);
+  const s = stores();
+  const controller = controllerFor(t, s);
+  await s.workspaces.getState().addWorkspace(
+    { id: 'office', name: 'Office', host: '127.0.0.1', port: daemon.port, deviceId: daemon.device.deviceId },
+    daemon.device.secret,
+  );
+  await waitFor(() => s.connection.getState().status === 'connected', 'connected');
+
+  const risky = controller.send('clean up the build folder');
+  await waitFor(() => s.commands.getState().commands.find((e) => e.id === risky)?.status === 'awaiting_approval', 'approval');
+  const hanging = controller.send('wait for ever');
+  await waitFor(() => s.commands.getState().commands.find((e) => e.id === hanging)?.status === 'streaming', 'streaming');
+
+  await daemon.restart();
+  // Wait for the drop itself; 'connected' is still true until the client notices.
+  await waitFor(() => s.connection.getState().status === 'reconnecting', 'reconnecting');
+  await waitFor(() => s.connection.getState().status === 'connected', 'reconnected', 10_000);
+
+  const after = s.commands.getState().commands;
+  assert.equal(after.find((e) => e.id === hanging)?.status, 'error');
+  assert.equal(after.find((e) => e.id === hanging)?.message, CONNECTION_LOST);
+  assert.deepEqual(after.find((e) => e.id === hanging)?.output, ['Working on wait for ever']);
+  assert.equal(after.find((e) => e.id === risky)?.status, 'awaiting_approval');
+});
+
+test('a wrong secret ends unauthorized and does not retry', { timeout: TIMEOUT }, async (t) => {
+  const daemon = await realDaemon(t);
+  const s = stores();
+  let clients = 0;
+  const controller = createConnectionController({
+    workspaces: s.workspaces,
+    commands: s.commands,
+    connection: s.connection,
+    createClient: (workspace, getCredentials) => {
+      clients++;
+      return new VIGYLWSClient(workspace, { getCredentials, randomBytes: nodeRandom, WebSocketImpl: WebSocket as unknown as WebSocketConstructor });
+    },
+  });
+  t.after(() => controller.dispose());
+  await s.workspaces.getState().addWorkspace(
+    { id: 'office', name: 'Office', host: '127.0.0.1', port: daemon.port, deviceId: daemon.device.deviceId },
+    'not-the-secret',
+  );
+  await waitFor(() => s.connection.getState().status === 'unauthorized', 'unauthorized');
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  assert.equal(s.connection.getState().status, 'unauthorized');
+  assert.equal(clients, 1);
+  assert.throws(() => controller.send('npm test'), /Not connected/);
+});
+
+// ---------------------------------------------------------------------------
+// Lifecycle rules, with a fake client
+// ---------------------------------------------------------------------------
+
+class FakeClient extends EventEmitter {
+  disconnected = false;
+  sent: { type: string; id: string; arg: string }[] = [];
+  private seq = 0;
+  constructor(readonly workspace: Workspace) { super(); }
+  connect() { return Promise.resolve(); }
+  disconnect() { this.disconnected = true; }
+  private request(type: string, arg: string, beforeSend?: (id: string) => void): SentRequest {
+    const id = this.workspace.id + '-' + type + '-' + ++this.seq;
+    beforeSend?.(id);
+    this.sent.push({ type, id, arg });
+    return { id, result: new Promise(() => undefined) };
+  }
+  command(text: string, beforeSend?: (id: string) => void) { return this.request('command', text, beforeSend); }
+  approve(approvalId: string, beforeSend?: (id: string) => void) { return this.request('approve', approvalId, beforeSend); }
+  deny(approvalId: string, beforeSend?: (id: string) => void) { return this.request('deny', approvalId, beforeSend); }
+}
+
+function fakeSetup() {
+  const s = stores();
+  const clients: FakeClient[] = [];
+  const controller = createConnectionController({
+    workspaces: s.workspaces,
+    commands: s.commands,
+    connection: s.connection,
+    createClient: (workspace) => {
+      const client = new FakeClient(workspace);
+      clients.push(client);
+      return client as unknown as ClientLike;
+    },
+  });
+  return { ...s, clients, controller };
+}
+
+const office: Workspace = { id: 'office', name: 'Office', host: 'office.local', port: 8472, deviceId: 'device-1' };
+const home: Workspace = { id: 'home', name: 'Home', host: 'home.local', port: 8472, deviceId: 'device-2' };
+
+test('switching workspace detaches the old client, so its late events land nowhere', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const first = f.clients[0]!;
+  first.emit('connected');
+  const id = f.controller.send('npm test');
+
+  await f.workspaces.getState().addWorkspace(home, 's2');
+  assert.equal(f.workspaces.getState().activeId, 'home');
+  assert.equal(first.disconnected, true);
+  assert.equal(f.clients.length, 2);
+
+  first.emit('progress', { id, type: 'progress', payload: { message: 'late' } });
+  first.emit('connected');
+  assert.equal(f.connection.getState().status, 'connecting');
+  assert.deepEqual(f.commands.getState().commands, []);
+});
+
+test("changing the active server's host makes a new client and closes unanswered commands", async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  f.clients[0]!.emit('connected');
+  const id = f.controller.send('npm test');
+  f.clients[0]!.emit('progress', { id, type: 'progress', payload: { message: 'half way' } });
+
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local' }, 's1');
+  assert.equal(f.clients.length, 2);
+  assert.equal(f.clients[0]!.disconnected, true);
+  const entry = f.commands.getState().commands.find((e) => e.id === id)!;
+  assert.equal(entry.status, 'error');
+  assert.deepEqual(entry.output, ['half way']);
+});
+
+test('the request id is registered before the frame is sent', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const client = f.clients[0]!;
+  client.emit('connected');
+  const original = client.command.bind(client);
+  let seenAtSend = false;
+  client.command = (text: string, beforeSend?: (id: string) => void) =>
+    original(text, (id) => {
+      beforeSend?.(id);
+      seenAtSend = f.commands.getState().commands.some((e) => e.id === id);
+    });
+  f.controller.send('npm test');
+  assert.equal(seenAtSend, true);
+});
+
+test('a decision is recorded on tap and linked to the original entry', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const client = f.clients[0]!;
+  client.emit('connected');
+  const id = f.controller.send('clean up');
+  client.emit('hitl_request', { id, type: 'hitl_request', payload: { message: 'Delete?', approvalId: 'a-1', reasons: [], command: 'rm -rf build' } });
+
+  const approveId = f.controller.approve(id, 'a-1');
+  const entry = f.commands.getState().commands.find((e) => e.id === id)!;
+  assert.equal(entry.approval?.decision, 'approved');
+  assert.equal(entry.status, 'pending');
+  assert.deepEqual(client.sent.at(-1), { type: 'approve', id: approveId, arg: 'a-1' });
+
+  client.emit('progress', { id: approveId, type: 'progress', payload: { message: 'running' } });
+  assert.deepEqual(f.commands.getState().commands.find((e) => e.id === id)?.output, ['running']);
+});
+
+test('status follows the client: connecting, connected, reconnecting, unauthorized, and idle on dispose', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const client = f.clients[0]!;
+  assert.equal(f.connection.getState().status, 'connecting');
+  client.emit('connected');
+  assert.equal(f.connection.getState().status, 'connected');
+  client.emit('hello', { id: 'system', type: 'hello', payload: { message: 'hi', serverTime: Date.now() + 60_000 } });
+  assert.ok(f.connection.getState().clockOffsetMs > 50_000);
+  client.emit('disconnected');
+  assert.equal(f.connection.getState().status, 'reconnecting');
+  client.emit('unauthorized');
+  assert.equal(f.connection.getState().status, 'unauthorized');
+  f.controller.dispose();
+  assert.equal(f.connection.getState().status, 'idle');
+  assert.equal(client.disconnected, true);
+});
+
+test('removing the last workspace clears every scope', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  f.clients[0]!.emit('connected');
+  f.controller.send('npm test');
+  await f.workspaces.getState().removeWorkspace('office');
+  assert.equal(f.clients[0]!.disconnected, true);
+  assert.equal(f.connection.getState().workspaceId, null);
+  assert.equal(f.connection.getState().status, 'idle');
+  assert.equal(f.commands.getState().workspaceId, null);
+  assert.deepEqual(f.commands.getState().commands, []);
+});
+
+test('the old client is detached on a switch: it keeps no listeners', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const first = f.clients[0]!;
+  assert.ok(first.listenerCount('progress') > 0);
+  await f.workspaces.getState().addWorkspace(home, 's2');
+  for (const event of ['connected', 'disconnected', 'unauthorized', 'hello', 'progress', 'success', 'error', 'hitl_request', 'agent_state']) {
+    assert.equal(first.listenerCount(event), 0, event);
+  }
+});
+
+test('even a client that cannot be detached cannot write after its token is replaced', async () => {
+  // The token check on its own, without detachment helping: a client whose
+  // removeAllListeners does nothing keeps firing into the controller.
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const first = f.clients[0]!;
+  first.removeAllListeners = (() => first) as typeof first.removeAllListeners;
+  first.emit('connected');
+  const id = f.controller.send('npm test');
+
+  // Same workspace, new host: the entry stays (closed as an error), so a late
+  // event for its id would land if the token check were missing.
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local' }, 's1');
+  first.emit('progress', { id, type: 'progress', payload: { message: 'late' } });
+  first.emit('success', { id, type: 'success', payload: { message: 'late success' } });
+  first.emit('connected');
+  first.emit('agent_state', { id: 'agent_state', type: 'agent_state', payload: { supervisor: 'routing', machinePeer: 'executing', monitor: 'watching', mcpGuy: 'idle' } });
+
+  const entry = f.commands.getState().commands.find((e) => e.id === id)!;
+  assert.equal(entry.status, 'error');
+  assert.deepEqual(entry.output, []);
+  assert.equal(f.connection.getState().status, 'connecting');
+  assert.equal(f.connection.getState().agentState.machinePeer, 'idle');
+});
