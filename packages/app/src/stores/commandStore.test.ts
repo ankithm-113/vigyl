@@ -78,11 +78,27 @@ test('linked deny request records denial and the daemon response', () => {
   state.markAwaitingApproval('request-A', approval);
   state.linkRequest('request-D', 'request-A');
   state.recordApprovalDecision('request-D', 'denied');
-  state.setStatus('request-D', 'error', 'Denied');
+  // What the daemon really sends for a successful deny (ws-server.ts): a
+  // `success` event saying "Denied.". Found in review: the entry ended up
+  // with status 'success', so a command the user refused showed a green tick.
+  state.setStatus('request-D', 'success', 'Denied.');
   const entry = store.getState().commands[0]!;
   assert.equal(entry.approval?.decision, 'denied');
-  assert.equal(entry.message, 'Denied');
+  assert.equal(entry.message, 'Denied.');
+  assert.equal(entry.status, 'denied');
+});
+
+test('a deny the daemon could not apply is reported as an error', () => {
+  const store = setup();
+  const state = store.getState();
+  state.addCommand('build project', 'request-A');
+  state.markAwaitingApproval('request-A', approval);
+  state.linkRequest('request-D', 'request-A');
+  state.recordApprovalDecision('request-D', 'denied');
+  state.setStatus('request-D', 'error', 'That approval is not waiting any more.');
+  const entry = store.getState().commands[0]!;
   assert.equal(entry.status, 'error');
+  assert.equal(entry.message, 'That approval is not waiting any more.');
 });
 
 test('a second approval request received under a linked ID replaces the old metadata', () => {

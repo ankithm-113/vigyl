@@ -12,7 +12,7 @@ export interface CommandEntry {
   id: string;
   text: string;
   output: string[];
-  status: 'pending' | 'streaming' | 'success' | 'error' | 'awaiting_approval';
+  status: 'pending' | 'streaming' | 'success' | 'error' | 'awaiting_approval' | 'denied';
   timestamp: Date;
   message?: string;
   approval?: ApprovalMetadata & { decision?: ApprovalDecision };
@@ -88,11 +88,18 @@ export function createCommandStore() {
 
       recordApprovalDecision: (requestId, decision) => update(requestId, command => command.approval ? {
         ...command,
-        status: command.status === 'awaiting_approval' ? 'pending' : command.status,
+        status: command.status !== 'awaiting_approval' ? command.status : decision === 'denied' ? 'denied' : 'pending',
         approval: { ...command.approval, decision },
       } : command),
 
-      setStatus: (requestId, status, message) => update(requestId, command => ({ ...command, status, message })),
+      // The daemon confirms a deny with a `success` event ("Denied."). That
+      // success belongs to the deny, not the command, so it must not turn a
+      // refused command into a green tick. A failed deny still shows as an error.
+      setStatus: (requestId, status, message) => update(requestId, command => ({
+        ...command,
+        status: command.status === 'denied' && status === 'success' ? 'denied' : status,
+        message,
+      })),
 
       clear: () => {
         links.clear();
