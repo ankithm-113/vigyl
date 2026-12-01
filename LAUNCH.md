@@ -641,10 +641,11 @@ state from daemon events. HISTORY shows past commands and SERVERS lets you
 switch between machines.
 
 The failed-build loop from v0.1.0 is still there. Classify the error, let
-the model write a patch, retry up to three times. The classifier uses eight
-types of failure and a regex rule engine; the cloud model only classifies
-failures the rules cannot name. The rules take about 1.5 ms and got every
-case in our benchmark corpus right, not every possible build failure.
+the model write a patch, retry up to three times. The classifier is a
+regex rule engine with nine failure types; the cloud model only classifies
+failures the rules cannot name. The rules answer all 20 cases in our
+benchmark corpus correctly, in about 67 microseconds each. That is our
+corpus, not every possible build failure.
 There is no local model in the loop. Firebase, GitHub and Postgres are
 available through MCP, read-only by default with approval for actions.
 
@@ -786,10 +787,10 @@ not something authentication makes safe.
 **"Why not Phi-3 or another small local model?"**
 
 ```
-I tried that in v0.2.0. The small local models scored 36% on the benchmark
-cases that mattered and took 10-50 seconds per call; Phi-3 itself could
-not complete the experiment on the test machine. The rule engine now
-classifies the whole benchmark corpus correctly in about 1.5 ms. That is
+I tried that in v0.2.0. The small local models scored 36% on the cases
+the rules could not yet answer and took 10-50 seconds per call; Phi-3 mini
+could not run on the 8 GB test machine. The widened rules now answer all
+20 cases in the benchmark corpus correctly, in about 67 microseconds. That is
 a result on that corpus, not a promise of perfect accuracy. The cloud
 model handles classification when the rules cannot. @vigylx/slm still
 exists as an experiment, but no local model is in the loop.
