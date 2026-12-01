@@ -12,7 +12,8 @@
     "start": "expo start",
     "android": "expo start --android",
     "ios": "expo start --ios",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "test": "node -e \"require('fs').rmSync('test-dist',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test --test-force-exit \"test-dist/**/*.test.js\""
   },
   "dependencies": {
     "@expo-google-fonts/space-mono": "^0.4.2",
@@ -43,6 +44,7 @@
   },
   "devDependencies": {
     "@types/react": "~19.3.0",
+    "@vigylx/daemon": "0.2.0",
     "typescript": "~6.0.3"
   }
 }
