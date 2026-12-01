@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventEmitter } from 'eventemitter3';
 import { WebSocket } from 'ws';
-import { VigylWebSocketServer, addDevice, type WsServerOptions } from '@vigylx/daemon';
+import { AgentStateTracker, VigylWebSocketServer, addDevice, type WsServerOptions } from '@vigylx/daemon';
 import { WorkspaceStorage, type KeyValueStore, type Workspace } from './storage';
 import { VIGYLWSClient, type SentRequest, type WebSocketConstructor } from './wsClient';
 import { CONNECTION_LOST, createConnectionController, type ClientLike } from './connectionController';
@@ -481,4 +481,40 @@ test('a busy daemon refusing an approval leaves the approval waiting, not hidden
   assert.equal(entry.approval?.approvalId, 'a-1');
   assert.equal(entry.approval?.decision, undefined);
   assert.equal(entry.approval?.command, 'rm -rf build');
+});
+
+test('the daemon agent_state reaches the pipeline store, starting from the state at connect', { timeout: TIMEOUT }, async (t) => {
+  // The cross-package contract: what ws-server.ts broadcasts is exactly what
+  // the app's parser and connection store accept.
+  const root = await mkdtemp(join(tmpdir(), 'vigyl-agents-app-'));
+  const device = await addDevice(root);
+  const agents = new AgentStateTracker();
+  agents.set({ machinePeer: 'executing' });
+  const server = new VigylWebSocketServer(
+    {
+      async handleCommand() { return { status: 'completed', description: 'ok' }; },
+      async approve() { return { status: 'completed', description: 'ok' }; },
+      deny() { return false; },
+      agentState: agents,
+    },
+    { workspaceRoot: root, port: 0 },
+  );
+  const port = await server.start();
+  t.after(async () => {
+    await server.stop();
+    agents.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  const s = stores();
+  controllerFor(t, s);
+  await s.workspaces.getState().addWorkspace({ id: 'office', name: 'Office', host: '127.0.0.1', port, deviceId: device.deviceId }, device.secret);
+  await waitFor(() => s.connection.getState().agentState.machinePeer === 'executing', 'the state at connect');
+
+  agents.set({ supervisor: 'parsing', machinePeer: 'idle', monitor: 'watching' });
+  await waitFor(() => s.connection.getState().agentState.supervisor === 'parsing', 'a broadcast change');
+  assert.deepEqual(s.connection.getState().agentState, { supervisor: 'parsing', machinePeer: 'idle', monitor: 'watching', mcpGuy: 'idle' });
+
+  agents.reset();
+  await waitFor(() => Object.values(s.connection.getState().agentState).every((v) => v === 'idle'), 'back to idle');
 });
