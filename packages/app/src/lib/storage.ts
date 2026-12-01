@@ -58,15 +58,29 @@ export class WorkspaceStorage {
   private async readList(): Promise<Workspace[]> {
     const raw = await this.store.getItemAsync(WORKSPACES_KEY);
     if (raw === null) return [];
+    let parsed: unknown;
     try {
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) return [];
-      const list = parsed.map(validateWorkspace);
-      if (new Set(list.map(workspace => workspace.id)).size !== list.length) return [];
-      return list;
+      parsed = JSON.parse(raw);
     } catch {
       return [];
     }
+    if (!Array.isArray(parsed)) return [];
+    // Skip bad entries one at a time. Discarding the whole list for one bad
+    // entry looked safe, but the next save wrote that empty list back and
+    // silently deleted every other server.
+    const list: Workspace[] = [];
+    const seen = new Set<string>();
+    for (const entry of parsed) {
+      try {
+        const workspace = validateWorkspace(entry);
+        if (seen.has(workspace.id)) continue;
+        seen.add(workspace.id);
+        list.push(workspace);
+      } catch {
+        // invalid entry: leave it out
+      }
+    }
+    return list;
   }
 
   // Serialize reads and writes so overlapping updates cannot lose list entries

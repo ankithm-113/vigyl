@@ -1,6 +1,6 @@
 import { EventEmitter } from 'eventemitter3';
 import type { ClientMessage, ServerEvent } from '@vigylx/daemon';
-import { buildAuthHeaders, makeNonce, type DeviceCredentials, type RandomBytes } from './auth';
+import { AuthConfigError, buildAuthHeaders, makeNonce, type DeviceCredentials, type RandomBytes } from './auth';
 import { validateEndpoint, type Workspace } from './storage';
 
 export type { Workspace } from './storage';
@@ -164,8 +164,10 @@ export class VIGYLWSClient extends EventEmitter<Events> {
       // Both ws and React Native emit close after a transport error. Wait for
       // its code rather than scheduling a retry before an auth refusal arrives.
       socket.addEventListener('error', () => {});
-    } catch {
-      if (this.active && generation === this.generation) this.lost(0);
+    } catch (error) {
+      // Credentials that cannot be signed will not fix themselves by waiting:
+      // stop the way a 4001 does instead of retrying every 30 s for ever.
+      if (this.active && generation === this.generation) this.lost(error instanceof AuthConfigError ? 4001 : 0);
     }
   }
 

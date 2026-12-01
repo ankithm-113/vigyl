@@ -34,10 +34,29 @@ test('missing, corrupt or structurally invalid workspace lists are empty', async
   const store = new MemoryStore();
   const storage = new WorkspaceStorage(store);
   assert.deepEqual(await storage.listWorkspaces(), []);
-  for (const raw of ['not json', 'null', '{}', '[null]', JSON.stringify([workspace, workspace])]) {
+  for (const raw of ['not json', 'null', '{}', '[null]']) {
     store.values.set(WORKSPACES_KEY, raw);
     assert.deepEqual(await storage.listWorkspaces(), []);
   }
+  // A duplicated id keeps the first entry instead of discarding the whole list.
+  store.values.set(WORKSPACES_KEY, JSON.stringify([workspace, { ...workspace, name: 'Duplicate' }]));
+  assert.deepEqual(await storage.listWorkspaces(), [workspace]);
+});
+
+test('one invalid entry does not cost the user every other saved server', async () => {
+  // Found in review: readList returned [] when any single entry failed
+  // validation, and the next save wrote that empty list back, silently
+  // deleting every other workspace.
+  const store = new MemoryStore();
+  const storage = new WorkspaceStorage(store);
+  const other: Workspace = { id: 'home-2', name: 'Home', host: '192.168.1.20', port: 8472, deviceId: 'device-2' };
+  const invalid = { id: 'v6-3', name: 'IPv6', host: 'fe80::1', port: 8472, deviceId: 'device-3' };
+  store.values.set(WORKSPACES_KEY, JSON.stringify([workspace, invalid, other]));
+  assert.deepEqual(await storage.listWorkspaces(), [workspace, other]);
+
+  const added: Workspace = { id: 'lab-4', name: 'Lab', host: 'lab.local', port: 9000, deviceId: 'device-4' };
+  await storage.saveWorkspace(added, 'lab-secret');
+  assert.deepEqual(await storage.listWorkspaces(), [workspace, other, added]);
 });
 
 test('unsafe workspace ids are rejected before any store access', async () => {

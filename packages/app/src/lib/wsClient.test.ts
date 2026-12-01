@@ -237,3 +237,34 @@ test('disconnect cancels reconnect and handshake timers, including an in-flight 
   assert.equal(reads, 2);
   assert.equal(sockets, 1);
 });
+
+test('credentials that cannot be signed stop like a 4001 instead of retrying forever', async t => {
+  // Found in review: a saved device id the daemon would refuse made
+  // buildAuthHeaders throw on every attempt, and the client retried every
+  // 30 s for ever. A bad credential will not fix itself by waiting.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const workspace = { id: 'test', name: 'Test', host: 'localhost', port: 8472, deviceId: 'device-1' };
+  let reads = 0;
+  let sockets = 0;
+  class FakeSocket implements SocketLike {
+    readyState = 1;
+    constructor() { sockets++; }
+    send() {}
+    close() {}
+    addEventListener() {}
+  }
+  const client = new VIGYLWSClient(workspace, {
+    getCredentials: async () => { reads++; return { deviceId: 'not a valid id', secret: 'test-secret' }; },
+    randomBytes: nodeRandom,
+    WebSocketImpl: FakeSocket,
+  });
+  t.after(() => client.disconnect());
+  let unauthorized = 0;
+  client.on('unauthorized', () => { unauthorized++; });
+  await assert.rejects(client.connect(), /Unauthorized/);
+  t.mock.timers.tick(120_000);
+  await Promise.resolve();
+  assert.equal(unauthorized, 1);
+  assert.equal(reads, 1);
+  assert.equal(sockets, 0);
+});
