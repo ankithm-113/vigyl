@@ -27,6 +27,7 @@
   "exclude": [
     "src/lib/random.ts",
     "src/lib/secureStore.ts",
+    "src/lib/expoNotifications.ts",
     "src/stores/bindings.ts",
     "node_modules",
     "test-dist"
