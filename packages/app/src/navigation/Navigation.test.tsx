@@ -44,7 +44,7 @@ test('shows exactly four tabs and routes to each screen', async () => {
   await fireEvent.press(screen.getByTestId('tab-history'));
   expect(await screen.findByText('No commands yet')).toBeTruthy();
   await fireEvent.press(screen.getByTestId('tab-servers'));
-  expect(await screen.findByText('No servers yet')).toBeTruthy();
+  expect(await screen.findByText('No servers added yet')).toBeTruthy();
   await fireEvent.press(screen.getByTestId('tab-cmd'));
   expect(await screen.findByText('VIGYL')).toBeTruthy();
 }, 15_000);
@@ -79,16 +79,16 @@ test('SERVERS lists workspaces, changes the active workspace and opens AddWorksp
   selectOffice();
   await render(<Navigation actions={actions} />);
   await fireEvent.press(screen.getByTestId('tab-servers'));
-  const officeRow = await screen.findByRole('button', { name: office.name });
-  const homeRow = screen.getByRole('button', { name: home.name });
+  const officeRow = await screen.findByRole('button', { name: 'Office server, office.test:8472, active' });
+  const homeRow = screen.getByRole('button', { name: 'Home server, home.test:8472' });
   expect(within(officeRow).getByText('ACTIVE')).toBeTruthy();
   expect(within(homeRow).queryByText('ACTIVE')).toBeNull();
   await fireEvent.press(homeRow);
   expect(useWorkspaceStore.getState().activeId).toBe(home.id);
-  expect(within(screen.getByRole('button', { name: home.name })).getByText('ACTIVE')).toBeTruthy();
-  expect(within(screen.getByRole('button', { name: office.name })).queryByText('ACTIVE')).toBeNull();
+  expect(within(screen.getByRole('button', { name: 'Home server, home.test:8472, active' })).getByText('ACTIVE')).toBeTruthy();
+  expect(within(screen.getByRole('button', { name: 'Office server, office.test:8472' })).queryByText('ACTIVE')).toBeNull();
   await fireEvent.press(screen.getByRole('button', { name: '+ ADD SERVER' }));
-  expect(await screen.findByText('Adding a server arrives on Days 15-16.')).toBeTruthy();
+  expect(await screen.findByRole('button', { name: 'CONNECT SERVER' })).toBeTruthy();
 }, 15_000);
 
 test('AGENTS displays all four current states and reacts to store updates', async () => {
