@@ -255,6 +255,15 @@ describe('live: agent_state over the WebSocket', () => {
         return last !== undefined && Object.values(last.payload).every((v) => v === 'idle');
       }, 'back to idle');
 
+      // Order: the machine peer is back to idle BEFORE the command's result
+      // arrives, so the pipeline never shows "executing" beside a finished
+      // command.
+      const resultAt = a.frames.findIndex((f) => f.id === 'cmd-1' && f.type === 'success');
+      const executingAt = a.frames.findIndex((f) => f.type === 'agent_state' && (f.payload as unknown as AgentState).machinePeer === 'executing');
+      const idleAgainAt = a.frames.findIndex((f, i) => i > executingAt && f.type === 'agent_state' && (f.payload as unknown as AgentState).machinePeer === 'idle');
+      assert.ok(executingAt > 0 && executingAt < resultAt, 'executing was shown before the result');
+      assert.ok(idleAgainAt > executingAt && idleAgainAt < resultAt, 'idle again before the result arrived');
+
       const states = (frames: Frame[]) => frames.filter((f) => f.type === 'agent_state').map((f) => f.payload as unknown as AgentState);
       const seenA = states(a.frames);
       assert.ok(seenA.some((s) => s.supervisor === 'parsing'), 'supervisor parsing was broadcast');
