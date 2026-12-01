@@ -1,0 +1,150 @@
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import * as Haptics from 'expo-haptics';
+import { HITLModal, type HITLModalProps } from '../components/HITLModal';
+import { useCommandStore } from '../stores/commandStore';
+import { type ConnectionStatus, useConnectionStore } from '../stores/connectionStore';
+import { useWorkspaceStore } from '../stores/workspaceStore';
+import { HomeScreen } from './HomeScreen';
+
+jest.mock('expo-haptics', () => ({
+  ImpactFeedbackStyle: { Light: 'light' },
+  impactAsync: jest.fn().mockResolvedValue(undefined),
+}));
+jest.mock('../components/HITLModal', () => {
+  const React = require('react') as typeof import('react');
+  const { View, Text, Pressable } = require('react-native') as typeof import('react-native');
+  return {
+    HITLModal: jest.fn((props: HITLModalProps) => React.createElement(
+      View,
+      null,
+      React.createElement(Text, null, props.command),
+      React.createElement(Pressable, {
+        accessibilityRole: 'button',
+        onPress: () => props.onApprove(props.approval.approvalId),
+      }, React.createElement(Text, null, 'Approve')),
+      React.createElement(Pressable, {
+        accessibilityRole: 'button',
+        onPress: () => props.onDeny(props.approval.approvalId),
+      }, React.createElement(Text, null, 'Deny')),
+    )),
+  };
+});
+
+const workspace = { id: 'office', name: 'Office server', host: 'example.test', port: 8472, deviceId: 'device-1' };
+const approval = { approvalId: 'daemon-approval', message: 'Confirm the action', reasons: ['Requires confirmation'] };
+const actions = { send: jest.fn(), approve: jest.fn(), deny: jest.fn() };
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  useWorkspaceStore.setState(useWorkspaceStore.getInitialState());
+  useConnectionStore.getState().reset();
+  useCommandStore.getState().setWorkspace(null);
+  useCommandStore.getState().clear();
+});
+
+function selectWorkspace(status: ConnectionStatus = 'connected') {
+  useWorkspaceStore.setState({
+    workspaces: [{ ...workspace, id: 'other', name: 'Other server' }, workspace],
+    activeId: workspace.id,
+    loaded: true,
+  });
+  useCommandStore.getState().setWorkspace(workspace.id);
+  const connection = useConnectionStore.getState();
+  connection.setWorkspace(workspace.id);
+  const token = connection.beginConnection(workspace.id)!;
+  connection.setStatus(token, status);
+  return token;
+}
+
+test('shows the active workspace and commands from the store, including updates', async () => {
+  selectWorkspace();
+  const commands = useCommandStore.getState();
+  commands.addCommand('check status', 'request-1');
+  commands.appendOutput('request-1', 'Ready');
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.getByText('VIGYL')).toBeTruthy();
+  expect(screen.getByText('Office server')).toBeTruthy();
+  expect(screen.queryByText('Other server')).toBeNull();
+  expect(screen.getByText('check status')).toBeTruthy();
+  expect(screen.getByText('Ready')).toBeTruthy();
+  await act(() => commands.addCommand('build project', 'request-2'));
+  expect(screen.getByText('build project')).toBeTruthy();
+}, 15_000);
+
+const statuses: ConnectionStatus[] = ['idle', 'connecting', 'connected', 'reconnecting', 'unauthorized'];
+
+test.each(statuses)('only enables the bar when connected (%s)', async (status) => {
+  selectWorkspace(status);
+  await render(<HomeScreen actions={actions} />);
+  const input = screen.getByLabelText('Command input');
+  const button = screen.getByRole('button', { name: 'Send command' });
+  expect(input).toHaveProp('editable', status === 'connected');
+  if (status === 'connected') {
+    expect(button).toBeEnabled();
+  } else {
+    expect(button).toBeDisabled();
+  }
+});
+
+test('sends through the injected action with light haptic feedback', async () => {
+  const token = selectWorkspace();
+  await render(<HomeScreen actions={actions} />);
+  await fireEvent.changeText(screen.getByLabelText('Command input'), '  build project  ');
+  await fireEvent.press(screen.getByRole('button', { name: 'Send command' }));
+  expect(actions.send).toHaveBeenCalledWith('build project');
+  expect(Haptics.impactAsync).toHaveBeenCalledWith(Haptics.ImpactFeedbackStyle.Light);
+  await act(() => useConnectionStore.getState().setStatus(token, 'reconnecting'));
+  expect(screen.getByRole('button', { name: 'Send command' })).toBeDisabled();
+});
+
+test('sends even if haptics are unavailable', async () => {
+  selectWorkspace();
+  jest.mocked(Haptics.impactAsync).mockRejectedValueOnce(new Error('Haptics unavailable'));
+  await render(<HomeScreen actions={actions} />);
+  await fireEvent.changeText(screen.getByLabelText('Command input'), 'check status');
+  await fireEvent.press(screen.getByRole('button', { name: 'Send command' }));
+  expect(actions.send).toHaveBeenCalledWith('check status');
+});
+
+test('gives credential guidance when the connection is unauthorized', async () => {
+  selectWorkspace('unauthorized');
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.getByText('UNAUTHORIZED')).toBeTruthy();
+  expect(screen.getByText('The server refused this device. Check the device id and secret under SERVERS.')).toBeTruthy();
+});
+
+test('shows a no-workspace message instead of the command list', async () => {
+  const commands = useCommandStore.getState();
+  commands.setWorkspace(workspace.id);
+  commands.addCommand('old server command', 'old-request');
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.getByText('No workspace selected. Add or select a server under SERVERS.')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Send command' })).toBeDisabled();
+  expect(screen.queryByText('old server command')).toBeNull();
+  expect(HITLModal).not.toHaveBeenCalled();
+});
+
+test('shows the newest approval and forwards the entry id and daemon approval id', async () => {
+  selectWorkspace();
+  const commands = useCommandStore.getState();
+  commands.addCommand('first action', 'request-old');
+  commands.markAwaitingApproval('request-old', { ...approval, approvalId: 'older-approval' });
+  commands.addCommand('second action', 'request-new');
+  commands.markAwaitingApproval('request-new', approval);
+
+  await render(<HomeScreen actions={actions} />);
+  const props = jest.mocked(HITLModal).mock.lastCall?.[0];
+  expect(props?.approval).toEqual(approval);
+  expect(props?.command).toBe('second action');
+  await fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
+  expect(actions.approve).toHaveBeenCalledTimes(1);
+  expect(actions.approve).toHaveBeenCalledWith('request-new', 'daemon-approval');
+  await fireEvent.press(screen.getByRole('button', { name: 'Deny' }));
+  expect(actions.deny).toHaveBeenCalledTimes(1);
+  expect(actions.deny).toHaveBeenCalledWith('request-new', 'daemon-approval');
+
+  await act(() => commands.recordApprovalDecision('request-new', 'approved'));
+  expect(jest.mocked(HITLModal).mock.lastCall?.[0].approval.approvalId).toBe('older-approval');
+  await act(() => commands.recordApprovalDecision('request-old', 'denied'));
+  expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+});
