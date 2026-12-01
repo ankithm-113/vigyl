@@ -1,45 +1,130 @@
+import { Fragment } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { useConnectionStore } from '../stores/connectionStore';
+import { AgentCard } from '../components/AgentCard';
+import { StatusBadge } from '../components/StatusBadge';
+import { type ConnectionState, useConnectionStore } from '../stores/connectionStore';
+import { useWorkspaceStore } from '../stores/workspaceStore';
+
+type AgentState = ConnectionState['agentState'];
+
+const AGENTS: {
+  id: keyof AgentState;
+  name: string;
+  description: string;
+  states: Readonly<Record<string, string>>;
+}[] = [
+  {
+    id: 'supervisor',
+    name: 'SUPERVISOR',
+    description: 'Intent parsing · Command routing',
+    states: {
+      idle: 'Waiting for command',
+      parsing: 'Parsing natural language...',
+      routing: 'Routing to agent...',
+    },
+  },
+  {
+    id: 'machinePeer',
+    name: 'MACHINE PEER',
+    description: 'Command execution · Self-healing',
+    states: {
+      idle: 'Idle',
+      executing: 'Executing command...',
+      healing: 'Self-healing in progress...',
+    },
+  },
+  {
+    id: 'monitor',
+    name: 'MONITOR',
+    description: 'PTY stream watching · Error classification',
+    states: {
+      idle: 'Watching stream',
+      watching: 'Monitoring output...',
+      classifying: 'Classifying error...',
+    },
+  },
+  {
+    id: 'mcpGuy',
+    name: 'MCP GUY',
+    description: 'Firebase · GitHub · Database',
+    states: {
+      idle: 'Ready',
+      calling: 'Calling MCP tool...',
+      done: 'Tool call complete',
+    },
+  },
+];
 
 export function PipelineScreen() {
   const agentState = useConnectionStore(s => s.agentState);
-  const agents = [
-    ['Supervisor', agentState.supervisor],
-    ['Machine peer', agentState.machinePeer],
-    ['Monitor', agentState.monitor],
-    ['MCP guy', agentState.mcpGuy],
-  ];
+  const connected = useConnectionStore(s => s.connected);
+  const status = useConnectionStore(s => s.status);
+  const workspace = useWorkspaceStore(s => s.workspaces.find(w => w.id === s.activeId));
 
   return (
-    <SafeAreaView style={styles.container} edges={['top', 'left', 'right']}>
-      <ScrollView contentContainerStyle={styles.content}>
-        <Text accessibilityRole="header" style={styles.title}>AGENT PIPELINE</Text>
-        <Text style={styles.notice}>Digital Twin arrives on Days 10-12.</Text>
-        {agents.map(([name, state]) => (
-          <View key={name} style={styles.row}>
-            <Text style={styles.name}>{name}</Text>
-            <Text style={styles.state}>{state}</Text>
-          </View>
-        ))}
-      </ScrollView>
-    </SafeAreaView>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <Text accessibilityRole="header" style={styles.header}>AGENT PIPELINE</Text>
+      <View style={styles.serverRow}>
+        <Text style={styles.workspace} numberOfLines={1}>{workspace?.name ?? 'No server selected'}</Text>
+        <StatusBadge status={status} />
+      </View>
+      <Text style={styles.subheader}>Real-time view of your infrastructure agents</Text>
+      {status === 'unauthorized' && (
+        <Text style={styles.unauthorized}>
+          The server refused this device. Check the device id and secret under SERVERS.
+        </Text>
+      )}
+
+      <View style={styles.pipeline}>
+        {AGENTS.map((agent, index) => {
+          const state = agentState[agent.id];
+          const isActive = connected && state !== 'idle';
+          const stateLabel = Object.prototype.hasOwnProperty.call(agent.states, state)
+            ? agent.states[state] ?? state
+            : state;
+
+          return (
+            <Fragment key={agent.id}>
+              <AgentCard
+                name={agent.name}
+                description={agent.description}
+                state={state}
+                stateLabel={stateLabel}
+                isActive={isActive}
+                connected={connected}
+              />
+              {index < AGENTS.length - 1 && (
+                <View style={styles.connector}>
+                  <View
+                    testID={'pipeline-connector-' + agent.id}
+                    style={[styles.connectorLine, isActive && styles.connectorLineActive]}
+                  />
+                </View>
+              )}
+            </Fragment>
+          );
+        })}
+      </View>
+    </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
-  content: { padding: 20 },
-  title: { fontFamily: 'SpaceMono', fontSize: 18, letterSpacing: 2, color: '#fff' },
-  notice: { fontFamily: 'SpaceMono', fontSize: 12, color: '#888', marginTop: 8, marginBottom: 24 },
-  row: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: '#1a1a1a',
+  content: { padding: 20, paddingTop: 60 },
+  header: {
+    color: '#fff',
+    fontFamily: 'SpaceMono',
+    fontSize: 18,
+    letterSpacing: 4,
+    marginBottom: 4,
   },
-  name: { fontFamily: 'SpaceMono', fontSize: 14, color: '#fff' },
-  state: { fontFamily: 'SpaceMono', fontSize: 13, color: '#aaa' },
+  serverRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
+  workspace: { flex: 1, fontFamily: 'SpaceMono', fontSize: 11, color: '#888' },
+  subheader: { color: '#444', fontFamily: 'SpaceMono', fontSize: 11, marginBottom: 32 },
+  unauthorized: { color: '#ff4e4e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, marginBottom: 16 },
+  pipeline: { gap: 0 },
+  connector: { alignItems: 'center', paddingVertical: 4 },
+  connectorLine: { width: 1, height: 24, backgroundColor: '#1a1a1a' },
+  connectorLineActive: { backgroundColor: '#333' },
 });
