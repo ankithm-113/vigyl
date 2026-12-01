@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { View, Text, StyleSheet, FlatList, KeyboardAvoidingView, Platform, Pressable } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { CommandBar } from '../components/CommandBar';
+import { needsPlaintextConfirmation } from '../lib/lanAccess';
 import { OutputStream } from '../components/OutputStream';
 import { HITLModal } from '../components/HITLModal';
 import { StatusBadge } from '../components/StatusBadge';
@@ -60,7 +61,25 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
         </Text>
       )}
 
-      {workspace ? (
+      {workspace && needsPlaintextConfirmation(workspace) ? (
+        <View style={styles.empty}>
+          <Text style={styles.lanTitle}>Not encrypted</Text>
+          <Text style={styles.emptyText}>
+            {workspace.host} is on your network, and the connection to it is plain ws:// with no encryption.
+            Anyone on the same network can read your commands and their output. The device secret still
+            decides who can run commands.
+          </Text>
+          <Text style={styles.emptyText}>Connect only on a network you trust. Vigyl asks once per server.</Text>
+          <Pressable
+            style={styles.lanButton}
+            accessibilityRole="button"
+            accessibilityLabel={'Connect to ' + workspace.host + ' without encryption'}
+            onPress={() => { void useWorkspaceStore.getState().confirmPlaintext(workspace.id).catch(() => undefined); }}
+          >
+            <Text style={styles.lanButtonText}>I TRUST THIS NETWORK, CONNECT</Text>
+          </Pressable>
+        </View>
+      ) : workspace ? (
         <FlatList
           data={commands}
           keyExtractor={c => c.id}
@@ -143,5 +162,8 @@ const styles = StyleSheet.create({
   example: { alignSelf: 'flex-start', borderWidth: 1, borderColor: '#1a1a1a', borderRadius: 6, minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8 },
   exampleText: { color: '#888', fontFamily: 'SpaceMono', fontSize: 13 },
   empty: { flex: 1, paddingHorizontal: 16, paddingTop: 16 },
+  lanTitle: { color: '#ffd24e', fontFamily: 'SpaceMono', fontSize: 13, marginBottom: 8 },
+  lanButton: { alignSelf: 'flex-start', borderWidth: 1, borderColor: '#ffd24e', borderRadius: 6, minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, marginTop: 16 },
+  lanButtonText: { color: '#ffd24e', fontFamily: 'SpaceMono', fontSize: 12 },
   emptyText: { color: '#888', fontFamily: 'SpaceMono', fontSize: 13, lineHeight: 20 },
 });

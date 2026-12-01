@@ -257,8 +257,8 @@ function fakeSetup() {
   return { ...s, clients, controller };
 }
 
-const office: Workspace = { id: 'office', name: 'Office', host: 'office.local', port: 8472, deviceId: 'device-1' };
-const home: Workspace = { id: 'home', name: 'Home', host: 'home.local', port: 8472, deviceId: 'device-2' };
+const office: Workspace = { id: 'office', name: 'Office', host: 'office.local', port: 8472, deviceId: 'device-1', plaintextConfirmedHost: 'office.local' };
+const home: Workspace = { id: 'home', name: 'Home', host: 'home.local', port: 8472, deviceId: 'device-2', plaintextConfirmedHost: 'home.local' };
 
 test('switching workspace detaches the old client, so its late events land nowhere', async () => {
   const f = fakeSetup();
@@ -285,7 +285,7 @@ test("changing the active server's host makes a new client and closes unanswered
   const id = f.controller.send('npm test');
   f.clients[0]!.emit('progress', { id, type: 'progress', payload: { message: 'half way' } });
 
-  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local' }, 's1');
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local', plaintextConfirmedHost: 'office-new.local' }, 's1');
   assert.equal(f.clients.length, 2);
   assert.equal(f.clients[0]!.disconnected, true);
   const entry = f.commands.getState().commands.find((e) => e.id === id)!;
@@ -381,7 +381,7 @@ test('even a client that cannot be detached cannot write after its token is repl
 
   // Same workspace, new host: the entry stays (closed as an error), so a late
   // event for its id would land if the token check were missing.
-  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local' }, 's1');
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local', plaintextConfirmedHost: 'office-new.local' }, 's1');
   first.emit('progress', { id, type: 'progress', payload: { message: 'late' } });
   first.emit('success', { id, type: 'success', payload: { message: 'late success' } });
   first.emit('connected');
@@ -410,7 +410,7 @@ test('pointing a workspace at a different server drops approvals that belonged t
   f.clients[0]!.emit('connected');
   const id = awaiting(f, f.clients[0]!);
 
-  await f.workspaces.getState().addWorkspace({ ...office, host: 'another-machine.local' }, 's1');
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'another-machine.local', plaintextConfirmedHost: 'another-machine.local' }, 's1');
   const entry = f.commands.getState().commands.find((e) => e.id === id)!;
   assert.notEqual(entry.status, 'awaiting_approval');
   assert.equal(entry.status, 'error');
@@ -695,7 +695,7 @@ test('events from an old connection never notify', async () => {
   const old = f.clients[0]!;
   old.removeAllListeners = (() => old) as typeof old.removeAllListeners;
   const id = f.controller.send('npm test');
-  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local' }, 's1');
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local', plaintextConfirmedHost: 'office-new.local' }, 's1');
   old.emit('error', { id, type: 'error', payload: { message: 'late' } });
   old.emit('hitl_request', { id, type: 'hitl_request', payload: { message: 'late', approvalId: 'a-9', reasons: [] } });
   assert.deepEqual(f.events, []);
@@ -762,9 +762,76 @@ test('end to end with the real notifier: a repeated approval notifies once, an o
 
   // After the server changes, the old client's events notify nothing.
   first.removeAllListeners = (() => first) as typeof first.removeAllListeners;
-  await s.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local' }, 's1');
+  await s.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local', plaintextConfirmedHost: 'office-new.local' }, 's1');
   first.emit('hitl_request', { id, type: 'hitl_request', payload: { message: 'late', approvalId: 'a-2', reasons: [] } });
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(scheduled.length, 1);
   controller.dispose();
+});
+
+// ---------------------------------------------------------------------------
+// Plain ws:// to a non-loopback host (board task 12)
+// ---------------------------------------------------------------------------
+
+function gateSetup() {
+  const s = stores();
+  const clients: FakeClient[] = [];
+  const controller = createConnectionController({
+    workspaces: s.workspaces,
+    commands: s.commands,
+    connection: s.connection,
+    createClient: (workspace) => {
+      const client = new FakeClient(workspace);
+      clients.push(client);
+      return client as unknown as ClientLike;
+    },
+  });
+  return { ...s, clients, controller };
+}
+
+const lanServer: Workspace = { id: 'lan', name: 'LAN', host: '192.168.1.20', port: 8472, deviceId: 'device-9' };
+
+test('no connection is made to an unconfirmed LAN host, until the user agrees', async () => {
+  const f = gateSetup();
+  await f.workspaces.getState().addWorkspace(lanServer, 's1');
+  assert.equal(f.clients.length, 0, 'no client before the go-ahead');
+  assert.equal(f.connection.getState().status, 'idle');
+  await f.workspaces.getState().confirmPlaintext(lanServer.id);
+  assert.equal(f.clients.length, 1);
+  assert.equal(f.clients[0]!.workspace.host, '192.168.1.20');
+  f.controller.dispose();
+});
+
+test('a loopback server connects without asking', async () => {
+  const f = gateSetup();
+  await f.workspaces.getState().addWorkspace({ ...lanServer, host: '127.0.0.1' }, 's1');
+  assert.equal(f.clients.length, 1);
+  f.controller.dispose();
+});
+
+test('editing a confirmed server to a new LAN host disconnects and asks again', async () => {
+  const f = gateSetup();
+  await f.workspaces.getState().addWorkspace(lanServer, 's1');
+  await f.workspaces.getState().confirmPlaintext(lanServer.id);
+  const first = f.clients[0]!;
+  await f.workspaces.getState().addWorkspace({ ...lanServer, host: '192.168.1.21' }, 's1');
+  assert.equal(first.disconnected, true);
+  assert.equal(f.clients.length, 1, 'no client for the new host yet');
+  await f.workspaces.getState().confirmPlaintext(lanServer.id);
+  assert.equal(f.clients.length, 2);
+  assert.equal(f.clients[1]!.workspace.host, '192.168.1.21');
+  f.controller.dispose();
+});
+
+test('a confirmation is per server: confirming one does not open another', async () => {
+  const f = gateSetup();
+  const other: Workspace = { ...lanServer, id: 'lan-2', name: 'LAN 2', host: '192.168.1.30', deviceId: 'device-8' };
+  await f.workspaces.getState().addWorkspace(lanServer, 's1');
+  await f.workspaces.getState().confirmPlaintext(lanServer.id);
+  await f.workspaces.getState().addWorkspace(other, 's2');
+  assert.equal(f.clients.length, 1, 'only the confirmed server connected');
+  f.workspaces.getState().setActive(lanServer.id);
+  assert.equal(f.clients.length, 2, 'switching back reconnects without asking');
+  assert.equal(f.clients[1]!.workspace.id, lanServer.id);
+  f.controller.dispose();
 });

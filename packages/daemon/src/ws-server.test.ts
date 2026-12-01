@@ -549,3 +549,29 @@ describe('a live server', () => {
     assert.equal(server.connectionCount, 0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// LAN binding (Month 3 board task 12)
+// ---------------------------------------------------------------------------
+
+it('only addresses that never leave the machine count as loopback', async () => {
+  const { isLoopbackHost } = await import('./ws-server');
+  for (const host of ['127.0.0.1', '127.8.9.10', 'localhost', 'LOCALHOST', 'localhost.', '::1', '[::1]', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1']) {
+    assert.equal(isLoopbackHost(host), true, host);
+  }
+  for (const host of ['0.0.0.0', '::', '192.168.1.20', '10.0.0.5', '128.0.0.1', '127.0.0.1.example.com', 'localhost.example.com', 'my-localhost', '127.0.0', '127.0.0.256', '1270.0.0.1', '']) {
+    assert.equal(isLoopbackHost(host), false, host);
+  }
+});
+
+it('a non-loopback ws.host gets a warning that names the exposure; loopback gets none', async () => {
+  const { lanBindingWarning } = await import('./ws-server');
+  assert.equal(lanBindingWarning('127.0.0.1'), null);
+  assert.equal(lanBindingWarning('localhost'), null);
+  const all = lanBindingWarning('0.0.0.0');
+  assert.ok(all && all.includes('every network interface'));
+  assert.ok(all && all.includes('no TLS'));
+  assert.ok(all && all.includes('127.0.0.1'));
+  assert.ok(lanBindingWarning('::')?.includes('every network interface'));
+  assert.ok(lanBindingWarning('192.168.1.20')?.includes('192.168.1.20'));
+});

@@ -4,6 +4,7 @@ import type { BeforeSend, SentRequest, VIGYLWSClient } from './wsClient';
 import type { CommandState } from '../stores/commandStore';
 import type { ConnectionState } from '../stores/connectionStore';
 import { approvalKey, requestKey, type Notify } from './notifyEvents';
+import { needsPlaintextConfirmation } from './lanAccess';
 import type { WorkspaceState } from '../stores/workspaceStore';
 
 /**
@@ -74,6 +75,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   let token: number | null = null;
   let current: Workspace | null = null;
   let revision = -1;
+  let gated = false;
   let disposed = false;
   // The command text behind each request id, for notifications: an approve
   // or deny id names the original command, not the word "approve". Bounded.
@@ -200,13 +202,17 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     // makes a connection: re-saving credentials must reconnect (found in
     // review: correcting a wrong secret left the client stopped).
     const sameRevision = state.credentialsRevision === revision;
-    if (sameEndpoint(active, current) && sameRevision) return;
+    // Board task 12: no client is ever created for a non-loopback host the
+    // user has not agreed to reach over plain ws://. Their go-ahead lifts it.
+    const gate = active !== null && needsPlaintextConfirmation(active);
+    if (sameEndpoint(active, current) && sameRevision && gate === gated) return;
 
     const sameWorkspace = active !== null && current !== null && active.id === current.id;
     const serverChanged = sameWorkspace && !sameEndpoint(active, current);
     teardown();
     current = active ? { ...active } : null;
     revision = state.credentialsRevision;
+    gated = gate;
 
     if (sameWorkspace) {
       // Same workspace, reconnecting: replies to requests sent over the old
@@ -217,7 +223,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       commands().setWorkspace(active?.id ?? null);
       connection().setWorkspace(active?.id ?? null);
     }
-    if (active) start(active);
+    if (active && !gate) start(active);
   }
 
   function connectedClient(): ClientLike {

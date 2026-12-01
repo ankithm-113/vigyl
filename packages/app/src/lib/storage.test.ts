@@ -116,3 +116,29 @@ test('a failed list update rolls back the secret', async () => {
   await assert.rejects(storage.saveWorkspace(workspace, 'replacement'), /write failed/);
   assert.equal((await storage.getCredentials(workspace.id))?.secret, secret);
 });
+
+test('a plain ws:// go-ahead is stored for the exact host and cleared by editing the server', async () => {
+  const store = new MemoryStore();
+  const storage = new WorkspaceStorage(store);
+  const lan: Workspace = { ...workspace, host: '192.168.1.20' };
+  await storage.saveWorkspace(lan, 'secret');
+  await storage.confirmPlaintext(lan.id, '192.168.1.20');
+  assert.equal((await storage.listWorkspaces())[0]?.plaintextConfirmedHost, '192.168.1.20');
+
+  // A go-ahead for another host is refused, not attached.
+  await assert.rejects(storage.confirmPlaintext(lan.id, '10.0.0.9'), /confirm again/);
+  await assert.rejects(storage.confirmPlaintext('missing', '192.168.1.20'), /Unknown workspace/);
+
+  // Saving the server again from the form (no confirmation field) clears it.
+  await storage.saveWorkspace({ ...lan, host: '192.168.1.21' }, 'secret');
+  assert.equal((await storage.listWorkspaces())[0]?.plaintextConfirmedHost, undefined);
+});
+
+test('a stored go-ahead naming a different host is dropped on read', async () => {
+  const store = new MemoryStore();
+  const storage = new WorkspaceStorage(store);
+  await store.setItemAsync('vigyl.workspaces', JSON.stringify([{ ...workspace, host: '192.168.1.20', plaintextConfirmedHost: '10.0.0.9' }]));
+  const [entry] = await storage.listWorkspaces();
+  assert.equal(entry?.host, '192.168.1.20');
+  assert.equal(entry?.plaintextConfirmedHost, undefined);
+});

@@ -26,7 +26,7 @@ jest.mock('expo-haptics', () => ({ ImpactFeedbackStyle: { Light: 'light' }, impa
 const AppModule = require('../App') as { default: () => React.JSX.Element; FONT_TIMEOUT_MS: number };
 const App = AppModule.default;
 
-const workspace = { id: 'office', name: 'Office server', host: 'office.local', port: 8472, deviceId: 'device-1' };
+const workspace = { id: 'office', name: 'Office server', host: 'office.local', port: 8472, deviceId: 'device-1', plaintextConfirmedHost: 'office.local' };
 let load: jest.Mock;
 
 beforeEach(() => {

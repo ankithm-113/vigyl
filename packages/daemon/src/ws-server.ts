@@ -48,6 +48,37 @@ export const KEEPALIVE_INTERVAL_MS = 30_000;
 export const SIGNATURE_WINDOW_MS = 120_000;
 
 /** A single message larger than this is refused unread. */
+/**
+ * True only for addresses that never leave this machine: localhost,
+ * 127.0.0.0/8 and ::1. Anything else (a LAN address, 0.0.0.0 or ::, which
+ * mean every interface) puts the daemon's shell on the network.
+ */
+export function isLoopbackHost(host: string): boolean {
+  let h = host.trim().toLowerCase();
+  if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+  if (h.endsWith('.')) h = h.slice(0, -1);
+  if (h === 'localhost') return true;
+  if (h === '::1' || h === '0:0:0:0:0:0:0:1') return true;
+  const v4 = h.startsWith('::ffff:') ? h.slice('::ffff:'.length) : h;
+  const parts = v4.split('.');
+  if (parts.length !== 4) return false;
+  const numeric = parts.every((p) => p.length > 0 && p.length <= 3 && [...p].every((c) => c >= '0' && c <= '9') && Number(p) <= 255);
+  // 127.0.0.0/8 is loopback; '127.0.0.1.example.com' has more than four parts.
+  return numeric && parts[0] === '127';
+}
+
+/** The warning logged when ws.host is not loopback, or null when it is. */
+export function lanBindingWarning(host: string): string | null {
+  if (isLoopbackHost(host)) return null;
+  const where = host === '0.0.0.0' || host === '::' ? 'every network interface' : host;
+  return (
+    'WebSocket server is listening on ' + where + ', reachable from the network. ' +
+    'Traffic is plain ws:// with no TLS: anyone on the network can read commands and output, ' +
+    'and the device secret is the only thing stopping them from running commands. ' +
+    'Set ws.host to 127.0.0.1 unless a phone on a trusted network needs to connect.'
+  );
+}
+
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 
 export const HEADER_DEVICE = 'x-vigyl-device';
@@ -518,6 +549,8 @@ export class VigylWebSocketServer {
     if (this.devices.size === 0) {
       logger.warn('No authorized devices; every connection will be refused');
     }
+    const lan = lanBindingWarning(host);
+    if (lan) logger.warn(lan, { host, port: actual });
     return actual;
   }
 

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import type { Workspace, WorkspaceStorage } from '../lib/storage';
 import type { DeviceCredentials } from '../lib/auth';
 
-type Storage = Pick<WorkspaceStorage, 'listWorkspaces' | 'saveWorkspace' | 'removeWorkspace' | 'getCredentials'>;
+type Storage = Pick<WorkspaceStorage, 'listWorkspaces' | 'saveWorkspace' | 'removeWorkspace' | 'getCredentials' | 'confirmPlaintext'>;
 
 export interface WorkspaceState {
   workspaces: Workspace[];
@@ -19,11 +19,16 @@ export interface WorkspaceState {
   addWorkspace(workspace: Workspace, secret: string): Promise<void>;
   removeWorkspace(id: string): Promise<void>;
   setActive(id: string): void;
+  /** The user's one-time go-ahead for plain ws:// to this server's host. */
+  confirmPlaintext(id: string): Promise<void>;
   getCredentials(id: string): Promise<DeviceCredentials | null>;
 }
 
-function metadata({ id, name, host, port, deviceId }: Workspace): Workspace {
-  return { id, name: name.trim(), host, port, deviceId };
+function metadata({ id, name, host, port, deviceId, plaintextConfirmedHost }: Workspace): Workspace {
+  return {
+    id, name: name.trim(), host, port, deviceId,
+    ...(plaintextConfirmedHost === host ? { plaintextConfirmedHost } : {}),
+  };
 }
 
 function activeIdFor(workspaces: Workspace[], activeId: string | null): string | null {
@@ -83,6 +88,16 @@ function buildWorkspaceStore(getStorage: () => Storage) {
     setActive: id => {
       if (get().workspaces.some(workspace => workspace.id === id)) set({ activeId: id });
     },
+
+    confirmPlaintext: id => run(async () => {
+      const workspace = get().workspaces.find(entry => entry.id === id);
+      if (!workspace) return;
+      await getStorage().confirmPlaintext(id, workspace.host);
+      set({
+        workspaces: get().workspaces.map(entry =>
+          entry.id === id && entry.host === workspace.host ? { ...entry, plaintextConfirmedHost: workspace.host } : entry),
+      });
+    }),
 
     getCredentials: id => run(() => getStorage().getCredentials(id)),
   }));

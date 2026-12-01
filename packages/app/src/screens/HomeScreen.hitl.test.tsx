@@ -17,7 +17,7 @@ jest.mock('../hooks/useBiometric', () => ({
   requireBiometric: jest.fn().mockResolvedValue({ ok: true, method: 'device' }),
 }));
 
-const workspace = { id: 'office', name: 'Office server', host: 'example.test', port: 8472, deviceId: 'device-1' };
+const workspace = { id: 'office', name: 'Office server', host: 'example.test', port: 8472, deviceId: 'device-1', plaintextConfirmedHost: 'example.test' };
 const actions = { send: jest.fn(), approve: jest.fn(), deny: jest.fn() };
 
 beforeEach(() => {

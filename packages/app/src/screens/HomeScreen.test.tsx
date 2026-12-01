@@ -30,7 +30,7 @@ jest.mock('../components/HITLModal', () => {
   };
 });
 
-const workspace = { id: 'office', name: 'Office server', host: 'example.test', port: 8472, deviceId: 'device-1' };
+const workspace = { id: 'office', name: 'Office server', host: 'example.test', port: 8472, deviceId: 'device-1', plaintextConfirmedHost: 'example.test' };
 const approval = { approvalId: 'daemon-approval', message: 'Confirm the action', reasons: ['Requires confirmation'] };
 const actions = { send: jest.fn(), approve: jest.fn(), deny: jest.fn() };
 
@@ -197,4 +197,54 @@ test('shows the newest approval and forwards the entry id and daemon approval id
   expect(jest.mocked(HITLModal).mock.lastCall?.[0].approval.approvalId).toBe('older-approval');
   await act(() => commands.recordApprovalDecision('request-old', 'denied'));
   expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+});
+
+describe('plain ws:// to a LAN server (board task 12)', () => {
+  const lan = { id: 'lan', name: 'LAN server', host: '192.168.1.20', port: 8472, deviceId: 'device-9' };
+
+  function showLan(extra: { host?: string; plaintextConfirmedHost?: string } = {}) {
+    const confirmPlaintext = jest.fn(async (id: string) => {
+      useWorkspaceStore.setState(state => ({
+        workspaces: state.workspaces.map(w => (w.id === id ? { ...w, plaintextConfirmedHost: w.host } : w)),
+      }));
+    });
+    useWorkspaceStore.setState({ workspaces: [{ ...lan, ...extra }], activeId: lan.id, loaded: true, confirmPlaintext });
+    useCommandStore.getState().setWorkspace(lan.id);
+    useConnectionStore.getState().setWorkspace(lan.id);
+    return confirmPlaintext;
+  }
+
+  test('asks before connecting, naming the host and the missing encryption', async () => {
+    showLan();
+    await render(<HomeScreen actions={actions} />);
+    expect(screen.getByText('Not encrypted')).toBeTruthy();
+    expect(screen.getByText(/192[.]168[.]1[.]20 is on your network/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Send command' })).toBeDisabled();
+  });
+
+  test('the go-ahead is given once, for this server, and the warning goes', async () => {
+    const confirmPlaintext = showLan();
+    await render(<HomeScreen actions={actions} />);
+    await fireEvent.press(screen.getByRole('button', { name: 'Connect to 192.168.1.20 without encryption' }));
+    expect(confirmPlaintext).toHaveBeenCalledTimes(1);
+    expect(confirmPlaintext).toHaveBeenCalledWith('lan');
+    expect(screen.queryByText('Not encrypted')).toBeNull();
+    expect(actions.send).not.toHaveBeenCalled();
+  });
+
+  test('a confirmed LAN server and a loopback server do not ask', async () => {
+    showLan({ plaintextConfirmedHost: '192.168.1.20' });
+    const { unmount } = await render(<HomeScreen actions={actions} />);
+    expect(screen.queryByText('Not encrypted')).toBeNull();
+    await unmount();
+    showLan({ host: '127.0.0.1' });
+    await render(<HomeScreen actions={actions} />);
+    expect(screen.queryByText('Not encrypted')).toBeNull();
+  });
+
+  test('a confirmation for a different host still asks', async () => {
+    showLan({ host: '192.168.1.21', plaintextConfirmedHost: '192.168.1.20' });
+    await render(<HomeScreen actions={actions} />);
+    expect(screen.getByText('Not encrypted')).toBeTruthy();
+  });
 });

@@ -160,6 +160,7 @@ test('overlapping actions serialize the full storage and state transaction, even
       const value = secrets.get(id);
       return workspace && value ? { deviceId: workspace.deviceId, secret: value } : null;
     },
+    async confirmPlaintext() {},
   };
   const store = createWorkspaceStore(storage);
   const first = store.getState().addWorkspace(office, secret);
@@ -200,4 +201,17 @@ test('saving credentials bumps a non-secret revision, so the connection can rest
   await store.getState().addWorkspace(workspace, 'second');
   assert.ok(store.getState().credentialsRevision > once);
   assert.equal(JSON.stringify(store.getState()).includes('second'), false);
+});
+
+test('confirmPlaintext records the go-ahead for the current host, in state and storage', async () => {
+  const { storage, store } = setup();
+  const lan: Workspace = { ...office, host: '192.168.1.20' };
+  await store.getState().addWorkspace(lan, secret);
+  assert.equal(store.getState().workspaces[0]?.plaintextConfirmedHost, undefined);
+  await store.getState().confirmPlaintext(lan.id);
+  assert.equal(store.getState().workspaces[0]?.plaintextConfirmedHost, '192.168.1.20');
+  assert.deepEqual(store.getState().workspaces, await storage.listWorkspaces());
+  // Editing the host through the form asks again.
+  await store.getState().addWorkspace({ ...lan, host: '192.168.1.21' }, secret);
+  assert.equal(store.getState().workspaces[0]?.plaintextConfirmedHost, undefined);
 });

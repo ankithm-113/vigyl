@@ -12,6 +12,11 @@ export interface Workspace {
   host: string;
   port: number;
   deviceId: string;
+  /**
+   * The host the user agreed to reach over plain ws:// (board task 12).
+   * Only kept while it equals host; editing the server clears it.
+   */
+  plaintextConfirmedHost?: string;
 }
 
 export const WORKSPACES_KEY = 'vigyl.workspaces';
@@ -39,7 +44,7 @@ function validateWorkspace(value: unknown): Workspace {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Invalid workspace');
   }
-  const { id, name, host, port, deviceId } = value as Workspace;
+  const { id, name, host, port, deviceId, plaintextConfirmedHost } = value as Workspace;
   secretKey(id);
   validateEndpoint(host, port);
   if (typeof name !== 'string' || !name.trim()) throw new Error('Workspace name is required');
@@ -47,7 +52,10 @@ function validateWorkspace(value: unknown): Workspace {
     throw new Error('Invalid device id');
   }
   // Explicit projection prevents extra fields (including secrets) from leaking.
-  return { id, name: name.trim(), host, port, deviceId };
+  return {
+    id, name: name.trim(), host, port, deviceId,
+    ...(plaintextConfirmedHost === host ? { plaintextConfirmedHost } : {}),
+  };
 }
 
 export class WorkspaceStorage {
@@ -122,6 +130,21 @@ export class WorkspaceStorage {
       const list = await this.readList();
       await this.store.deleteItemAsync(key);
       await this.store.setItemAsync(WORKSPACES_KEY, JSON.stringify(list.filter(entry => entry.id !== id)));
+    });
+  }
+
+  /** Records the user's go-ahead for plain ws:// to this workspace's current host. */
+  confirmPlaintext(id: string, host: string): Promise<void> {
+    return this.run(async () => {
+      secretKey(id);
+      const list = await this.readList();
+      const index = list.findIndex(entry => entry.id === id);
+      const entry = list[index];
+      if (!entry) throw new Error('Unknown workspace');
+      // A go-ahead given for one host must never attach to another.
+      if (entry.host !== host) throw new Error('Server changed; confirm again');
+      list[index] = { ...entry, plaintextConfirmedHost: host };
+      await this.store.setItemAsync(WORKSPACES_KEY, JSON.stringify(list));
     });
   }
 

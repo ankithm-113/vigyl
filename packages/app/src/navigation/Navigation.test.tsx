@@ -10,8 +10,8 @@ jest.mock('expo-haptics', () => ({
 }));
 
 const actions = { send: jest.fn(), approve: jest.fn(), deny: jest.fn() };
-const office = { id: 'office', name: 'Office server', host: 'office.test', port: 8472, deviceId: 'device-1' };
-const home = { id: 'home', name: 'Home server', host: 'home.test', port: 8472, deviceId: 'device-2' };
+const office = { id: 'office', name: 'Office server', host: 'office.test', port: 8472, deviceId: 'device-1', plaintextConfirmedHost: 'office.test' };
+const home = { id: 'home', name: 'Home server', host: 'home.test', port: 8472, deviceId: 'device-2', plaintextConfirmedHost: 'home.test' };
 
 beforeEach(() => {
   jest.clearAllMocks();

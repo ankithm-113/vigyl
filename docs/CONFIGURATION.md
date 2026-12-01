@@ -130,6 +130,32 @@ a real file.
 metric that drops back below its threshold resets immediately, so a recovery
 followed by a fresh breach is reported at once rather than being swallowed.
 
+**`ws`** is the WebSocket interface the mobile app connects to:
+
+```jsonc
+"ws": {
+  "enabled": false,      // off unless you turn it on
+  "port": 8472,
+  "host": "127.0.0.1"    // loopback: only this machine can connect
+}
+```
+
+`host` decides who can reach it:
+
+| `ws.host` | Who can connect | Use it for |
+|---|---|---|
+| `127.0.0.1` (default) | this machine only | an emulator, or a phone through `adb reverse tcp:8472 tcp:8472` |
+| the machine's LAN address, e.g. `192.168.1.20` | anything on that network | a phone on the same trusted Wi-Fi |
+| `0.0.0.0` | every network the machine is on | avoid: it includes networks you did not mean |
+
+The connection is plain `ws://`, **not encrypted**. On a LAN binding anyone on
+the same network can read the commands and their output; the device secret
+(HMAC-signed, never sent) is the only thing that stops them running commands.
+Vigyl logs a warning at startup whenever `host` is not loopback, and the app asks
+once per server before it connects to a non-loopback address. Only bind to a LAN
+you trust (home, not café Wi-Fi); for anything else, use a VPN such as Tailscale
+and bind to its address.
+
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed
 one costs a production deploy.
