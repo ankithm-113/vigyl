@@ -1,0 +1,97 @@
+import { create } from 'zustand';
+import type { Workspace, WorkspaceStorage } from '../lib/storage';
+import type { DeviceCredentials } from '../lib/auth';
+
+type Storage = Pick<WorkspaceStorage, 'listWorkspaces' | 'saveWorkspace' | 'removeWorkspace' | 'getCredentials'>;
+
+export interface WorkspaceState {
+  workspaces: Workspace[];
+  activeId: string | null;
+  loaded: boolean;
+  lastError: string | null;
+  load(): Promise<void>;
+  addWorkspace(workspace: Workspace, secret: string): Promise<void>;
+  removeWorkspace(id: string): Promise<void>;
+  setActive(id: string): void;
+  getCredentials(id: string): Promise<DeviceCredentials | null>;
+}
+
+function metadata({ id, name, host, port, deviceId }: Workspace): Workspace {
+  return { id, name: name.trim(), host, port, deviceId };
+}
+
+function activeIdFor(workspaces: Workspace[], activeId: string | null): string | null {
+  return workspaces.some(workspace => workspace.id === activeId) ? activeId : workspaces[0]?.id ?? null;
+}
+
+function buildWorkspaceStore(getStorage: () => Storage) {
+  let queue: Promise<unknown> = Promise.resolve();
+
+  // Serialize the whole read, persist, publish sequence, not just the writes.
+  function run<T>(action: () => Promise<T>): Promise<T> {
+    const result = queue.then(action);
+    queue = result.catch(() => undefined);
+    return result;
+  }
+
+  return create<WorkspaceState>((set, get) => ({
+    workspaces: [],
+    activeId: null,
+    loaded: false,
+    lastError: null,
+
+    load: () => run(async () => {
+      const storage = getStorage();
+      try {
+        const workspaces = (await storage.listWorkspaces()).map(metadata);
+        set({ workspaces, activeId: activeIdFor(workspaces, get().activeId), loaded: true, lastError: null });
+      } catch {
+        // Storage errors may carry sensitive native error details.
+        set({ lastError: 'Could not load workspaces' });
+      }
+    }),
+
+    addWorkspace: async (workspace, secret) => {
+      const clean = metadata(workspace);
+      return run(async () => {
+        const storage = getStorage();
+        // Read before writing so adding before load also preserves saved entries,
+        // and a failed read cannot turn a successful write into a reported failure.
+        const workspaces = (await storage.listWorkspaces()).map(metadata);
+        await storage.saveWorkspace(clean, secret);
+        const index = workspaces.findIndex(entry => entry.id === clean.id);
+        if (index === -1) workspaces.push(clean);
+        else workspaces[index] = clean;
+        set({ workspaces, activeId: clean.id, loaded: true, lastError: null });
+      });
+    },
+
+    removeWorkspace: id => run(async () => {
+      const storage = getStorage();
+      const workspaces = (await storage.listWorkspaces()).map(metadata).filter(entry => entry.id !== id);
+      await storage.removeWorkspace(id);
+      set({ workspaces, activeId: activeIdFor(workspaces, get().activeId), loaded: true, lastError: null });
+    }),
+
+    setActive: id => {
+      if (get().workspaces.some(workspace => workspace.id === id)) set({ activeId: id });
+    },
+
+    getCredentials: id => run(() => getStorage().getCredentials(id)),
+  }));
+}
+
+export function createWorkspaceStore(storage: Storage) {
+  return buildWorkspaceStore(() => storage);
+}
+
+let configuredStorage: Storage | undefined;
+
+export function configureWorkspaceStorage(storage: Storage): void {
+  configuredStorage = storage;
+}
+
+export const useWorkspaceStore = buildWorkspaceStore(() => {
+  if (!configuredStorage) throw new Error('Workspace storage is not configured');
+  return configuredStorage;
+});
