@@ -10,6 +10,7 @@ import { AgentStateTracker, VigylWebSocketServer, addDevice, type WsServerOption
 import { WorkspaceStorage, type KeyValueStore, type Workspace } from './storage';
 import { VIGYLWSClient, type SentRequest, type WebSocketConstructor } from './wsClient';
 import { CONNECTION_LOST, createConnectionController, type ClientLike } from './connectionController';
+import type { NotifyEvent } from './notifyEvents';
 import { createWorkspaceStore } from '../stores/workspaceStore';
 import { createCommandStore } from '../stores/commandStore';
 import { createConnectionStore } from '../stores/connectionStore';
@@ -597,4 +598,125 @@ test('MCP Guy reaches the app as calling, then done, then idle', { timeout: TIME
   await waitFor(() => s.connection.getState().agentState.mcpGuy === 'done', 'done');
   await waitFor(() => s.connection.getState().agentState.mcpGuy === 'idle', 'idle after the done flash', 5_000);
   assert.deepEqual(seen, ['calling', 'done', 'idle']);
+});
+
+// ---------------------------------------------------------------------------
+// Notifications (Days 19-20)
+// ---------------------------------------------------------------------------
+
+function notifySetup() {
+  const s = stores();
+  const clients: FakeClient[] = [];
+  const events: NotifyEvent[] = [];
+  const controller = createConnectionController({
+    workspaces: s.workspaces,
+    commands: s.commands,
+    connection: s.connection,
+    createClient: (workspace) => {
+      const client = new FakeClient(workspace);
+      clients.push(client);
+      return client as unknown as ClientLike;
+    },
+    notify: (event) => events.push(event),
+  });
+  return { ...s, clients, controller, events };
+}
+
+async function connectedNotify() {
+  const f = notifySetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  f.clients[0]!.emit('connected');
+  return f;
+}
+
+test('an approval notifies once per daemon approvalId, naming what will run', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const id = f.controller.send('clean up the build folder');
+  const hitl = { id, type: 'hitl_request', payload: { message: 'Delete?', approvalId: 'a-1', reasons: [], command: 'rm -rf build' } };
+  client.emit('hitl_request', hitl);
+  assert.deepEqual(f.events, [{ kind: 'approval', key: 'approval:a-1', command: 'rm -rf build', message: 'Delete?' }]);
+  // The same approval reached again (a busy refusal restores it, or a replay) carries the same key.
+  client.emit('hitl_request', hitl);
+  assert.equal(new Set(f.events.map((e) => e.key)).size, 1);
+});
+
+test('a command error notifies with the command the user typed', async () => {
+  const f = await connectedNotify();
+  const id = f.controller.send('npm test');
+  f.clients[0]!.emit('error', { id, type: 'error', payload: { message: 'exit 1' } });
+  assert.deepEqual(f.events, [{ kind: 'error', key: 'error:' + id, request: 'npm test', message: 'exit 1' }]);
+});
+
+test('an error on an approve names the original command, not the approval', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const id = f.controller.send('deploy the api');
+  client.emit('hitl_request', { id, type: 'hitl_request', payload: { message: 'Deploy?', approvalId: 'a-2', reasons: [] } });
+  const approveId = f.controller.approve(id, 'a-2');
+  client.emit('error', { id: approveId, type: 'error', payload: { message: 'deploy failed' } });
+  assert.deepEqual(f.events.at(-1), { kind: 'error', key: 'error:' + approveId, request: 'deploy the api', message: 'deploy failed' });
+});
+
+test('a self-healed success notifies; a plain success and a deny do not', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const plain = f.controller.send('npm test');
+  client.emit('success', { id: plain, type: 'success', payload: { message: 'ok', data: { status: 'completed', patches: [] } } });
+  assert.equal(f.events.length, 0);
+
+  const healed = f.controller.send('npm run build');
+  client.emit('success', { id: healed, type: 'success', payload: { message: 'Built', data: { status: 'completed', attempts: 2, patches: [{}, {}] } } });
+  assert.deepEqual(f.events, [{ kind: 'healed', key: 'healed:' + healed, request: 'npm run build', patches: 2 }]);
+
+  const risky = f.controller.send('clean up');
+  client.emit('hitl_request', { id: risky, type: 'hitl_request', payload: { message: 'Delete?', approvalId: 'a-3', reasons: [] } });
+  const denyId = f.controller.deny(risky, 'a-3');
+  client.emit('success', { id: denyId, type: 'success', payload: { message: 'Denied.' } });
+  assert.equal(f.events.filter((e) => e.kind !== 'approval').length, 1, 'only the heal');
+});
+
+test('no notification for errors the app did not ask for, a busy refusal, or a lost connection', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  client.emit('error', { id: 'unknown', type: 'error', payload: { message: 'Could not read that message' } });
+  const id = f.controller.send('clean up');
+  client.emit('hitl_request', { id, type: 'hitl_request', payload: { message: 'Delete?', approvalId: 'a-4', reasons: [] } });
+  const approveId = f.controller.approve(id, 'a-4');
+  client.emit('error', { id: approveId, type: 'error', payload: { message: 'busy', data: { status: 'busy' } } });
+  f.controller.send('npm test');
+  client.emit('disconnected');
+  assert.deepEqual(f.events.map((e) => e.kind), ['approval']);
+});
+
+test('events from an old connection never notify', async () => {
+  const f = await connectedNotify();
+  const old = f.clients[0]!;
+  old.removeAllListeners = (() => old) as typeof old.removeAllListeners;
+  const id = f.controller.send('npm test');
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local' }, 's1');
+  old.emit('error', { id, type: 'error', payload: { message: 'late' } });
+  old.emit('hitl_request', { id, type: 'hitl_request', payload: { message: 'late', approvalId: 'a-9', reasons: [] } });
+  assert.deepEqual(f.events, []);
+});
+
+test('a notifier that throws cannot break the connection', async () => {
+  const s = stores();
+  const clients: FakeClient[] = [];
+  const controller = createConnectionController({
+    workspaces: s.workspaces,
+    commands: s.commands,
+    connection: s.connection,
+    createClient: (workspace) => {
+      const client = new FakeClient(workspace);
+      clients.push(client);
+      return client as unknown as ClientLike;
+    },
+    notify: () => { throw new Error('notifications unavailable'); },
+  });
+  await s.workspaces.getState().addWorkspace(office, 's1');
+  clients[0]!.emit('connected');
+  const id = controller.send('npm test');
+  assert.doesNotThrow(() => clients[0]!.emit('error', { id, type: 'error', payload: { message: 'exit 1' } }));
+  assert.equal(s.commands.getState().commands.find((e) => e.id === id)?.status, 'error');
 });

@@ -3,6 +3,7 @@ import type { Workspace } from './storage';
 import type { BeforeSend, SentRequest, VIGYLWSClient } from './wsClient';
 import type { CommandState } from '../stores/commandStore';
 import type { ConnectionState } from '../stores/connectionStore';
+import { approvalKey, requestKey, type Notify } from './notifyEvents';
 import type { WorkspaceState } from '../stores/workspaceStore';
 
 /**
@@ -42,6 +43,11 @@ export interface ControllerDeps {
   commands: Store<CommandState>;
   connection: Store<ConnectionState>;
   createClient: (workspace: Workspace, getCredentials: (id: string) => Promise<DeviceCredentials | null>) => ClientLike;
+  /**
+   * Local notifications (Days 19-20). Called only for events from the
+   * current connection; the notifier shows each key at most once.
+   */
+  notify?: Notify;
 }
 
 export interface ConnectionController {
@@ -69,6 +75,27 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   let current: Workspace | null = null;
   let revision = -1;
   let disposed = false;
+  // The command text behind each request id, for notifications: an approve
+  // or deny id names the original command, not the word "approve". Bounded.
+  const requestText = new Map<string, string>();
+  const MAX_TRACKED = 200;
+
+  function remember(requestId: string, text: string): void {
+    requestText.set(requestId, text);
+    if (requestText.size > MAX_TRACKED) {
+      const oldest = requestText.keys().next().value;
+      if (oldest !== undefined) requestText.delete(oldest);
+    }
+  }
+
+  function notify(event: Parameters<Notify>[0]): void {
+    if (!deps.notify) return;
+    try {
+      deps.notify(event);
+    } catch {
+      // A notification must never break the connection.
+    }
+  }
 
   // Commands waiting for a reply always close: their replies went to a socket
   // that is gone. Approvals awaiting a decision close only when the server
@@ -121,10 +148,26 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       if (mine()) commands().appendOutput(event.id, event.payload.message ?? '');
     });
     c.on('success', (event) => {
-      if (mine()) commands().setStatus(event.id, 'success', event.payload.message);
+      if (!mine()) return;
+      commands().setStatus(event.id, 'success', event.payload.message);
+      // Only a run that self-healed is worth interrupting the user for.
+      const data = event.payload.data as { status?: unknown; patches?: unknown } | undefined;
+      const patches = Array.isArray(data?.patches) ? data.patches.length : 0;
+      if (data?.status === 'completed' && patches > 0) {
+        notify({ kind: 'healed', key: requestKey('healed', event.id), request: requestText.get(event.id) ?? 'A command', patches });
+      }
     });
     c.on('error', (event) => {
-      if (mine()) commands().setStatus(event.id, 'error', event.payload.message);
+      if (!mine()) return;
+      commands().setStatus(event.id, 'error', event.payload.message);
+      // Errors for requests this app did not send (e.g. "Could not read that
+      // message") have no command to name, and a busy refusal of an approval
+      // puts the approval back on screen instead: neither notifies.
+      const data = event.payload.data as { status?: unknown } | undefined;
+      const text = requestText.get(event.id);
+      if (text !== undefined && data?.status !== 'busy') {
+        notify({ kind: 'error', key: requestKey('error', event.id), request: text, message: event.payload.message ?? 'Command failed' });
+      }
     });
     c.on('hitl_request', (event) => {
       if (!mine()) return;
@@ -136,6 +179,9 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
         ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}),
         ...(p.command !== undefined ? { command: p.command } : {}),
       });
+      // Keyed by the daemon's approvalId: the same approval reached twice (a
+      // busy refusal, a replay) is one notification.
+      if (p.approvalId) notify({ kind: 'approval', key: approvalKey(p.approvalId), ...(p.command !== undefined ? { command: p.command } : {}), message: p.message ?? '' });
     });
     c.on('agent_state', (event) => {
       if (mine()) connection().setAgentState(t, event.payload);
@@ -194,6 +240,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     const c = connectedClient();
     const before = commands().commands.find((e) => e.id === entryId)?.approval;
     const register: BeforeSend = (id) => {
+      remember(id, commands().commands.find((e) => e.id === entryId)?.text ?? 'A command');
       commands().linkRequest(id, entryId);
       commands().recordApprovalDecision(id, kind === 'approve' ? 'approved' : 'denied');
     };
@@ -216,7 +263,10 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   return {
     send(text) {
       const c = connectedClient();
-      const request = c.command(text, (id) => commands().addCommand(text, id));
+      const request = c.command(text, (id) => {
+        remember(id, text);
+        commands().addCommand(text, id);
+      });
       return watch(request, c);
     },
     approve: (entryId, approvalId) => decide('approve', entryId, approvalId),
