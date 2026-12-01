@@ -45,6 +45,7 @@ import { SessionStore, type ChatKey, type SessionTurn } from './session';
 import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopReason } from './self-heal';
 import { Supervisor, SupervisorError, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
+import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
 import { resolveLlm, type VigylConfig } from './config';
 
 export const DAEMON_VERSION = '0.2.0';
@@ -207,6 +208,7 @@ export class VigylDaemon {
    */
   private readonly toolApprovals: ApprovalStore<McpToolCall>;
   private readonly mcp: McpHub;
+  private readonly agents = new AgentStateTracker();
   private readonly counts = {
     commandsRun: 0,
     toolCalls: 0,
@@ -249,6 +251,11 @@ export class VigylDaemon {
       (call) => `${call.tool} ${JSON.stringify(call.args)}`,
     );
     this.mcp = new McpHub(config.mcp_servers ?? []);
+    // One tracker for the app's agent pipeline. Parts injected by tests may be
+    // fakes without the hook, so it is attached only where it exists.
+    for (const part of [this.supervisor, this.executor, this.selfHeal, this.mcp] as unknown[]) {
+      (part as { attachAgentState?: (reporter: AgentStateReporter) => void }).attachAgentState?.(this.agents);
+    }
     // Under .vigyl/logs, alongside daemon.log, so one directory holds all output.
     this.logs = new CommandLogStore(path.join(stateDir, 'logs', 'commands'));
     // Sibling of logs/, so all runtime state lives under one directory.
@@ -295,6 +302,11 @@ export class VigylDaemon {
     });
   }
 
+  /** What each agent is doing, for the app's pipeline screen. */
+  get agentState(): AgentStateSource {
+    return this.agents;
+  }
+
   async stop(): Promise<void> {
     if (!this.running) return;
     this.executor.kill();
@@ -304,6 +316,8 @@ export class VigylDaemon {
     const dropped = this.approvals.clear() + this.toolApprovals.clear();
     await this.mcp.close();
     this.sessions.clearAll();
+    // Nothing is running any more; the done flash timer must not outlive stop.
+    this.agents.reset();
     this.running = false;
     this.startedAt = undefined;
     logger.info('Vigyl daemon stopped', { droppedApprovals: dropped });

@@ -37,6 +37,7 @@ import { promises as fsp, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
 import { logger } from './logger';
+import type { AgentState, AgentStateSource } from './agent-state';
 
 const NL = String.fromCharCode(10);
 
@@ -76,6 +77,16 @@ export type ServerEventType =
   | 'error'
   | 'ping'
   | 'hello';
+
+/**
+ * The four agents' state, sent to every connected device when it changes and
+ * once right after `hello`. Additive: older apps ignore the type.
+ */
+export interface AgentStateEvent {
+  id: 'agent_state';
+  type: 'agent_state';
+  payload: AgentState;
+}
 
 export interface ServerEvent {
   id: string;
@@ -420,6 +431,8 @@ export interface WsDaemonLike {
     options?: { owner?: string },
   ): Promise<unknown>;
   deny(approvalId: string, options?: { owner?: string }): boolean;
+  /** Optional: a daemon that reports agent activity for the pipeline screen. */
+  readonly agentState?: AgentStateSource;
 }
 
 export interface WsServerOptions {
@@ -447,6 +460,7 @@ export class VigylWebSocketServer {
   private http?: HttpServer;
   private wss?: import('ws').WebSocketServer;
   private keepalive?: NodeJS.Timeout;
+  private agentListener?: (state: Readonly<AgentState>) => void;
 
   constructor(
     private readonly daemon: WsDaemonLike,
@@ -487,6 +501,12 @@ export class VigylWebSocketServer {
     this.keepalive = setInterval(() => this.sweep(), this.keepaliveMs);
     this.keepalive.unref?.();
 
+    const agents = this.daemon.agentState;
+    if (agents) {
+      this.agentListener = (state) => this.broadcastAgentState(state);
+      agents.on('change', this.agentListener);
+    }
+
     const actual = (this.http?.address() as { port: number } | null)?.port ?? port;
     logger.info('WebSocket server started', {
       host,
@@ -501,6 +521,9 @@ export class VigylWebSocketServer {
 
   async stop(): Promise<void> {
     if (this.keepalive) clearInterval(this.keepalive);
+    this.keepalive = undefined;
+    if (this.agentListener) this.daemon.agentState?.off('change', this.agentListener);
+    this.agentListener = undefined;
     for (const client of this.clients.values()) client.socket.close(1001, 'Server stopping');
     this.clients.clear();
 
@@ -543,6 +566,10 @@ export class VigylWebSocketServer {
       type: 'hello',
       payload: { message: 'Connected to the Vigyl daemon', serverTime: Date.now() },
     });
+    // The pipeline screen starts from the truth, not from "all idle": a device
+    // that connects mid-command sees what is running now.
+    const agents = this.daemon.agentState;
+    if (agents) this.send(socket, agentStateEvent(agents.state));
 
     socket.on('pong', () => {
       client.alive = true;
@@ -613,6 +640,12 @@ export class VigylWebSocketServer {
     }
   }
 
+  /** Send the agents' state to every connected device. */
+  broadcastAgentState(state: Readonly<AgentState>): void {
+    const event = agentStateEvent(state);
+    for (const client of this.clients.values()) this.send(client.socket, event);
+  }
+
   /** Ping everyone; drop anyone who did not answer the last one. */
   private sweep(): void {
     for (const [key, client] of this.clients) {
@@ -632,12 +665,25 @@ export class VigylWebSocketServer {
     }
   }
 
-  private send(socket: import('ws').WebSocket, event: ServerEvent): void {
+  private send(socket: import('ws').WebSocket, event: ServerEvent | AgentStateEvent): void {
     // 1 === OPEN. Checked numerically so this file does not need the ws import
     // at module load.
     if (socket.readyState !== 1) return;
     socket.send(JSON.stringify(event));
   }
+}
+
+function agentStateEvent(state: Readonly<AgentState>): AgentStateEvent {
+  return {
+    id: 'agent_state',
+    type: 'agent_state',
+    payload: {
+      supervisor: state.supervisor,
+      machinePeer: state.machinePeer,
+      monitor: state.monitor,
+      mcpGuy: state.mcpGuy,
+    },
+  };
 }
 
 /**

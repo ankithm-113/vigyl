@@ -249,3 +249,14 @@ export {
   setLogLevel,
   type LogLevel,
 } from './logger';
+
+export {
+  AgentStateTracker,
+  DONE_FLASH_MS,
+  IDLE_AGENT_STATE,
+  type AgentName,
+  type AgentState,
+  type AgentStateReporter,
+  type AgentStateSource,
+} from './agent-state';
+export type { AgentStateEvent } from './ws-server';

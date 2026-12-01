@@ -16,6 +16,7 @@
  * its own request.
  */
 import { logger } from './logger';
+import type { AgentStateReporter } from './agent-state';
 
 /** A server the daemon should spawn and talk to. */
 export interface McpServerConfig {
@@ -136,6 +137,13 @@ export class McpHub {
   private readonly factory: McpClientFactory;
   private readonly timeoutMs: number;
 
+
+  private agentState?: AgentStateReporter;
+
+  /** Report activity to the app's agent pipeline. Optional: works without. */
+  attachAgentState(reporter: AgentStateReporter): void {
+    this.agentState = reporter;
+  }
   constructor(
     private readonly servers: readonly McpServerConfig[],
     options: { factory?: McpClientFactory; timeoutMs?: number } = {},
@@ -214,6 +222,11 @@ export class McpHub {
    * accidentally inherit a "already approved" flag from somewhere.
    */
   async callTool(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
+    if (!this.agentState) return this.callToolImpl(name, args);
+    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args));
+  }
+
+  private async callToolImpl(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
     const tool = this.findTool(name);
     if (!tool) throw new Error(`No such tool: ${name}`);
 

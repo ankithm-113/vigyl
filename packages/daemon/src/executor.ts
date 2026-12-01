@@ -18,6 +18,7 @@ import type * as PtyModule from 'node-pty';
 import { logger } from './logger';
 import { SecurityError, SecurityLayer } from './security';
 import type { VigylConfig } from './config';
+import type { AgentStateReporter } from './agent-state';
 
 /** Exit code reported for a command we killed on timeout (GNU timeout's code). */
 export const EXIT_TIMEOUT = 124;
@@ -417,6 +418,13 @@ export class Executor extends EventEmitter {
   private readonly defaultTimeoutMs: number;
   private active: PtyModule.IPty | undefined;
 
+  private agentState?: AgentStateReporter;
+
+  /** Report activity to the app's agent pipeline. Optional: works without. */
+  attachAgentState(reporter: AgentStateReporter): void {
+    this.agentState = reporter;
+  }
+
   constructor(config: Pick<VigylConfig, 'workspace_root'>, defaultTimeoutMs = DEFAULT_TIMEOUT_MS) {
     super();
     this.security = new SecurityLayer(config.workspace_root);
@@ -437,6 +445,14 @@ export class Executor extends EventEmitter {
    * self-healing loop needs the output precisely when things went wrong.
    */
   async execute(command: string, options: ExecuteOptions = {}): Promise<ExecutionResult> {
+    // Refuse a second command BEFORE reporting: otherwise its reset to idle
+    // would show the machine peer idle while the first command still runs.
+    if (this.active !== undefined) throw new ExecutorBusyError();
+    if (!this.agentState) return this.executeImpl(command, options);
+    return this.agentState.track('machinePeer', 'executing', () => this.executeImpl(command, options));
+  }
+
+  private async executeImpl(command: string, options: ExecuteOptions): Promise<ExecutionResult> {
     if (this.active !== undefined) throw new ExecutorBusyError();
 
     this.security.validateCommand(command);

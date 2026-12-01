@@ -9,6 +9,7 @@
  */
 import { EventEmitter } from 'events';
 import { logger } from './logger';
+import type { AgentStateReporter } from './agent-state';
 
 export const ERROR_TYPES = [
   'syntax_error',
@@ -446,6 +447,13 @@ export class Monitor extends EventEmitter {
   private partial = '';
   private readonly maxBufferLines: number;
 
+
+  private agentState?: AgentStateReporter;
+
+  /** Report activity to the app's agent pipeline. Optional: works without. */
+  attachAgentState(reporter: AgentStateReporter): void {
+    this.agentState = reporter;
+  }
   constructor(maxBufferLines: number = DEFAULT_MAX_BUFFER_LINES) {
     super();
     this.maxBufferLines = Math.max(1, maxBufferLines);
@@ -465,6 +473,7 @@ export class Monitor extends EventEmitter {
    * an incomplete trailing line is held back until the rest arrives.
    */
   feed(chunk: string): void {
+    this.agentState?.set({ monitor: 'watching' });
     if (chunk === '') return;
 
     const combined = this.partial + chunk;
@@ -501,6 +510,11 @@ export class Monitor extends EventEmitter {
    * This is what the self-healing loop should call.
    */
   classify(exitCode: number, contextLines: number = DEFAULT_CONTEXT_LINES): ErrorContext {
+    if (this.agentState) return this.agentState.track('monitor', 'classifying', () => this.classifyImpl(exitCode, contextLines));
+    return this.classifyImpl(exitCode, contextLines);
+  }
+
+  private classifyImpl(exitCode: number, contextLines: number): ErrorContext {
     const window = this.buffer.slice(-Math.max(1, contextLines));
     return classifyError(window, exitCode);
   }
@@ -533,6 +547,7 @@ export class Monitor extends EventEmitter {
   }
 
   reset(): void {
+    this.agentState?.set({ monitor: 'idle' });
     this.buffer = [];
     this.partial = '';
   }

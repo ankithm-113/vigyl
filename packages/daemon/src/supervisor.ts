@@ -25,6 +25,7 @@ import { logger } from './logger';
 import { SupervisorError } from './errors';
 import { AnthropicProvider, createProvider, type LlmProvider } from './llm';
 import type { LlmSettings } from './config';
+import type { AgentName, AgentState, AgentStateReporter } from './agent-state';
 
 /** Verbs the Supervisor is allowed to produce. */
 export const ACTIONS = [
@@ -259,6 +260,17 @@ const PATCH_TIMEOUT_MS = 120_000;
 export class Supervisor {
   private readonly provider: LlmProvider;
 
+  private agentState?: AgentStateReporter;
+
+  /** Report activity to the app's agent pipeline. Optional: works without. */
+  attachAgentState(reporter: AgentStateReporter): void {
+    this.agentState = reporter;
+  }
+
+  private report<K extends AgentName, T>(agent: K, state: AgentState[K], work: () => Promise<T>): Promise<T> {
+    return this.agentState ? this.agentState.track(agent, state, work) : work();
+  }
+
   /**
    * @param options.provider injected only by tests, so the request/response
    *   handling can be exercised without a live API key or a network call.
@@ -277,6 +289,10 @@ export class Supervisor {
 
   /** Turn a plain-English request into a structured, still-untrusted command. */
   async parseCommand(userMessage: string, context: SupervisorContext): Promise<ParsedCommand> {
+    return this.report('supervisor', 'parsing', () => this.parseCommandImpl(userMessage, context));
+  }
+
+  private async parseCommandImpl(userMessage: string, context: SupervisorContext): Promise<ParsedCommand> {
     if (userMessage.trim() === '') {
       throw new SupervisorError('Cannot parse an empty command.', 'unknown');
     }
@@ -338,6 +354,10 @@ ${fence(userMessage)}`;
    * annotations, never from anything the model says here.
    */
   async chooseTool(userMessage: string, toolDescriptions: string): Promise<ToolChoice> {
+    return this.report('supervisor', 'routing', () => this.chooseToolImpl(userMessage, toolDescriptions));
+  }
+
+  private async chooseToolImpl(userMessage: string, toolDescriptions: string): Promise<ToolChoice> {
     if (userMessage.trim() === '') {
       throw new SupervisorError('Cannot route an empty message.', 'unknown');
     }
@@ -378,6 +398,16 @@ ${fence(userMessage)}`,
    * SecurityLayer.validatePath before touching the filesystem.
    */
   async generatePatch(
+    errorContext: string,
+    codeContext: string,
+    workspaceRoot: string,
+  ): Promise<UnvalidatedPatch | undefined> {
+    // Reading a failure to propose a fix is the supervisor working on input;
+    // the guide's states have no separate one for it.
+    return this.report('supervisor', 'parsing', () => this.generatePatchImpl(errorContext, codeContext, workspaceRoot));
+  }
+
+  private async generatePatchImpl(
     errorContext: string,
     codeContext: string,
     workspaceRoot: string,

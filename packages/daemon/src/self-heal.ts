@@ -29,6 +29,7 @@ import type { Executor } from './executor';
 import { SupervisorError } from './supervisor';
 import type { Supervisor, UnvalidatedPatch } from './supervisor';
 import type { VigylConfig } from './config';
+import type { AgentStateReporter } from './agent-state';
 
 /** Absolute ceiling on retries. Config may lower this; nothing may raise it. */
 export const HARD_MAX_RETRIES = 3;
@@ -175,6 +176,13 @@ export class SelfHealingLoop {
   private readonly config: VigylConfig;
   private readonly maxRetries: number;
 
+  private agentState?: AgentStateReporter;
+
+  /** Report activity to the app's agent pipeline. Optional: works without. */
+  attachAgentState(reporter: AgentStateReporter): void {
+    this.agentState = reporter;
+  }
+
   constructor(executor: Executor, supervisor: Supervisor, config: VigylConfig) {
     this.executor = executor;
     this.supervisor = supervisor;
@@ -214,6 +222,7 @@ export class SelfHealingLoop {
       onProgress(`▶ Running (attempt ${attempt}/${totalRuns}): ${command}`);
 
       const monitor = new Monitor();
+      if (this.agentState) monitor.attachAgentState(this.agentState);
       const onData = (chunk: string): void => monitor.feed(chunk);
       this.executor.on('data', onData);
 
@@ -222,6 +231,8 @@ export class SelfHealingLoop {
         result = await this.executor.execute(command);
       } finally {
         this.executor.off('data', onData);
+        // The run is over; classification below shows its own state.
+        this.agentState?.set({ monitor: 'idle' });
       }
 
       lastExitCode = result.exitCode;
@@ -266,39 +277,46 @@ export class SelfHealingLoop {
       }
       seenFailures.add(signature);
 
-      onProgress('🔧 Asking the model for a fix...');
+      // Healing: asking for a patch and writing it. Every return inside, and
+      // any throw, resets the machine peer to idle.
+      this.agentState?.set({ machinePeer: 'healing' });
+      try {
+        onProgress('🔧 Asking the model for a fix...');
 
-      const code = this.gatherCodeContext(context);
-      const proposal = await this.requestPatch(context, code);
-      if (proposal === 'rate_limited') {
-        onProgress('⚠ LLM rate limit reached. Stopping so you can retry shortly.');
-        return this.failure(attempt, lastExitCode, 'rate_limited', context, patches, lastOutput);
-      }
-      if (proposal === undefined) {
-        onProgress('⚠ No confident fix available. Stopping.');
-        return this.failure(attempt, lastExitCode, 'no_patch_offered', context, patches, lastOutput);
-      }
+        const code = this.gatherCodeContext(context);
+        const proposal = await this.requestPatch(context, code);
+        if (proposal === 'rate_limited') {
+          onProgress('⚠ LLM rate limit reached. Stopping so you can retry shortly.');
+          return this.failure(attempt, lastExitCode, 'rate_limited', context, patches, lastOutput);
+        }
+        if (proposal === undefined) {
+          onProgress('⚠ No confident fix available. Stopping.');
+          return this.failure(attempt, lastExitCode, 'no_patch_offered', context, patches, lastOutput);
+        }
 
-      const applied = this.applyPatch(proposal, attempt, code.shown);
-      if (applied === 'rejected') {
-        onProgress('⛔ Patch rejected: it targeted a file outside the workspace.');
-        return this.failure(attempt, lastExitCode, 'patch_rejected', context, patches, lastOutput);
-      }
-      if (applied === 'unseen') {
-        onProgress('⛔ Patch rejected: it targeted a file the model was not shown in full.');
-        return this.failure(attempt, lastExitCode, 'patch_rejected', context, patches, lastOutput);
-      }
-      if (applied === 'unchanged') {
-        onProgress('⚠ The proposed fix did not change the file. Stopping.');
-        return this.failure(attempt, lastExitCode, 'no_patch_offered', context, patches, lastOutput);
-      }
-      if (applied === 'failed') {
-        onProgress('✗ Could not write the patch. Stopping.');
-        return this.failure(attempt, lastExitCode, 'patch_write_failed', context, patches, lastOutput);
-      }
+        const applied = this.applyPatch(proposal, attempt, code.shown);
+        if (applied === 'rejected') {
+          onProgress('⛔ Patch rejected: it targeted a file outside the workspace.');
+          return this.failure(attempt, lastExitCode, 'patch_rejected', context, patches, lastOutput);
+        }
+        if (applied === 'unseen') {
+          onProgress('⛔ Patch rejected: it targeted a file the model was not shown in full.');
+          return this.failure(attempt, lastExitCode, 'patch_rejected', context, patches, lastOutput);
+        }
+        if (applied === 'unchanged') {
+          onProgress('⚠ The proposed fix did not change the file. Stopping.');
+          return this.failure(attempt, lastExitCode, 'no_patch_offered', context, patches, lastOutput);
+        }
+        if (applied === 'failed') {
+          onProgress('✗ Could not write the patch. Stopping.');
+          return this.failure(attempt, lastExitCode, 'patch_write_failed', context, patches, lastOutput);
+        }
 
-      patches.push(applied);
-      onProgress(`✍ Patched ${applied.proposedPath}: ${applied.explanation}`);
+        patches.push(applied);
+        onProgress(`✍ Patched ${applied.proposedPath}: ${applied.explanation}`);
+      } finally {
+        this.agentState?.set({ machinePeer: 'idle' });
+      }
     }
 
     onProgress(`⚠ Still failing after ${attempt} attempt(s). Manual intervention needed.`);
