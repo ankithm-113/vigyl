@@ -48,7 +48,7 @@ import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
 import { resolveLlm, type VigylConfig } from './config';
 
-export const DAEMON_VERSION = '0.2.0';
+export const DAEMON_VERSION = '0.3.0';
 
 export type CommandStatus =
   | 'completed'
