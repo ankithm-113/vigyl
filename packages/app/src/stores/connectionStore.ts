@@ -2,14 +2,18 @@ import { create } from 'zustand';
 import type { AgentState } from '../lib/wsClient';
 
 /**
- * Connection status and the live agent pipeline, for the active workspace only.
+ * Connection status and the live agent pipeline, for one connection at a time.
  *
  * The guide keeps a bare `connected` flag and whatever agent state arrived
- * last. Both go wrong on a workspace switch: a late `agent_state` from the old
- * server would light up the new server's pipeline, and a pipeline frozen at
- * "executing" when the socket drops looks like work in progress. So every
- * update names the workspace it belongs to, and anything for another
- * workspace is dropped.
+ * last. Both go wrong when the connection changes: a late `agent_state` from
+ * the old server would light up the new server's pipeline, and a pipeline
+ * frozen at "executing" after the socket drops looks like work in progress.
+ *
+ * A workspace id is not enough to tell connections apart (found in review):
+ * switching office -> home -> office would let a late callback from the
+ * first office connection through, and so would replacing a workspace's host
+ * or secret under the same id. So every connection gets a token from
+ * `beginConnection`, and an update carrying any other token is dropped.
  */
 
 export type ConnectionStatus =
@@ -17,7 +21,7 @@ export type ConnectionStatus =
   | 'idle'
   | 'connecting'
   | 'connected'
-  /** Was connected; the client is backing off before retrying. */
+  /** Was connected or trying; the client is backing off before retrying. */
   | 'reconnecting'
   /** The daemon refused the credentials (4001). The client has stopped. */
   | 'unauthorized';
@@ -31,17 +35,25 @@ export const IDLE_AGENTS: Readonly<AgentState> = Object.freeze({
 
 export interface ConnectionState {
   workspaceId: string | null;
+  /** Token of the current connection; 0 until one begins. */
+  connectionId: number;
   status: ConnectionStatus;
   /** Convenience for the guide's screens: `status === 'connected'`. */
   connected: boolean;
   agentState: AgentState;
 
-  /** Switch workspace. A different id resets status and agents. */
+  /** Switch workspace. A different id resets everything and invalidates old tokens. */
   setWorkspace: (workspaceId: string | null) => void;
-  /** Ignored unless `workspaceId` is the active one. */
-  setStatus: (workspaceId: string, status: ConnectionStatus) => void;
-  /** Ignored unless `workspaceId` is the active one and it is connected. */
-  setAgentState: (workspaceId: string, agentState: AgentState) => void;
+  /**
+   * Start a connection for the active workspace and return its token, or null
+   * if `workspaceId` is not active. Call it for every new client, including a
+   * reconnect with replaced credentials: it invalidates the previous token.
+   */
+  beginConnection: (workspaceId: string) => number | null;
+  /** Ignored unless `connectionId` is the current token. */
+  setStatus: (connectionId: number, status: ConnectionStatus) => void;
+  /** Ignored unless `connectionId` is current and the connection is up. */
+  setAgentState: (connectionId: number, agentState: AgentState) => void;
   reset: () => void;
 }
 
@@ -64,28 +76,40 @@ export function isAgentState(value: unknown): value is AgentState {
 const STATUSES: readonly ConnectionStatus[] = ['idle', 'connecting', 'connected', 'reconnecting', 'unauthorized'];
 
 export function createConnectionStore() {
+  // Tokens only ever increase, across workspaces and resets, so a token from
+  // any earlier connection can never match a later one.
+  let lastToken = 0;
+
   return create<ConnectionState>()((set, get) => ({
     workspaceId: null,
+    connectionId: 0,
     status: 'idle',
     connected: false,
     agentState: { ...IDLE_AGENTS },
 
     setWorkspace: (workspaceId) => {
       if (workspaceId === get().workspaceId) return;
-      set({ workspaceId, status: 'idle', connected: false, agentState: { ...IDLE_AGENTS } });
+      set({ workspaceId, connectionId: ++lastToken, status: 'idle', connected: false, agentState: { ...IDLE_AGENTS } });
     },
 
-    setStatus: (workspaceId, status) => {
-      if (workspaceId !== get().workspaceId || !STATUSES.includes(status)) return;
+    beginConnection: (workspaceId) => {
+      if (workspaceId !== get().workspaceId) return null;
+      const connectionId = ++lastToken;
+      set({ connectionId, status: 'connecting', connected: false, agentState: { ...IDLE_AGENTS } });
+      return connectionId;
+    },
+
+    setStatus: (connectionId, status) => {
+      if (connectionId !== get().connectionId || !STATUSES.includes(status)) return;
       const connected = status === 'connected';
       // Agent state is only meaningful while the socket is up. Leaving it at
       // "executing" after a drop would show work that nobody is reporting on.
       set(connected ? { status, connected } : { status, connected, agentState: { ...IDLE_AGENTS } });
     },
 
-    setAgentState: (workspaceId, agentState) => {
+    setAgentState: (connectionId, agentState) => {
       const current = get();
-      if (workspaceId !== current.workspaceId || !current.connected || !isAgentState(agentState)) return;
+      if (connectionId !== current.connectionId || !current.connected || !isAgentState(agentState)) return;
       // Copy only the four known fields, so extra keys from the wire never
       // reach the screens.
       set({
@@ -98,7 +122,8 @@ export function createConnectionStore() {
       });
     },
 
-    reset: () => set({ workspaceId: null, status: 'idle', connected: false, agentState: { ...IDLE_AGENTS } }),
+    reset: () =>
+      set({ workspaceId: null, connectionId: ++lastToken, status: 'idle', connected: false, agentState: { ...IDLE_AGENTS } }),
   }));
 }
 

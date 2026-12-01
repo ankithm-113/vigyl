@@ -1,6 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
-import { IDLE_AGENTS, createConnectionStore, isAgentState } from './connectionStore';
+import { IDLE_AGENTS, createConnectionStore, isAgentState, type ConnectionStatus } from './connectionStore';
 import type { AgentState } from '../lib/wsClient';
 
 const BUSY: AgentState = { supervisor: 'routing', machinePeer: 'executing', monitor: 'watching', mcpGuy: 'idle' };
@@ -8,8 +8,9 @@ const BUSY: AgentState = { supervisor: 'routing', machinePeer: 'executing', moni
 function connectedTo(id: string) {
   const store = createConnectionStore();
   store.getState().setWorkspace(id);
-  store.getState().setStatus(id, 'connected');
-  return store;
+  const token = store.getState().beginConnection(id)!;
+  store.getState().setStatus(token, 'connected');
+  return { store, token };
 }
 
 describe('connectionStore', () => {
@@ -21,72 +22,132 @@ describe('connectionStore', () => {
     assert.deepEqual(s.agentState, IDLE_AGENTS);
   });
 
-  it('tracks status for the active workspace, with connected derived from it', () => {
+  it('tracks status for the current connection, with connected derived from it', () => {
     const store = createConnectionStore();
     store.getState().setWorkspace('office');
-    for (const status of ['connecting', 'connected', 'reconnecting', 'unauthorized'] as const) {
-      store.getState().setStatus('office', status);
+    const token = store.getState().beginConnection('office')!;
+    assert.equal(store.getState().status, 'connecting');
+    for (const status of ['connected', 'reconnecting', 'unauthorized', 'idle'] as const) {
+      store.getState().setStatus(token, status);
       assert.equal(store.getState().status, status);
       assert.equal(store.getState().connected, status === 'connected');
     }
   });
 
-  it('ignores status from a workspace that is no longer active', () => {
-    const store = connectedTo('office');
+  it('only begins a connection for the active workspace', () => {
+    const store = createConnectionStore();
+    assert.equal(store.getState().beginConnection('office'), null);
+    store.getState().setWorkspace('office');
+    assert.equal(store.getState().beginConnection('home'), null);
+    assert.equal(typeof store.getState().beginConnection('office'), 'number');
+  });
+
+  it('ignores status from a connection to a workspace that is no longer active', () => {
+    const { store, token } = connectedTo('office');
     store.getState().setWorkspace('home');
-    store.getState().setStatus('office', 'connected');
+    store.getState().setStatus(token, 'connected');
     assert.equal(store.getState().status, 'idle');
     assert.equal(store.getState().connected, false);
   });
 
-  it('ignores a late agent_state from the previous workspace after a switch', () => {
-    const store = connectedTo('office');
-    store.getState().setAgentState('office', BUSY);
+  it('ignores a late callback from the first connection after switching office -> home -> office', () => {
+    // Found in review: a workspace-id check alone lets this through.
+    const store = createConnectionStore();
+    store.getState().setWorkspace('office');
+    const first = store.getState().beginConnection('office')!;
+    store.getState().setStatus(first, 'connected');
     store.getState().setWorkspace('home');
+    store.getState().setWorkspace('office');
+    const second = store.getState().beginConnection('office')!;
+    assert.notEqual(first, second);
+
+    store.getState().setStatus(first, 'connected');
+    store.getState().setAgentState(first, BUSY);
+    assert.equal(store.getState().status, 'connecting');
     assert.deepEqual(store.getState().agentState, IDLE_AGENTS);
-    store.getState().setStatus('home', 'connected');
-    store.getState().setAgentState('office', BUSY);
+
+    store.getState().setStatus(second, 'connected');
+    store.getState().setAgentState(second, BUSY);
+    assert.deepEqual(store.getState().agentState, BUSY);
+  });
+
+  it('a new client for the same workspace (replaced host or secret) invalidates the old one', () => {
+    const { store, token: old } = connectedTo('office');
+    store.getState().setAgentState(old, BUSY);
+    const replacement = store.getState().beginConnection('office')!;
     assert.deepEqual(store.getState().agentState, IDLE_AGENTS);
+    assert.equal(store.getState().status, 'connecting');
+    store.getState().setStatus(old, 'unauthorized');
+    assert.equal(store.getState().status, 'connecting');
+    store.getState().setStatus(replacement, 'connected');
+    assert.equal(store.getState().connected, true);
   });
 
   it('applies agent state only while connected', () => {
     const store = createConnectionStore();
     store.getState().setWorkspace('office');
-    store.getState().setAgentState('office', BUSY);
+    const token = store.getState().beginConnection('office')!;
+    store.getState().setAgentState(token, BUSY);
     assert.deepEqual(store.getState().agentState, IDLE_AGENTS);
-    store.getState().setStatus('office', 'connected');
-    store.getState().setAgentState('office', BUSY);
+    store.getState().setStatus(token, 'connected');
+    store.getState().setAgentState(token, BUSY);
     assert.deepEqual(store.getState().agentState, BUSY);
   });
 
-  it('drops the pipeline back to idle when the connection is lost', () => {
-    const store = connectedTo('office');
-    store.getState().setAgentState('office', BUSY);
-    store.getState().setStatus('office', 'reconnecting');
+  it('drops the pipeline back to idle for every status except connected', () => {
+    for (const status of ['idle', 'connecting', 'reconnecting', 'unauthorized'] as const) {
+      const { store, token } = connectedTo('office');
+      store.getState().setAgentState(token, BUSY);
+      store.getState().setStatus(token, status);
+      assert.deepEqual(store.getState().agentState, IDLE_AGENTS, status);
+    }
+  });
+
+  it('shows a fresh pipeline after reconnecting from a busy one', () => {
+    const { store, token } = connectedTo('office');
+    store.getState().setAgentState(token, BUSY);
+    store.getState().setStatus(token, 'reconnecting');
+    store.getState().setStatus(token, 'connected');
     assert.deepEqual(store.getState().agentState, IDLE_AGENTS);
   });
 
+  it('ignores status values it does not know', () => {
+    const { store, token } = connectedTo('office');
+    store.getState().setStatus(token, 'exploding' as ConnectionStatus);
+    assert.equal(store.getState().status, 'connected');
+  });
+
   it('rejects agent states with unknown values and strips unknown fields', () => {
-    const store = connectedTo('office');
-    store.getState().setAgentState('office', { ...BUSY, monitor: 'dancing' } as unknown as AgentState);
+    const { store, token } = connectedTo('office');
+    store.getState().setAgentState(token, { ...BUSY, monitor: 'dancing' } as unknown as AgentState);
     assert.deepEqual(store.getState().agentState, IDLE_AGENTS);
-    store.getState().setAgentState('office', { ...BUSY, extra: '<script>' } as unknown as AgentState);
+    store.getState().setAgentState(token, { ...BUSY, extra: '<script>' } as unknown as AgentState);
     assert.deepEqual(store.getState().agentState, BUSY);
     assert.equal('extra' in store.getState().agentState, false);
   });
 
   it('switching to the same workspace changes nothing', () => {
-    const store = connectedTo('office');
-    store.getState().setAgentState('office', BUSY);
+    const { store, token } = connectedTo('office');
+    store.getState().setAgentState(token, BUSY);
     store.getState().setWorkspace('office');
     assert.equal(store.getState().status, 'connected');
     assert.deepEqual(store.getState().agentState, BUSY);
   });
 
-  it('reset clears everything', () => {
-    const store = connectedTo('office');
-    store.getState().setAgentState('office', BUSY);
+  it('removing the last workspace clears the scope and refuses old updates', () => {
+    const { store, token } = connectedTo('office');
+    store.getState().setWorkspace(null);
+    store.getState().setStatus(token, 'connected');
+    const s = store.getState();
+    assert.deepEqual([s.workspaceId, s.status, s.connected], [null, 'idle', false]);
+    assert.equal(store.getState().beginConnection('office'), null);
+  });
+
+  it('reset clears everything and invalidates the current token', () => {
+    const { store, token } = connectedTo('office');
+    store.getState().setAgentState(token, BUSY);
     store.getState().reset();
+    store.getState().setStatus(token, 'connected');
     const s = store.getState();
     assert.deepEqual([s.workspaceId, s.status, s.connected], [null, 'idle', false]);
     assert.deepEqual(s.agentState, IDLE_AGENTS);
