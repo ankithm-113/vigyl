@@ -53,6 +53,7 @@ export interface ConnectionController {
 }
 
 export const CONNECTION_LOST = 'Connection lost before the server replied.';
+export const SERVER_CHANGED = 'This approval belonged to the previous server settings and no longer applies.';
 
 function sameEndpoint(a: Workspace | null, b: Workspace | null): boolean {
   if (a === null || b === null) return a === b;
@@ -66,12 +67,18 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   let client: ClientLike | null = null;
   let token: number | null = null;
   let current: Workspace | null = null;
+  let revision = -1;
   let disposed = false;
 
-  function closeUnfinished(): void {
+  // Commands waiting for a reply always close: their replies went to a socket
+  // that is gone. Approvals awaiting a decision close only when the server
+  // itself changed (found in review): they belong to that daemon and device.
+  function closeUnfinished(includeApprovals = false): void {
     for (const entry of commands().commands) {
       if (entry.status === 'pending' || entry.status === 'streaming') {
         commands().setStatus(entry.id, 'error', CONNECTION_LOST);
+      } else if (includeApprovals && entry.status === 'awaiting_approval') {
+        commands().setStatus(entry.id, 'error', SERVER_CHANGED);
       }
     }
   }
@@ -143,16 +150,23 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     if (disposed) return;
     const state = deps.workspaces.getState();
     const active = state.workspaces.find((w) => w.id === state.activeId) ?? null;
-    if (sameEndpoint(active, current)) return;
+    // A saved secret changes nothing visible, so the revision is part of what
+    // makes a connection: re-saving credentials must reconnect (found in
+    // review: correcting a wrong secret left the client stopped).
+    const sameRevision = state.credentialsRevision === revision;
+    if (sameEndpoint(active, current) && sameRevision) return;
 
     const sameWorkspace = active !== null && current !== null && active.id === current.id;
+    const serverChanged = sameWorkspace && !sameEndpoint(active, current);
     teardown();
     current = active ? { ...active } : null;
+    revision = state.credentialsRevision;
 
     if (sameWorkspace) {
-      // Same workspace, new host/port/device: replies to requests sent over
-      // the old connection will never arrive.
-      closeUnfinished();
+      // Same workspace, reconnecting: replies to requests sent over the old
+      // connection will never arrive. If the host, port or device changed, its
+      // approvals belonged to another daemon and go too.
+      closeUnfinished(serverChanged);
     } else {
       commands().setWorkspace(active?.id ?? null);
       connection().setWorkspace(active?.id ?? null);
@@ -178,11 +192,21 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
 
   function decide(kind: 'approve' | 'deny', entryId: string, approvalId: string): string {
     const c = connectedClient();
+    const before = commands().commands.find((e) => e.id === entryId)?.approval;
     const register: BeforeSend = (id) => {
       commands().linkRequest(id, entryId);
       commands().recordApprovalDecision(id, kind === 'approve' ? 'approved' : 'denied');
     };
     const request = kind === 'approve' ? c.approve(approvalId, register) : c.deny(approvalId, register);
+    // A busy daemon refuses before claiming the approval, so it is still valid:
+    // put it back in front of the user instead of ending the entry as an error.
+    request.result.then((event) => {
+      const data = event.payload.data as { status?: unknown } | undefined;
+      if (client === c && event.type === 'error' && data?.status === 'busy' && before) {
+        const { decision: _decision, ...approval } = before;
+        commands().markAwaitingApproval(request.id, approval);
+      }
+    }, () => undefined);
     return watch(request, c);
   }
 
@@ -202,6 +226,9 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       const t = token;
       disposed = true;
       unsubscribe();
+      // Teardown detaches listeners, so the drop is not reported: close what was
+      // waiting for a reply here, or it would spin for ever after a remount.
+      closeUnfinished();
       teardown();
       if (t !== null) connection().setStatus(t, 'idle');
     },

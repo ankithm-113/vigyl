@@ -188,3 +188,16 @@ test('a rejected action does not poison the queue for subsequent actions', async
   assert.deepEqual(store.getState().workspaces, await storage.listWorkspaces());
   assert.deepEqual(store.getState().workspaces, [home]);
 });
+
+test('saving credentials bumps a non-secret revision, so the connection can restart', async () => {
+  const workspace: Workspace = { id: 'office-1', name: 'Office', host: 'localhost', port: 8472, deviceId: 'device-1' };
+  const storage = new WorkspaceStorage(new MemoryStore());
+  const store = createWorkspaceStore(storage);
+  const before = store.getState().credentialsRevision;
+  await store.getState().addWorkspace(workspace, 'first');
+  const once = store.getState().credentialsRevision;
+  assert.ok(once > before);
+  await store.getState().addWorkspace(workspace, 'second');
+  assert.ok(store.getState().credentialsRevision > once);
+  assert.equal(JSON.stringify(store.getState()).includes('second'), false);
+});

@@ -226,11 +226,13 @@ class FakeClient extends EventEmitter {
   constructor(readonly workspace: Workspace) { super(); }
   connect() { return Promise.resolve(); }
   disconnect() { this.disconnected = true; }
+  readonly replies = new Map<string, (event: never) => void>();
   private request(type: string, arg: string, beforeSend?: (id: string) => void): SentRequest {
     const id = this.workspace.id + '-' + type + '-' + ++this.seq;
     beforeSend?.(id);
     this.sent.push({ type, id, arg });
-    return { id, result: new Promise(() => undefined) };
+    const result = new Promise((resolve) => this.replies.set(id, resolve)) as SentRequest['result'];
+    return { id, result };
   }
   command(text: string, beforeSend?: (id: string) => void) { return this.request('command', text, beforeSend); }
   approve(approvalId: string, beforeSend?: (id: string) => void) { return this.request('approve', approvalId, beforeSend); }
@@ -388,4 +390,95 @@ test('even a client that cannot be detached cannot write after its token is repl
   assert.deepEqual(entry.output, []);
   assert.equal(f.connection.getState().status, 'connecting');
   assert.equal(f.connection.getState().agentState.machinePeer, 'idle');
+});
+
+// ---------------------------------------------------------------------------
+// From Codex's Day 7 review
+// ---------------------------------------------------------------------------
+
+function awaiting(f: ReturnType<typeof fakeSetup>, client: FakeClient, text = 'clean up', approvalId = 'a-1') {
+  const id = f.controller.send(text);
+  client.emit('hitl_request', { id, type: 'hitl_request', payload: { message: 'Delete?', approvalId, reasons: [], command: 'rm -rf build' } });
+  return id;
+}
+
+test('pointing a workspace at a different server drops approvals that belonged to the old one', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  f.clients[0]!.emit('connected');
+  const id = awaiting(f, f.clients[0]!);
+
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'another-machine.local' }, 's1');
+  const entry = f.commands.getState().commands.find((e) => e.id === id)!;
+  assert.notEqual(entry.status, 'awaiting_approval');
+  assert.equal(entry.status, 'error');
+});
+
+test('saving corrected credentials for the same server reconnects, and keeps its approvals', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 'wrong');
+  const first = f.clients[0]!;
+  first.emit('connected');
+  const id = awaiting(f, first);
+  first.emit('unauthorized');
+  assert.equal(f.connection.getState().status, 'unauthorized');
+
+  await f.workspaces.getState().addWorkspace(office, 'right');
+  assert.equal(f.clients.length, 2);
+  assert.equal(first.disconnected, true);
+  assert.equal(f.connection.getState().status, 'connecting');
+  assert.equal(f.commands.getState().commands.find((e) => e.id === id)?.status, 'awaiting_approval');
+});
+
+test('disposing closes commands still waiting for a reply, and a new controller on the same stores works', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  f.clients[0]!.emit('connected');
+  const running = f.controller.send('npm test');
+  const held = awaiting(f, f.clients[0]!, 'clean up', 'a-9');
+  f.controller.dispose();
+
+  const after = f.commands.getState().commands;
+  assert.equal(after.find((e) => e.id === running)?.status, 'error');
+  assert.equal(after.find((e) => e.id === running)?.message, CONNECTION_LOST);
+  assert.equal(after.find((e) => e.id === held)?.status, 'awaiting_approval');
+
+  const clients: FakeClient[] = [];
+  const again = createConnectionController({
+    workspaces: f.workspaces,
+    commands: f.commands,
+    connection: f.connection,
+    createClient: (workspace) => {
+      const client = new FakeClient(workspace);
+      clients.push(client);
+      return client as unknown as ClientLike;
+    },
+  });
+  assert.equal(clients.length, 1);
+  assert.equal(f.connection.getState().status, 'connecting');
+  clients[0]!.emit('connected');
+  assert.equal(typeof again.send('npm test'), 'string');
+  again.dispose();
+});
+
+test('a busy daemon refusing an approval leaves the approval waiting, not hidden', async () => {
+  // daemon.ts returns busy BEFORE claiming the approval, so it is still valid.
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const client = f.clients[0]!;
+  client.emit('connected');
+  const id = awaiting(f, client);
+  const approveId = f.controller.approve(id, 'a-1');
+  assert.equal(f.commands.getState().commands.find((e) => e.id === id)?.status, 'pending');
+
+  const busy = { id: approveId, type: 'error', payload: { message: 'A command is already running. Wait for it to finish.', data: { status: 'busy' } } };
+  client.emit('error', busy);
+  (client.replies.get(approveId) as ((event: unknown) => void) | undefined)?.(busy);
+  await new Promise((resolve) => setImmediate(resolve));
+
+  const entry = f.commands.getState().commands.find((e) => e.id === id)!;
+  assert.equal(entry.status, 'awaiting_approval');
+  assert.equal(entry.approval?.approvalId, 'a-1');
+  assert.equal(entry.approval?.decision, undefined);
+  assert.equal(entry.approval?.command, 'rm -rf build');
 });

@@ -9,6 +9,12 @@ export interface WorkspaceState {
   activeId: string | null;
   loaded: boolean;
   lastError: string | null;
+  /**
+   * Bumped every time credentials are saved. Not a secret and not derived from
+   * one: it only tells the connection layer that a reconnect is needed (for
+   * example after correcting a wrong secret for the same server).
+   */
+  credentialsRevision: number;
   load(): Promise<void>;
   addWorkspace(workspace: Workspace, secret: string): Promise<void>;
   removeWorkspace(id: string): Promise<void>;
@@ -39,6 +45,7 @@ function buildWorkspaceStore(getStorage: () => Storage) {
     activeId: null,
     loaded: false,
     lastError: null,
+    credentialsRevision: 0,
 
     load: () => run(async () => {
       const storage = getStorage();
@@ -62,7 +69,7 @@ function buildWorkspaceStore(getStorage: () => Storage) {
         const index = workspaces.findIndex(entry => entry.id === clean.id);
         if (index === -1) workspaces.push(clean);
         else workspaces[index] = clean;
-        set({ workspaces, activeId: clean.id, loaded: true, lastError: null });
+        set({ workspaces, activeId: clean.id, loaded: true, lastError: null, credentialsRevision: get().credentialsRevision + 1 });
       });
     },
 
