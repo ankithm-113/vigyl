@@ -1,4 +1,5 @@
-import { View, Text, StyleSheet, FlatList, KeyboardAvoidingView, Platform } from 'react-native';
+import { useState } from 'react';
+import { View, Text, StyleSheet, FlatList, KeyboardAvoidingView, Platform, Pressable } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { CommandBar } from '../components/CommandBar';
 import { OutputStream } from '../components/OutputStream';
@@ -15,7 +16,10 @@ export interface HomeActions {
   deny(entryId: string, approvalId: string): boolean | void;
 }
 
+const EXAMPLES = ['run the tests', 'show disk usage', 'what changed on main?'];
+
 export function HomeScreen({ actions }: { actions: HomeActions }) {
+  const [draft, setDraft] = useState('');
   const commands = useCommandStore(s => s.commands);
   const status = useConnectionStore(s => s.status);
   const connected = useConnectionStore(s => s.connected);
@@ -60,10 +64,27 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
         <FlatList
           data={commands}
           keyExtractor={c => c.id}
-          inverted
+          inverted={commands.length > 0}
           contentContainerStyle={styles.list}
           keyboardShouldPersistTaps="handled"
           renderItem={({ item }) => <OutputStream entry={item} />}
+          ListEmptyComponent={connected ? (
+            <View style={styles.ready}>
+              <Text style={styles.emptyText}>Server is ready. Try a command:</Text>
+              <Text style={styles.exampleHint}>Tap an example to fill the command bar.</Text>
+              {EXAMPLES.map(example => (
+                <Pressable
+                  key={example}
+                  style={styles.example}
+                  accessibilityRole="button"
+                  accessibilityLabel={'Fill command: ' + example}
+                  onPress={() => setDraft(example)}
+                >
+                  <Text style={styles.exampleText}>{example}</Text>
+                </Pressable>
+              ))}
+            </View>
+          ) : undefined}
         />
       ) : (
         <View style={styles.empty}>
@@ -71,7 +92,7 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
         </View>
       )}
 
-      <CommandBar onSend={handleSend} disabled={disabled} />
+      <CommandBar onSend={handleSend} disabled={disabled} value={draft} onChangeText={setDraft} />
 
       {pending && !connected && (
         <Text style={styles.held}>
@@ -117,6 +138,10 @@ const styles = StyleSheet.create({
   held: { color: '#ffd24e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, paddingHorizontal: 16, paddingBottom: 8 },
   unauthorized: { color: '#ff4e4e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, padding: 16 },
   list: { paddingHorizontal: 16, paddingBottom: 8 },
+  ready: { paddingTop: 24, gap: 8 },
+  exampleHint: { color: '#777', fontFamily: 'SpaceMono', fontSize: 12, marginBottom: 4 },
+  example: { alignSelf: 'flex-start', borderWidth: 1, borderColor: '#1a1a1a', borderRadius: 6, minHeight: 44, justifyContent: 'center', paddingHorizontal: 12, paddingVertical: 8 },
+  exampleText: { color: '#888', fontFamily: 'SpaceMono', fontSize: 13 },
   empty: { flex: 1, paddingHorizontal: 16, paddingTop: 16 },
   emptyText: { color: '#888', fontFamily: 'SpaceMono', fontSize: 13, lineHeight: 20 },
 });
