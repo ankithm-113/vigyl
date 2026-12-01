@@ -28,8 +28,8 @@ testing the app on Android.
 
 ## Setup (once)
 
-After the development-client dependency is in the app and your normal repo
-setup is complete, open PowerShell at the repository root:
+Run `npm install` at the repository root first if you have not since pulling,
+then open PowerShell at the repository root:
 
 ```powershell
 npm install -g eas-cli
@@ -44,10 +44,12 @@ and commit the project ID yourself once it points to the correct project. Keep
 the existing app identifiers and version. Never commit signing credentials,
 service-account files, or personal account information.
 
-All the commands below run from `packages/app`. EAS builds run in the cloud,
-so check that your build archive excludes `.env`, `.vigyl/`, and any local
-credentials before uploading. Let EAS manage signing credentials when prompted
-unless you already have signing set up.
+All the commands below run from `packages/app`. EAS builds run in the cloud
+and upload the repository as git sees it: anything in `.gitignore` (`.env`,
+`.vigyl/`, `PROGRESS.md`, `build_docs/`) stays on your laptop. **Do not add an
+`.easignore` file**: it replaces `.gitignore` for uploads, and anything it
+forgets would be sent. Let EAS manage signing credentials when prompted unless
+you already have signing set up.
 
 ## Register your iPhone (before an internal iOS build)
 
