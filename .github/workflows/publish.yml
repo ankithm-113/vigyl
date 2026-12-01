@@ -43,13 +43,16 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          # 22, not 20: the test scripts pass node --test a glob, which Node 20
+          # does not expand. The v0.2.0 run failed with "Could not find
+          # test-dist/**/*.test.js" while every test passed locally on Node 24.
+          node-version: '22'
           # Required even with OIDC: it writes the .npmrc that points publish
           # at the public registry.
           registry-url: 'https://registry.npmjs.org'
 
       - name: Use an npm that supports trusted publishing
-        # Node 20 ships npm 10, which has no OIDC support and would fail with a
+        # Node 22 ships npm 10, which has no OIDC support and would fail with a
         # confusing auth error rather than saying so.
         run: |
           npm install -g npm@^11.5.1
