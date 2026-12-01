@@ -67,6 +67,7 @@ test('shows the active workspace and commands from the store, including updates'
   expect(screen.queryByText('Other server')).toBeNull();
   expect(screen.getByText('check status')).toBeTruthy();
   expect(screen.getByText('Ready')).toBeTruthy();
+  expect(screen.queryByText('Server is ready. Try a command:')).toBeNull();
   await act(() => commands.addCommand('build project', 'request-2'));
   expect(screen.getByText('build project')).toBeTruthy();
 }, 15_000);
@@ -81,9 +82,58 @@ test.each(statuses)('only enables the bar when connected (%s)', async (status) =
   expect(input).toHaveProp('editable', status === 'connected');
   if (status === 'connected') {
     expect(button).toBeEnabled();
+    expect(screen.getByText('Server is ready. Try a command:')).toBeTruthy();
+    expect(screen.getByText('run the tests')).toBeTruthy();
+    expect(screen.getByText('show disk usage')).toBeTruthy();
+    expect(screen.getByText('what changed on main?')).toBeTruthy();
   } else {
     expect(button).toBeDisabled();
+    expect(screen.queryByText('Server is ready. Try a command:')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Fill command: run the tests' })).toBeNull();
   }
+});
+
+test('hides the ready state on disconnect and after the first command', async () => {
+  const token = selectWorkspace();
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.getByText('Server is ready. Try a command:')).toBeTruthy();
+
+  await act(() => useConnectionStore.getState().setStatus(token, 'reconnecting'));
+  expect(screen.queryByText('Server is ready. Try a command:')).toBeNull();
+
+  await act(() => useConnectionStore.getState().setStatus(token, 'connected'));
+  expect(screen.getByText('Server is ready. Try a command:')).toBeTruthy();
+
+  await act(() => useCommandStore.getState().addCommand('check status', 'request-1'));
+  expect(screen.getByText('check status')).toBeTruthy();
+  expect(screen.queryByText('Server is ready. Try a command:')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Fill command: run the tests' })).toBeNull();
+});
+
+test('prefills an editable draft without sending until the send button is pressed', async () => {
+  selectWorkspace();
+  await render(<HomeScreen actions={actions} />);
+  await fireEvent.press(screen.getByRole('button', { name: 'Fill command: run the tests' }));
+  expect(screen.getByLabelText('Command input')).toHaveProp('value', 'run the tests');
+  await fireEvent.press(screen.getByRole('button', { name: 'Fill command: show disk usage' }));
+  expect(screen.getByLabelText('Command input')).toHaveProp('value', 'show disk usage');
+  expect(actions.send).not.toHaveBeenCalled();
+  expect(Haptics.impactAsync).not.toHaveBeenCalled();
+
+  await fireEvent.changeText(screen.getByLabelText('Command input'), 'show local disk usage');
+  await fireEvent.press(screen.getByRole('button', { name: 'Send command' }));
+  expect(actions.send).toHaveBeenCalledTimes(1);
+  expect(actions.send).toHaveBeenCalledWith('show local disk usage');
+  expect(screen.getByLabelText('Command input')).toHaveProp('value', '');
+});
+
+test('does not show the ready state without a selected server and with no commands', async () => {
+  selectWorkspace();
+  useWorkspaceStore.setState({ activeId: null });
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.getByText('No workspace selected. Add or select a server under SERVERS.')).toBeTruthy();
+  expect(screen.queryByText('Server is ready. Try a command:')).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Fill command: run the tests' })).toBeNull();
 });
 
 test('sends through the injected action with light haptic feedback', async () => {

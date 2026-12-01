@@ -1,14 +1,19 @@
 import { useState } from 'react';
 import { View, TextInput, Pressable, Text, StyleSheet } from 'react-native';
 
-interface Props {
+type Props = {
   /** Return false when the command was not accepted: the text is kept. */
   onSend: (text: string) => boolean | void;
   disabled?: boolean;
-}
+} & (
+  | { value: string; onChangeText: (text: string) => void }
+  | { value?: never; onChangeText?: never }
+);
 
-export function CommandBar({ onSend, disabled = false }: Props) {
-  const [text, setText] = useState('');
+export function CommandBar({ onSend, disabled = false, value, onChangeText }: Props) {
+  const [draft, setDraft] = useState('');
+  const text = value ?? draft;
+  const setText = onChangeText ?? setDraft;
 
   const handleSubmit = () => {
     const trimmed = text.trim();

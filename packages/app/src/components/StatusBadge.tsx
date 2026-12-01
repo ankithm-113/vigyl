@@ -35,7 +35,13 @@ export function StatusBadge({ status }: { status: ConnectionStatus }) {
   const state = STATES[status];
 
   return (
-    <View style={styles.container} accessible accessibilityLabel={state.accessibilityLabel}>
+    <View
+      style={styles.container}
+      accessible
+      accessibilityRole="text"
+      accessibilityLabel={state.accessibilityLabel}
+      accessibilityLiveRegion="polite"
+    >
       <Animated.View style={[styles.dot, { backgroundColor: state.color }, dotStyle]} />
       <Text style={[styles.text, { color: state.color }]}>{state.label}</Text>
     </View>
