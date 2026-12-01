@@ -11,6 +11,8 @@ const mockActions = { send: jest.fn(), approve: jest.fn(), deny: jest.fn() };
 const mockUseWebSocket = jest.fn(() => mockActions);
 
 jest.mock('./stores/bindings', () => ({}));
+const mockNotifier = { init: jest.fn(async () => true), handle: jest.fn(async () => true) };
+jest.mock('./lib/expoNotifications', () => ({ notifier: mockNotifier }));
 // Without measurements SafeAreaProvider renders nothing under Jest; the library ships this mock for tests.
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 jest.mock('./hooks/useWebSocket', () => ({ useWebSocket: () => mockUseWebSocket() }));
@@ -37,6 +39,7 @@ beforeEach(() => {
 test('loads saved servers once, mounts one connection, and shows the four tabs', async () => {
   await render(<App />);
   expect(load).toHaveBeenCalledTimes(1);
+  expect(mockNotifier.init).toHaveBeenCalledTimes(1);
   expect(mockUseWebSocket).toHaveBeenCalled();
   for (const label of ['CMD', 'AGENTS', 'HISTORY', 'SERVERS']) expect(screen.getByText(label)).toBeTruthy();
   await screen.findByText('Office server');

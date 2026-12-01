@@ -9,6 +9,7 @@ import { useFonts, SpaceMono_400Regular, SpaceMono_700Bold } from '@expo-google-
 import { Navigation } from './src/navigation';
 import { useWebSocket } from './src/hooks/useWebSocket';
 import { useWorkspaceStore } from './src/stores/workspaceStore';
+import { notifier } from './src/lib/expoNotifications';
 
 // The screens use fontFamily 'SpaceMono' throughout (guide key decision 3), so the
 // family is registered under exactly that name. The font ships inside the app bundle;
@@ -30,6 +31,8 @@ export default function App() {
     // Saved servers come from secure storage; the controller connects to the
     // active one as soon as they arrive.
     void useWorkspaceStore.getState().load();
+    // Handler and local permission only; nothing registers for remote push.
+    void notifier.init();
   }, []);
 
   useEffect(() => {

@@ -11,6 +11,7 @@ import { WorkspaceStorage, type KeyValueStore, type Workspace } from './storage'
 import { VIGYLWSClient, type SentRequest, type WebSocketConstructor } from './wsClient';
 import { CONNECTION_LOST, createConnectionController, type ClientLike } from './connectionController';
 import type { NotifyEvent } from './notifyEvents';
+import { createNotifier, type NotificationApi } from './notifications';
 import { createWorkspaceStore } from '../stores/workspaceStore';
 import { createCommandStore } from '../stores/commandStore';
 import { createConnectionStore } from '../stores/connectionStore';
@@ -719,4 +720,51 @@ test('a notifier that throws cannot break the connection', async () => {
   const id = controller.send('npm test');
   assert.doesNotThrow(() => clients[0]!.emit('error', { id, type: 'error', payload: { message: 'exit 1' } }));
   assert.equal(s.commands.getState().commands.find((e) => e.id === id)?.status, 'error');
+});
+
+test('end to end with the real notifier: a repeated approval notifies once, an old connection never', async () => {
+  const scheduled: { title?: string | null; body?: string | null }[] = [];
+  const api: NotificationApi = {
+    setNotificationHandler() {},
+    async getPermissionsAsync() { return { granted: true, canAskAgain: true }; },
+    async requestPermissionsAsync() { return { granted: true, canAskAgain: true }; },
+    async scheduleNotificationAsync(request) {
+      scheduled.push({ title: request.content.title, body: request.content.body });
+      return 'n';
+    },
+    async setNotificationChannelAsync() { return null; },
+  };
+  const notifier = createNotifier(api, { platform: 'ios' });
+  assert.equal(await notifier.init(), true);
+
+  const s = stores();
+  const clients: FakeClient[] = [];
+  const controller = createConnectionController({
+    workspaces: s.workspaces,
+    commands: s.commands,
+    connection: s.connection,
+    createClient: (workspace) => {
+      const client = new FakeClient(workspace);
+      clients.push(client);
+      return client as unknown as ClientLike;
+    },
+    notify: (event) => { void notifier.handle(event); },
+  });
+  await s.workspaces.getState().addWorkspace(office, 's1');
+  const first = clients[0]!;
+  first.emit('connected');
+  const id = controller.send('clean up the build folder');
+  const hitl = { id, type: 'hitl_request', payload: { message: 'Delete?', approvalId: 'a-1', reasons: [], command: 'rm -rf build' } };
+  first.emit('hitl_request', hitl);
+  first.emit('hitl_request', hitl);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(scheduled, [{ title: 'Vigyl: approval needed', body: 'Will run: rm -rf build' }]);
+
+  // After the server changes, the old client's events notify nothing.
+  first.removeAllListeners = (() => first) as typeof first.removeAllListeners;
+  await s.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local' }, 's1');
+  first.emit('hitl_request', { id, type: 'hitl_request', payload: { message: 'late', approvalId: 'a-2', reasons: [] } });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(scheduled.length, 1);
+  controller.dispose();
 });

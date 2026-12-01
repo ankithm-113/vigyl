@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { createConnectionController, type ConnectionController } from '../lib/connectionController';
+import { notifier } from '../lib/expoNotifications';
 import { secureRandomBytes } from '../lib/random';
 import { VIGYLWSClient } from '../lib/wsClient';
 import { useCommandStore } from '../stores/commandStore';
@@ -14,6 +15,10 @@ export function createAppController(): ConnectionController {
     connection: useConnectionStore,
     createClient: (workspace, getCredentials) =>
       new VIGYLWSClient(workspace, { getCredentials, randomBytes: secureRandomBytes }),
+    // Fire and forget: the notifier catches its own errors and dedupes by key.
+    notify: (event) => {
+      void notifier.handle(event);
+    },
   });
 }
 
