@@ -2,7 +2,7 @@
   "name": "vigyl",
   "version": "0.2.0",
   "private": true,
-  "description": "Vigyl \u2014 your infrastructure, in your pocket.",
+  "description": "Vigyl — your infrastructure, in your pocket.",
   "packageManager": "npm@11.6.4",
   "workspaces": [
     "packages/*"
@@ -21,5 +21,8 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "overrides": {
+    "react-native-worklets": "0.13.0"
   }
 }

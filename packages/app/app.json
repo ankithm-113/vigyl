@@ -37,8 +37,14 @@
         }
       ],
       "expo-secure-store",
-      "expo-notifications",
-      "expo-font"
+      [
+        "expo-notifications",
+        {
+          "enableRemoteNotifications": false
+        }
+      ],
+      "expo-font",
+      "expo-system-ui"
     ]
   }
 }

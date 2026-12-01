@@ -110,27 +110,21 @@ version it pins. The guide's list of libraries is otherwise sound.
 
 ## Where the app lives
 
-The guide puts it at `packages/app`. That fights the existing setup: this is an
-npm workspace with hoisting, and Metro resolves modules differently from Node —
-a hoisted `node_modules` at the repo root is a well-known source of "unable to
-resolve module" errors in Expo monorepos.
+**`packages/app`, as the guide says**, published as nothing: `@vigylx/app` is
+`"private": true`, and the release workflow publishes a fixed list of the four
+libraries, so the app can never reach npm by accident.
 
-**Use `apps/mobile`**, kept out of the `packages/*` glob that the publishable
-libraries use:
+An earlier draft of this note proposed `apps/mobile` to dodge Metro's trouble
+with hoisted `node_modules` in npm workspaces. That turned out unnecessary:
+Expo SDK 58 detects the workspace itself, and the app bundles for Android
+(594 modules) with **no custom `metro.config.js`**.
 
-```
-vigyl/
-├── packages/        # published to npm
-│   ├── daemon/  slm/  mcp-servers/  cli/
-└── apps/            # not published
-    └── mobile/      # the Expo app
-```
+The app can depend on `@vigylx/daemon` for its protocol types:
+`ServerEvent`, `ClientMessage` and `AuthorizedDevice` are already exported, and
+duplicating them in the app is how the two ends drift apart.
 
-`apps/*` is in the workspaces list so the app can depend on `@vigylx/daemon` for
-its protocol types — `ServerEvent`, `ClientMessage`, `AuthorizedDevice` are
-already exported, and duplicating them in the app is how the two ends drift
-apart. Metro needs `watchFolders` pointed at the repo root and
-`nodeModulesPaths` including both, which is the standard Expo monorepo config.
+The app needs **Node 22.13 or later** (Expo SDK 58 / React Native 0.88). The
+libraries still run on Node 20.
 
 ## What the app can rely on today
 
@@ -168,6 +162,5 @@ get.
 
 ## What this does not decide
 
-Nothing here is built. No app code exists, `apps/mobile` is an empty placeholder
-with a README, and nothing in the daemon has changed. The first Month 3 go
-decides questions 1–5 and then starts.
+Month 3 has started: the app is scaffolded at `packages/app`. The open
+questions above are being answered as the month goes.
