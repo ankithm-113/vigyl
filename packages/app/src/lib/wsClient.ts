@@ -91,9 +91,27 @@ export function parseServerEvent(raw: unknown): WSEvent | null {
   if (p.expiresAt !== undefined && (typeof p.expiresAt !== 'number' || !Number.isFinite(p.expiresAt))) return null;
   if (p.description !== undefined && typeof p.description !== 'string') return null;
   if (p.command !== undefined && typeof p.command !== 'string') return null;
+  if (p.serverTime !== undefined && (typeof p.serverTime !== 'number' || !Number.isFinite(p.serverTime))) return null;
   if (value.type === 'hitl_request' && (!p.approvalId || !Array.isArray(p.reasons))) return null;
   return value as WSEvent;
 }
+
+/**
+ * A request in flight. `id` is the id the daemon will answer under; `result`
+ * settles on that id's terminal event (success, error or hitl_request) and
+ * rejects if the connection drops first.
+ */
+export interface SentRequest {
+  id: string;
+  result: Promise<TerminalEvent>;
+}
+
+/**
+ * Called with the request id after it is chosen and before the frame is sent,
+ * so the caller can register it (e.g. in the command store) before any reply
+ * can arrive. If it throws, nothing is sent and the error is rethrown.
+ */
+export type BeforeSend = (id: string) => void;
 
 interface Pending<T> {
   resolve: (value: T) => void;
@@ -266,12 +284,16 @@ export class VIGYLWSClient extends EventEmitter<Events> {
     this.emit('event', event);
   }
 
-  private async send(type: 'command' | 'approve' | 'deny', payload: ClientMessage['payload']): Promise<TerminalEvent> {
+  // Synchronous on purpose (found in review): the caller learns the id, and can
+  // register it, before the frame leaves, and a send that cannot happen fails
+  // before anything is registered for it.
+  private send(type: 'command' | 'approve' | 'deny', payload: ClientMessage['payload'], beforeSend?: BeforeSend): SentRequest {
     const socket = this.socket;
     if (!this.ready || !socket || socket.readyState !== 1) throw new Error('Not connected');
     const id = this.nextId();
+    beforeSend?.(id);
     const message: ClientMessage = { id, type, payload };
-    return new Promise((resolve, reject) => {
+    const result = new Promise<TerminalEvent>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       try {
         socket.send(JSON.stringify(message));
@@ -280,17 +302,18 @@ export class VIGYLWSClient extends EventEmitter<Events> {
         reject(new Error('Could not send request'));
       }
     });
+    return { id, result };
   }
 
-  command(text: string): Promise<TerminalEvent> {
-    return this.send('command', { text });
+  command(text: string, beforeSend?: BeforeSend): SentRequest {
+    return this.send('command', { text }, beforeSend);
   }
 
-  approve(approvalId: string): Promise<TerminalEvent> {
-    return this.send('approve', { approvalId });
+  approve(approvalId: string, beforeSend?: BeforeSend): SentRequest {
+    return this.send('approve', { approvalId }, beforeSend);
   }
 
-  deny(approvalId: string): Promise<TerminalEvent> {
-    return this.send('deny', { approvalId });
+  deny(approvalId: string, beforeSend?: BeforeSend): SentRequest {
+    return this.send('deny', { approvalId }, beforeSend);
   }
 }

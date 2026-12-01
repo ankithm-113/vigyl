@@ -92,6 +92,13 @@ export interface ServerEvent {
      * an approval screen must show this. Additive, so older apps ignore it.
      */
     command?: string;
+    /**
+     * On `hello`: the daemon's clock in ms. Approval deadlines (`expiresAt`)
+     * are set by this clock, so the app measures them against it, not against
+     * the phone's own clock, which may be off by up to the two-minute window
+     * the handshake allows. Additive.
+     */
+    serverTime?: number;
     data?: unknown;
   };
 }
@@ -534,7 +541,7 @@ export class VigylWebSocketServer {
     this.send(socket, {
       id: 'system',
       type: 'hello',
-      payload: { message: 'Connected to the Vigyl daemon' },
+      payload: { message: 'Connected to the Vigyl daemon', serverTime: Date.now() },
     });
 
     socket.on('pong', () => {

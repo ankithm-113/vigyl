@@ -41,6 +41,8 @@ export interface ConnectionState {
   /** Convenience for the guide's screens: `status === 'connected'`. */
   connected: boolean;
   agentState: AgentState;
+  /** Daemon clock minus phone clock, from the current connection's hello. */
+  clockOffsetMs: number;
 
   /** Switch workspace. A different id resets everything and invalidates old tokens. */
   setWorkspace: (workspaceId: string | null) => void;
@@ -54,6 +56,13 @@ export interface ConnectionState {
   setStatus: (connectionId: number, status: ConnectionStatus) => void;
   /** Ignored unless `connectionId` is current and the connection is up. */
   setAgentState: (connectionId: number, agentState: AgentState) => void;
+  /** Record the daemon's clock from `hello`. Ignored unless `connectionId` is current. */
+  setServerTime: (connectionId: number, serverTime: number, localNow?: number) => void;
+  /**
+   * The daemon's time now, estimated from the phone clock plus the offset.
+   * Approval deadlines are daemon timestamps, so countdowns use this.
+   */
+  serverNow: (localNow?: number) => number;
   reset: () => void;
 }
 
@@ -86,18 +95,27 @@ export function createConnectionStore() {
     status: 'idle',
     connected: false,
     agentState: { ...IDLE_AGENTS },
+    clockOffsetMs: 0,
 
     setWorkspace: (workspaceId) => {
       if (workspaceId === get().workspaceId) return;
-      set({ workspaceId, connectionId: ++lastToken, status: 'idle', connected: false, agentState: { ...IDLE_AGENTS } });
+      set({ workspaceId, connectionId: ++lastToken, status: 'idle', connected: false, agentState: { ...IDLE_AGENTS }, clockOffsetMs: 0 });
     },
 
     beginConnection: (workspaceId) => {
       if (workspaceId !== get().workspaceId) return null;
       const connectionId = ++lastToken;
-      set({ connectionId, status: 'connecting', connected: false, agentState: { ...IDLE_AGENTS } });
+      set({ connectionId, status: 'connecting', connected: false, agentState: { ...IDLE_AGENTS }, clockOffsetMs: 0 });
       return connectionId;
     },
+
+    setServerTime: (connectionId, serverTime, localNow = Date.now()) => {
+      if (connectionId !== get().connectionId || !Number.isFinite(serverTime) || !Number.isFinite(localNow)) return;
+      // Ignores network latency (tens of ms); a deadline is minutes long.
+      set({ clockOffsetMs: serverTime - localNow });
+    },
+
+    serverNow: (localNow = Date.now()) => localNow + get().clockOffsetMs,
 
     setStatus: (connectionId, status) => {
       if (connectionId !== get().connectionId || !STATUSES.includes(status)) return;
@@ -123,7 +141,7 @@ export function createConnectionStore() {
     },
 
     reset: () =>
-      set({ workspaceId: null, connectionId: ++lastToken, status: 'idle', connected: false, agentState: { ...IDLE_AGENTS } }),
+      set({ workspaceId: null, connectionId: ++lastToken, status: 'idle', connected: false, agentState: { ...IDLE_AGENTS }, clockOffsetMs: 0 }),
   }));
 }
 

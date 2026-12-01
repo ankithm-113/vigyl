@@ -84,8 +84,8 @@ test('real daemon: authentication, hello, progress and terminal events route by 
   await client.connect();
   assert.equal(client.connected, true);
   assert.equal(events[0]?.type, 'hello');
-  const slow = client.command('slow');
-  const fast = client.command('fast');
+  const slow = client.command('slow').result;
+  const fast = client.command('fast').result;
   const [a, b] = await Promise.all([slow, fast]);
   assert.equal(a.type, 'success');
   assert.equal(a.payload.message, 'slow');
@@ -114,20 +114,20 @@ test('real daemon: approval and denial use the supplied approval id', { timeout:
   const f = await fixture(t);
   const client = f.client();
   await client.connect();
-  const request = await client.command('needs approval');
+  const request = await client.command('needs approval').result;
   assert.equal(request.type, 'hitl_request');
   assert.equal(request.payload.approvalId, approvalId);
   assert.deepEqual(request.payload.reasons, ['Test']);
   assert.ok(request.payload.expiresAt);
-  const approved = await client.approve(request.payload.approvalId!);
+  const approved = await client.approve(request.payload.approvalId!).result;
   assert.equal(approved.type, 'success');
   assert.equal(approved.payload.message, 'Approved operation');
   assert.notEqual(approved.id, request.id);
-  const second = await client.command('needs approval');
-  const denied = await client.deny(second.payload.approvalId!);
+  const second = await client.command('needs approval').result;
+  const denied = await client.deny(second.payload.approvalId!).result;
   assert.equal(denied.type, 'success');
   assert.equal(denied.payload.message, 'Denied.');
-  const unknown = await client.deny('unknown');
+  const unknown = await client.deny('unknown').result;
   assert.equal(unknown.type, 'error');
 });
 
@@ -154,7 +154,7 @@ test('real daemon: restart reconnects with fresh credentials and nonce; pending 
   let reads = 0;
   const client = f.client({ getCredentials: async () => { reads++; return f.device; } });
   await client.connect();
-  const pending = assert.rejects(client.command('wait'), /Connection closed/);
+  const pending = assert.rejects(client.command('wait').result, /Connection closed/);
   const reconnected = new Promise<void>(resolve => client.once('connected', resolve));
   // Restart the same server instance so its nonce cache survives.
   await f.restart();
@@ -163,7 +163,7 @@ test('real daemon: restart reconnects with fresh credentials and nonce; pending 
   assert.equal(reads, 2);
   assert.equal(f.nonces.length, 2);
   assert.notEqual(f.nonces[0], f.nonces[1]);
-  assert.equal((await client.command('after restart')).type, 'success');
+  assert.equal((await client.command('after restart').result).type, 'success');
 });
 
 test('real daemon: malformed and oversized frames are ignored; agent_state is accepted', { timeout: TIMEOUT }, async t => {
@@ -182,7 +182,7 @@ test('real daemon: malformed and oversized frames are ignored; agent_state is ac
   const agent = new Promise(resolve => client.once('agent_state', resolve));
   socket.send(JSON.stringify({ id: 'agent_state', type: 'agent_state', payload: state }));
   assert.deepEqual(await agent, { id: 'agent_state', type: 'agent_state', payload: state });
-  await client.command('still connected');
+  await client.command('still connected').result;
   assert.deepEqual(events.map(e => e.type), ['agent_state', 'progress', 'success']);
 });
 
@@ -275,4 +275,63 @@ test('hitl_request carries the exact command that will run, and a non-string com
   assert.equal(ok?.type === 'hitl_request' ? ok.payload.command : undefined, 'rm -rf build');
   assert.equal(parseServerEvent(JSON.stringify({ ...base, payload: { ...base.payload, command: 42 } })), null);
   assert.notEqual(parseServerEvent(JSON.stringify(base)), null);
+});
+
+test('the request id is handed out before the frame is sent', async t => {
+  // Found in review: ids were private, so the command store could not
+  // register an entry before its progress arrived.
+  const workspace = { id: 'test', name: 'Test', host: 'localhost', port: 8472, deviceId: 'device-1' };
+  const order: string[] = [];
+  let messageListener: ((event: { data: unknown }) => void) | undefined;
+  class FakeSocket implements SocketLike {
+    readyState = 1;
+    send(data: string) { order.push('sent ' + (JSON.parse(data) as { id: string }).id); }
+    close() {}
+    addEventListener(type: string, listener: ((event: { data: unknown }) => void) | ((event: { code: number }) => void) | (() => void)) {
+      if (type === 'message') messageListener = listener as (event: { data: unknown }) => void;
+    }
+  }
+  const client = new VIGYLWSClient(workspace, {
+    getCredentials: async () => ({ deviceId: 'device-1', secret: 'test-secret' }),
+    randomBytes: nodeRandom,
+    WebSocketImpl: FakeSocket,
+  });
+  t.after(() => client.disconnect());
+  const connected = client.connect();
+  await new Promise(resolve => setImmediate(resolve));
+  messageListener?.({ data: JSON.stringify({ id: 'system', type: 'hello', payload: { message: 'hi', serverTime: 1 } }) });
+  await connected;
+
+  const { id, result } = client.command('build', registered => { order.push('registered ' + registered); });
+  assert.deepEqual(order, ['registered ' + id, 'sent ' + id]);
+  messageListener?.({ data: JSON.stringify({ id, type: 'success', payload: { message: 'done' } }) });
+  assert.equal((await result).type, 'success');
+
+  const approve = client.approve('approval-9', registered => { order.push('approve registered ' + registered); });
+  assert.equal(order.at(-2), 'approve registered ' + approve.id);
+  assert.equal(order.at(-1), 'sent ' + approve.id);
+  messageListener?.({ data: JSON.stringify({ id: approve.id, type: 'success', payload: { message: 'ok' } }) });
+  await approve.result;
+
+  // If registering fails, nothing is sent.
+  const before = order.length;
+  assert.throws(() => client.deny('approval-9', () => { throw new Error('store full'); }), /store full/);
+  assert.equal(order.length, before);
+});
+
+test('sending while not connected fails immediately, before anything is registered', () => {
+  const workspace = { id: 'test', name: 'Test', host: 'localhost', port: 8472, deviceId: 'device-1' };
+  const client = new VIGYLWSClient(workspace, {
+    getCredentials: async () => null,
+    randomBytes: nodeRandom,
+  });
+  let registered = false;
+  assert.throws(() => client.command('build', () => { registered = true; }), /Not connected/);
+  assert.equal(registered, false);
+});
+
+test('hello carries the daemon clock; a non-number serverTime is refused', () => {
+  const hello = parseServerEvent(JSON.stringify({ id: 'system', type: 'hello', payload: { message: 'hi', serverTime: 1764566400000 } }));
+  assert.equal(hello?.type === 'hello' ? hello.payload.serverTime : undefined, 1764566400000);
+  assert.equal(parseServerEvent(JSON.stringify({ id: 'system', type: 'hello', payload: { message: 'hi', serverTime: 'noon' } })), null);
 });

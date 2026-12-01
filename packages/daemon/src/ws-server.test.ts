@@ -440,6 +440,11 @@ describe('a live server', () => {
     const socket = connect(headersFor());
     const hello = await nextMessage(socket);
     assert.equal(hello.type, 'hello');
+    // The daemon's clock, so the app can show approval deadlines (set by this
+    // clock) correctly even when the phone's clock is off.
+    const serverTime = (hello.payload as { serverTime?: unknown }).serverTime;
+    assert.equal(typeof serverTime, 'number');
+    assert.ok(Math.abs((serverTime as number) - Date.now()) < 5_000);
     socket.close();
   });
 

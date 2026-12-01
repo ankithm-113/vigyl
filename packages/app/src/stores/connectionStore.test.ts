@@ -169,3 +169,31 @@ describe('isAgentState', () => {
     }
   });
 });
+
+describe('daemon clock', () => {
+  it('keeps the offset between the daemon clock and the phone clock, per connection', () => {
+    const { store, token } = connectedTo('office');
+    assert.equal(store.getState().clockOffsetMs, 0);
+    store.getState().setServerTime(token, 1_000_000 + 90_000, 1_000_000);
+    assert.equal(store.getState().clockOffsetMs, 90_000);
+    assert.equal(store.getState().serverNow(1_000_000), 1_090_000);
+  });
+
+  it('ignores a server time from an older connection and resets on a new one', () => {
+    const { store, token } = connectedTo('office');
+    store.getState().setServerTime(token, 2_000, 1_000);
+    const next = store.getState().beginConnection('office')!;
+    assert.equal(store.getState().clockOffsetMs, 0);
+    store.getState().setServerTime(token, 9_000, 1_000);
+    assert.equal(store.getState().clockOffsetMs, 0);
+    store.getState().setServerTime(next, 1_500, 1_000);
+    assert.equal(store.getState().clockOffsetMs, 500);
+  });
+
+  it('refuses a server time that is not a finite number', () => {
+    const { store, token } = connectedTo('office');
+    store.getState().setServerTime(token, Number.NaN, 1_000);
+    store.getState().setServerTime(token, Number.POSITIVE_INFINITY, 1_000);
+    assert.equal(store.getState().clockOffsetMs, 0);
+  });
+});
