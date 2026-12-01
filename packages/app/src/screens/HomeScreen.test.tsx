@@ -17,7 +17,7 @@ jest.mock('../components/HITLModal', () => {
     HITLModal: jest.fn((props: HITLModalProps) => React.createElement(
       View,
       null,
-      React.createElement(Text, null, props.command),
+      React.createElement(Text, null, props.request),
       React.createElement(Pressable, {
         accessibilityRole: 'button',
         onPress: () => props.onApprove(props.approval.approvalId),
@@ -135,7 +135,7 @@ test('shows the newest approval and forwards the entry id and daemon approval id
   await render(<HomeScreen actions={actions} />);
   const props = jest.mocked(HITLModal).mock.lastCall?.[0];
   expect(props?.approval).toEqual(approval);
-  expect(props?.command).toBe('second action');
+  expect(props?.request).toBe('second action');
   await fireEvent.press(screen.getByRole('button', { name: 'Approve' }));
   expect(actions.approve).toHaveBeenCalledTimes(1);
   expect(actions.approve).toHaveBeenCalledWith('request-new', 'daemon-approval');

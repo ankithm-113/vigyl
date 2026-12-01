@@ -30,12 +30,13 @@ beforeEach(() => {
   connection.setStatus(connection.beginConnection(workspace.id)!, 'connected');
 });
 
-function awaitApproval(requestId: string, approvalId: string, text = 'rm -rf build') {
+function awaitApproval(requestId: string, approvalId: string, text = 'clean up the build folder', command = 'rm -rf build') {
   const store = useCommandStore.getState();
   store.addCommand(text, requestId);
   store.markAwaitingApproval(requestId, {
     approvalId,
     message: 'This command will delete files.',
+    command,
     reasons: ['matches rule: rm -rf'],
     expiresAt: Date.now() + 5 * 60_000,
   });
@@ -47,6 +48,9 @@ test('an approval in the store opens the real modal, and Approve reaches actions
 
   expect(screen.getByText('APPROVAL REQUIRED')).toBeTruthy();
   expect(screen.getByText('· matches rule: rm -rf')).toBeTruthy();
+  // What will run is the daemon's command, not what the user typed.
+  expect(screen.getByLabelText('Will run: rm -rf build')).toBeTruthy();
+  expect(screen.getByLabelText('You asked: clean up the build folder')).toBeTruthy();
   await fireEvent.press(screen.getByLabelText('Approve'));
   expect(actions.approve).toHaveBeenCalledTimes(1);
   expect(actions.approve).toHaveBeenCalledWith('request-A', 'daemon-approval-1');
@@ -71,11 +75,11 @@ test('Deny reaches actions with both ids, and the entry then shows as denied, no
 });
 
 test('with two approvals waiting, the newest is shown', async () => {
-  awaitApproval('request-A', 'daemon-approval-old', 'rm -rf old');
-  awaitApproval('request-B', 'daemon-approval-new', 'rm -rf new');
+  awaitApproval('request-A', 'daemon-approval-old', 'clean old', 'rm -rf old');
+  awaitApproval('request-B', 'daemon-approval-new', 'clean new', 'rm -rf new');
   await render(<HomeScreen actions={actions} />);
 
-  expect(screen.getByLabelText('Command: rm -rf new')).toBeTruthy();
+  expect(screen.getByLabelText('Will run: rm -rf new')).toBeTruthy();
   await fireEvent.press(screen.getByLabelText('Approve'));
   expect(actions.approve).toHaveBeenCalledWith('request-B', 'daemon-approval-new');
 });

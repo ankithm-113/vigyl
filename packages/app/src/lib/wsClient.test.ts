@@ -268,3 +268,11 @@ test('credentials that cannot be signed stop like a 4001 instead of retrying for
   assert.equal(reads, 1);
   assert.equal(sockets, 0);
 });
+
+test('hitl_request carries the exact command that will run, and a non-string command is refused', () => {
+  const base = { id: 'r1', type: 'hitl_request', payload: { message: 'Clean', approvalId: 'a1', reasons: [] as string[] } };
+  const ok = parseServerEvent(JSON.stringify({ ...base, payload: { ...base.payload, command: 'rm -rf build' } }));
+  assert.equal(ok?.type === 'hitl_request' ? ok.payload.command : undefined, 'rm -rf build');
+  assert.equal(parseServerEvent(JSON.stringify({ ...base, payload: { ...base.payload, command: 42 } })), null);
+  assert.notEqual(parseServerEvent(JSON.stringify(base)), null);
+});

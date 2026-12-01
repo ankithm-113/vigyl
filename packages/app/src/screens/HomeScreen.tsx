@@ -70,7 +70,7 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
         <HITLModal
           key={waiting.approval.approvalId}
           approval={waiting.approval}
-          command={waiting.text}
+          request={waiting.text}
           onApprove={(approvalId) => actions.approve(waiting.id, approvalId)}
           onDeny={(approvalId) => actions.deny(waiting.id, approvalId)}
         />

@@ -1,12 +1,12 @@
-import { useEffect, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { ApprovalMetadata } from '../stores/commandStore';
 
 export interface HITLModalProps {
   /** The approval the daemon is waiting on, exactly as it arrived. */
   approval: ApprovalMetadata;
-  /** The command text that triggered it, shown so the user knows what they are approving. */
-  command: string;
+  /** What the user typed. Context only: what will run is `approval.command`. */
+  request: string;
   /** Called with the daemon's approvalId, never a client-made id. */
   onApprove: (approvalId: string) => void;
   onDeny: (approvalId: string) => void;
@@ -26,25 +26,34 @@ export function formatRemaining(ms: number): string {
  * The approval gate for a destructive action.
  *
  * Differences from the guide's modal, each deliberate:
+ * - It shows **what will run**: the daemon's exact command, or the tool and
+ *   its arguments. Vigyl turns plain English into commands, so the user's
+ *   request alone is not what they are approving (found in review).
  * - It answers with the daemon's `approvalId`. The guide sent a fresh command
  *   with `approved: true`, which the daemon does not accept.
- * - It shows the command and every reason the daemon gave, not only a message.
- * - Approve is disabled once the approval has expired: the daemon would refuse
- *   it, and a button that silently fails is worse than one that says why.
- * - One decision per approval. After a tap both buttons lock, so a double tap
- *   cannot send two approvals.
- * - No "Face ID required" line. Biometric confirmation arrives on Days 17-18;
- *   promising it before then would be untrue.
+ * - Expiry is checked at the moment of the tap, not only on the once-a-second
+ *   tick, and Approve is disabled once expired. The daemon checks again.
+ * - One decision per approval, enforced synchronously: two taps handled
+ *   before the next render still send one decision.
+ * - Not dismissable without a decision, and no "Face ID required" line until
+ *   the biometric gate exists (Days 17-18).
  */
-export function HITLModal({ approval, command, onApprove, onDeny, now = Date.now }: HITLModalProps) {
+export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now }: HITLModalProps) {
   const [clock, setClock] = useState(now);
   const [decided, setDecided] = useState(false);
+  // The synchronous lock. React state alone is not enough: a second tap can be
+  // handled before the re-render that disables the buttons.
+  const decidedFor = useRef<string | null>(null);
 
-  // A new approval is a new decision.
+  // A new approval is a new decision. Deliberately keyed on the approvalId
+  // only: a different clock function must not reset a recorded decision.
   useEffect(() => {
-    setDecided(false);
-    setClock(now());
-  }, [approval.approvalId, now]);
+    if (decidedFor.current !== approval.approvalId) {
+      setDecided(false);
+      setClock(now());
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approval.approvalId]);
 
   const expiresAt = approval.expiresAt;
   const expired = expiresAt !== undefined && clock >= expiresAt;
@@ -57,8 +66,16 @@ export function HITLModal({ approval, command, onApprove, onDeny, now = Date.now
   }, [expiresAt, expired, decided, now]);
 
   const decide = (choice: 'approve' | 'deny') => {
-    if (decided) return;
-    if (choice === 'approve' && expired) return;
+    if (decidedFor.current === approval.approvalId) return;
+    if (choice === 'approve') {
+      // The countdown is display state; this is the check that counts.
+      const at = now();
+      if (expiresAt !== undefined && at >= expiresAt) {
+        setClock(at);
+        return;
+      }
+    }
+    decidedFor.current = approval.approvalId;
     setDecided(true);
     if (choice === 'approve') onApprove(approval.approvalId);
     else onDeny(approval.approvalId);
@@ -73,23 +90,41 @@ export function HITLModal({ approval, command, onApprove, onDeny, now = Date.now
       <View style={styles.overlay}>
         <View style={styles.modal} accessibilityViewIsModal>
           <Text style={styles.label}>APPROVAL REQUIRED</Text>
-          <Text style={styles.command} accessibilityLabel={'Command: ' + command}>
-            {'› ' + command}
-          </Text>
-          <Text style={styles.message}>{approval.message}</Text>
 
-          {approval.reasons.length > 0 && (
-            <View style={styles.reasons}>
-              {approval.reasons.map((reason, index) => (
-                <Text key={index} style={styles.reason}>
-                  {'· ' + reason}
-                </Text>
-              ))}
-            </View>
-          )}
+          <ScrollView style={styles.details} contentContainerStyle={styles.detailsContent}>
+            <Text style={styles.caption}>WILL RUN</Text>
+            {approval.command ? (
+              <Text style={styles.command} accessibilityLabel={'Will run: ' + approval.command} selectable>
+                {approval.command}
+              </Text>
+            ) : (
+              <Text style={styles.unknown}>
+                The server did not say exactly what will run. Deny unless you are sure.
+              </Text>
+            )}
+
+            <Text style={styles.message}>{approval.message}</Text>
+
+            {approval.reasons.length > 0 && (
+              <View style={styles.reasons}>
+                {approval.reasons.map((reason, index) => (
+                  <Text key={index} style={styles.reason}>
+                    {'· ' + reason}
+                  </Text>
+                ))}
+              </View>
+            )}
+
+            <Text style={styles.request} accessibilityLabel={'You asked: ' + request}>
+              {'you asked › ' + request}
+            </Text>
+          </ScrollView>
 
           {expiresAt !== undefined && (
-            <Text style={[styles.expiry, expired && styles.expired]}>
+            <Text
+              style={[styles.expiry, expired && styles.expired]}
+              accessibilityLiveRegion="polite"
+            >
               {expired ? 'This approval has expired.' : 'Expires in ' + formatRemaining(expiresAt - clock)}
             </Text>
           )}
@@ -136,6 +171,9 @@ const styles = StyleSheet.create({
     padding: 24,
     borderWidth: 1,
     borderColor: '#2a2a2a',
+    // Long commands, many reasons or large accessibility fonts scroll inside
+    // the details instead of pushing the buttons off the screen.
+    maxHeight: '90%',
   },
   label: {
     color: '#ffd24e',
@@ -144,22 +182,35 @@ const styles = StyleSheet.create({
     letterSpacing: 2,
     marginBottom: 12,
   },
+  details: { flexGrow: 0, marginBottom: 12 },
+  detailsContent: { paddingBottom: 4 },
+  caption: { color: '#888', fontFamily: 'SpaceMono', fontSize: 10, letterSpacing: 2, marginBottom: 6 },
   command: {
-    color: '#888',
-    fontFamily: 'SpaceMono',
-    fontSize: 12,
-    marginBottom: 8,
-  },
-  message: {
     color: '#fff',
     fontFamily: 'SpaceMono',
-    fontSize: 14,
-    lineHeight: 22,
+    fontSize: 13,
+    lineHeight: 20,
+    backgroundColor: '#000',
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#2a2a2a',
+    padding: 10,
+    marginBottom: 12,
+  },
+  unknown: { color: '#ff4e4e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, marginBottom: 12 },
+  message: {
+    color: '#ccc',
+    fontFamily: 'SpaceMono',
+    fontSize: 13,
+    lineHeight: 20,
     marginBottom: 12,
   },
   reasons: { marginBottom: 12 },
-  reason: { color: '#888', fontFamily: 'SpaceMono', fontSize: 11, lineHeight: 18 },
-  expiry: { color: '#555', fontFamily: 'SpaceMono', fontSize: 10, marginBottom: 20 },
+  reason: { color: '#aaa', fontFamily: 'SpaceMono', fontSize: 11, lineHeight: 18 },
+  request: { color: '#888', fontFamily: 'SpaceMono', fontSize: 11 },
+  // #aaa on #0d0d0d is about 8:1; the guide-style #555 was about 2.6:1, too
+  // faint for a deadline.
+  expiry: { color: '#aaa', fontFamily: 'SpaceMono', fontSize: 11, marginBottom: 16 },
   expired: { color: '#ff4e4e' },
   buttons: { flexDirection: 'row', gap: 12 },
   button: {
@@ -176,7 +227,7 @@ const styles = StyleSheet.create({
   },
   approveButton: { backgroundColor: '#fff' },
   approveDisabled: { backgroundColor: '#1a1a1a' },
-  denyText: { color: '#888', fontFamily: 'SpaceMono', fontSize: 13 },
+  denyText: { color: '#aaa', fontFamily: 'SpaceMono', fontSize: 13 },
   approveText: { color: '#000', fontFamily: 'SpaceMono-Bold', fontSize: 13 },
-  approveTextDisabled: { color: '#444' },
+  approveTextDisabled: { color: '#555' },
 });

@@ -90,6 +90,7 @@ export function parseServerEvent(raw: unknown): WSEvent | null {
   if (p.reasons !== undefined && (!Array.isArray(p.reasons) || !p.reasons.every(r => typeof r === 'string'))) return null;
   if (p.expiresAt !== undefined && (typeof p.expiresAt !== 'number' || !Number.isFinite(p.expiresAt))) return null;
   if (p.description !== undefined && typeof p.description !== 'string') return null;
+  if (p.command !== undefined && typeof p.command !== 'string') return null;
   if (value.type === 'hitl_request' && (!p.approvalId || !Array.isArray(p.reasons))) return null;
   return value as WSEvent;
 }

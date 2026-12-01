@@ -5,7 +5,7 @@ export const MAX_COMMANDS = 50;
 export const MAX_OUTPUT_LINES = 500;
 
 export type ApprovalMetadata = Required<Pick<ServerEvent['payload'], 'approvalId' | 'message' | 'reasons'>> &
-  Pick<ServerEvent['payload'], 'expiresAt'>;
+  Pick<ServerEvent['payload'], 'expiresAt' | 'command'>;
 export type ApprovalDecision = 'approved' | 'denied';
 
 export interface CommandEntry {
