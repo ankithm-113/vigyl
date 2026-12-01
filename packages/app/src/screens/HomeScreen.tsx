@@ -1,0 +1,107 @@
+import { View, Text, StyleSheet, FlatList, KeyboardAvoidingView, Platform } from 'react-native';
+import * as Haptics from 'expo-haptics';
+import { CommandBar } from '../components/CommandBar';
+import { OutputStream } from '../components/OutputStream';
+import { HITLModal } from '../components/HITLModal';
+import { StatusBadge } from '../components/StatusBadge';
+import { useCommandStore } from '../stores/commandStore';
+import { useConnectionStore } from '../stores/connectionStore';
+import { useWorkspaceStore } from '../stores/workspaceStore';
+
+export interface HomeActions {
+  send(text: string): void;
+  approve(entryId: string, approvalId: string): void;
+  deny(entryId: string, approvalId: string): void;
+}
+
+export function HomeScreen({ actions }: { actions: HomeActions }) {
+  const commands = useCommandStore(s => s.commands);
+  const status = useConnectionStore(s => s.status);
+  const connected = useConnectionStore(s => s.connected);
+  const workspace = useWorkspaceStore(s => s.workspaces.find(w => w.id === s.activeId));
+  // The store prepends entries, so the first matching entry is the newest.
+  const waiting = workspace && commands.find(entry => entry.status === 'awaiting_approval' && entry.approval);
+  const disabled = !connected || !workspace;
+
+  const handleSend = (text: string) => {
+    if (disabled) return;
+    // Haptic support must not determine whether a command is sent.
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    actions.send(text);
+  };
+
+  return (
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+    >
+      <View style={styles.header}>
+        <View style={styles.heading}>
+          <Text style={styles.title}>VIGYL</Text>
+          <Text style={styles.workspace} numberOfLines={1}>{workspace?.name ?? 'No server selected'}</Text>
+        </View>
+        <StatusBadge status={status} />
+      </View>
+
+      {status === 'unauthorized' && (
+        <Text style={styles.unauthorized}>
+          The server refused this device. Check the device id and secret under SERVERS.
+        </Text>
+      )}
+
+      {workspace ? (
+        <FlatList
+          data={commands}
+          keyExtractor={c => c.id}
+          inverted
+          contentContainerStyle={styles.list}
+          keyboardShouldPersistTaps="handled"
+          renderItem={({ item }) => <OutputStream entry={item} />}
+        />
+      ) : (
+        <View style={styles.empty}>
+          <Text style={styles.emptyText}>No workspace selected. Add or select a server under SERVERS.</Text>
+        </View>
+      )}
+
+      <CommandBar onSend={handleSend} disabled={disabled} />
+
+      {waiting?.approval && (
+        <HITLModal
+          key={waiting.approval.approvalId}
+          approval={waiting.approval}
+          command={waiting.text}
+          onApprove={(approvalId) => actions.approve(waiting.id, approvalId)}
+          onDeny={(approvalId) => actions.deny(waiting.id, approvalId)}
+        />
+      )}
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#000' },
+  header: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingTop: 60,
+    paddingBottom: 16,
+    borderBottomWidth: 1,
+    borderBottomColor: '#1a1a1a',
+    gap: 8,
+  },
+  heading: { flex: 1 },
+  title: {
+    fontFamily: 'SpaceMono',
+    fontSize: 18,
+    color: '#fff',
+    letterSpacing: 4,
+  },
+  workspace: { fontFamily: 'SpaceMono', fontSize: 11, color: '#888', marginTop: 4 },
+  unauthorized: { color: '#ff4e4e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, padding: 16 },
+  list: { paddingHorizontal: 16, paddingBottom: 8 },
+  empty: { flex: 1, paddingHorizontal: 16, paddingTop: 16 },
+  emptyText: { color: '#888', fontFamily: 'SpaceMono', fontSize: 13, lineHeight: 20 },
+});
