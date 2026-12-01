@@ -1,0 +1,119 @@
+import type {
+  NotificationBehavior,
+  NotificationChannelInput,
+  NotificationPermissionsRequest,
+  NotificationPermissionsStatus,
+  NotificationRequestInput,
+} from 'expo-notifications';
+import type { NotifyEvent } from './notifyEvents';
+
+type Permission = Pick<NotificationPermissionsStatus, 'granted' | 'canAskAgain'>;
+
+export interface NotificationApi {
+  setNotificationHandler(handler: { handleNotification(): Promise<NotificationBehavior> }): void;
+  getPermissionsAsync(): Promise<Permission>;
+  requestPermissionsAsync(options?: NotificationPermissionsRequest): Promise<Permission>;
+  scheduleNotificationAsync(request: NotificationRequestInput): Promise<string>;
+  setNotificationChannelAsync(id: string, channel: NotificationChannelInput): Promise<unknown>;
+}
+
+const MAX_KEYS = 256;
+const MAX_BODY_LENGTH = 120;
+// SDK 58 routes a null trigger to its fallback channel. Configure that channel
+// rather than creating a second one that our immediate notifications never use.
+const CHANNEL_ID = 'expo_notifications_fallback_notification_channel';
+const HIGH_IMPORTANCE = 6; // AndroidImportance.HIGH in SDK 58
+
+function shorten(body: string): string {
+  return body.length > MAX_BODY_LENGTH ? body.slice(0, MAX_BODY_LENGTH - 3) + '...' : body;
+}
+
+function format(event: NotifyEvent): { title: string; body: string } {
+  switch (event.kind) {
+    case 'approval':
+      return {
+        title: 'Vigyl: approval needed',
+        body: shorten(event.command === undefined ? event.message : 'Will run: ' + event.command),
+      };
+    case 'error':
+      return {
+        title: 'Vigyl: command failed',
+        body: shorten(event.request + ': ' + event.message),
+      };
+    case 'healed':
+      return {
+        title: 'Vigyl: self-heal succeeded',
+        body: shorten(event.request + ' (fixed with ' + event.patches + (event.patches === 1 ? ' patch)' : ' patches)')),
+      };
+  }
+}
+
+export function createNotifier(api: NotificationApi, options: { platform?: string } = {}) {
+  let allowed = false;
+  let initialization: Promise<boolean> | undefined;
+  const shown = new Set<string>();
+  const pending = new Set<string>();
+
+  async function initialize(): Promise<boolean> {
+    try {
+      api.setNotificationHandler({
+        handleNotification: async () => ({
+          shouldShowBanner: true,
+          shouldShowList: true,
+          // Android also suppresses the banner when sound is disabled.
+          shouldPlaySound: true,
+          shouldSetBadge: false,
+        }),
+      });
+      if (options.platform === 'android') {
+        await api.setNotificationChannelAsync(CHANNEL_ID, {
+          name: 'Vigyl',
+          importance: HIGH_IMPORTANCE,
+          sound: 'default',
+          showBadge: false,
+        });
+      }
+      let permission = await api.getPermissionsAsync();
+      if (!permission.granted && permission.canAskAgain) {
+        permission = await api.requestPermissionsAsync({
+          ios: { allowAlert: true, allowSound: true, allowBadge: false },
+        });
+      }
+      allowed = permission.granted;
+      return allowed;
+    } catch {
+      return false;
+    }
+  }
+
+  function init(): Promise<boolean> {
+    return initialization ??= initialize();
+  }
+
+  async function handle(event: NotifyEvent): Promise<boolean> {
+    const { key } = event;
+    if (!allowed || shown.has(key) || pending.has(key)) return false;
+
+    // Reserve the key across the native call; simultaneous replays must not
+    // schedule twice, but a failed schedule can be retried.
+    pending.add(key);
+    try {
+      await api.scheduleNotificationAsync({
+        content: { ...format(event), sound: true },
+        trigger: null,
+      });
+      shown.add(key);
+      if (shown.size > MAX_KEYS) {
+        const oldest = shown.values().next();
+        if (!oldest.done) shown.delete(oldest.value);
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      pending.delete(key);
+    }
+  }
+
+  return { init, handle };
+}
