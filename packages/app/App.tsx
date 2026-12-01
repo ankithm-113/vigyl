@@ -1,5 +1,5 @@
 import './src/stores/bindings';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { StyleSheet } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -14,14 +14,24 @@ import { notifier } from './src/lib/expoNotifications';
 // The screens use fontFamily 'SpaceMono' throughout (guide key decision 3), so the
 // family is registered under exactly that name. The font ships inside the app bundle;
 // nothing is downloaded at runtime.
-void SplashScreen.preventAutoHideAsync();
+// A rejected splash call (no native splash, already hidden) must never surface
+// as an unhandled rejection at startup.
+SplashScreen.preventAutoHideAsync().catch(() => undefined);
+
+/**
+ * How long startup waits for the fonts. A load that neither finishes nor fails
+ * would otherwise keep the splash screen up forever; past this the app renders
+ * with the system font, and SpaceMono applies if it arrives later.
+ */
+export const FONT_TIMEOUT_MS = 3000;
 
 export default function App() {
   const [fontsLoaded, fontError] = useFonts({
     SpaceMono: SpaceMono_400Regular,
     'SpaceMono-Bold': SpaceMono_700Bold,
   });
-  const ready = fontsLoaded || fontError !== null;
+  const [fontTimedOut, setFontTimedOut] = useState(false);
+  const ready = fontsLoaded || fontError !== null || fontTimedOut;
 
   // The one connection for the whole app. Called before the font gate so the
   // hook order never changes between renders.
@@ -36,9 +46,15 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    // A font that fails to load must not leave the app stuck on the splash screen:
-    // fall back to the system font rather than hang.
-    if (ready) void SplashScreen.hideAsync();
+    if (ready) return;
+    const timer = setTimeout(() => setFontTimedOut(true), FONT_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [ready]);
+
+  useEffect(() => {
+    // A font that fails, or hangs past the deadline, must not leave the app stuck
+    // on the splash screen: fall back to the system font rather than hang.
+    if (ready) SplashScreen.hideAsync().catch(() => undefined);
   }, [ready]);
 
   if (!ready) return null;

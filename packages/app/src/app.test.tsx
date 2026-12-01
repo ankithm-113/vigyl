@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import * as SplashScreen from 'expo-splash-screen';
 import { useCommandStore } from './stores/commandStore';
 import { useConnectionStore } from './stores/connectionStore';
 import { useWorkspaceStore } from './stores/workspaceStore';
@@ -17,17 +18,20 @@ jest.mock('./lib/expoNotifications', () => ({ notifier: mockNotifier }));
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 jest.mock('./hooks/useWebSocket', () => ({ useWebSocket: () => mockUseWebSocket() }));
 jest.mock('expo-splash-screen', () => ({ preventAutoHideAsync: jest.fn(async () => true), hideAsync: jest.fn(async () => true) }));
-jest.mock('@expo-google-fonts/space-mono', () => ({ useFonts: () => [true, null], SpaceMono_400Regular: 1, SpaceMono_700Bold: 2 }));
+let mockFonts: [boolean, Error | null] = [true, null];
+jest.mock('@expo-google-fonts/space-mono', () => ({ useFonts: () => mockFonts, SpaceMono_400Regular: 1, SpaceMono_700Bold: 2 }));
 jest.mock('expo-haptics', () => ({ ImpactFeedbackStyle: { Light: 'light' }, impactAsync: jest.fn(async () => undefined) }));
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const App = (require('../App') as { default: () => React.JSX.Element }).default;
+const AppModule = require('../App') as { default: () => React.JSX.Element; FONT_TIMEOUT_MS: number };
+const App = AppModule.default;
 
 const workspace = { id: 'office', name: 'Office server', host: 'office.local', port: 8472, deviceId: 'device-1' };
 let load: jest.Mock;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockFonts = [true, null];
   useConnectionStore.getState().reset();
   useCommandStore.getState().setWorkspace(null);
   load = jest.fn(async () => {
@@ -54,4 +58,46 @@ test('HomeScreen actions reach the connection hook', async () => {
   await fireEvent.changeText(screen.getByLabelText('Command input'), 'npm test');
   await fireEvent.press(screen.getByLabelText('Send command'));
   expect(mockActions.send).toHaveBeenCalledWith('npm test');
+});
+
+describe('font loading never stalls startup', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  test('fonts loaded: the app renders and the splash hides', async () => {
+    await render(<App />);
+    expect(screen.getByText('CMD')).toBeTruthy();
+    expect(SplashScreen.hideAsync).toHaveBeenCalled();
+  });
+
+  test('a font error falls back to the system font at once', async () => {
+    mockFonts = [false, new Error('font file missing')];
+    await render(<App />);
+    expect(screen.getByText('CMD')).toBeTruthy();
+    expect(SplashScreen.hideAsync).toHaveBeenCalled();
+  });
+
+  test('a font load that never settles renders after the deadline, not before', async () => {
+    jest.useFakeTimers();
+    mockFonts = [false, null];
+    await render(<App />);
+    expect(screen.queryByText('CMD')).toBeNull();
+    expect(SplashScreen.hideAsync).not.toHaveBeenCalled();
+    await act(async () => {
+      jest.advanceTimersByTime(AppModule.FONT_TIMEOUT_MS - 1);
+    });
+    expect(screen.queryByText('CMD')).toBeNull();
+    await act(async () => {
+      jest.advanceTimersByTime(1);
+    });
+    expect(screen.getByText('CMD')).toBeTruthy();
+    expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(1);
+  });
+
+  test('a splash screen that refuses to hide does not break startup', async () => {
+    (SplashScreen.hideAsync as jest.Mock).mockRejectedValueOnce(new Error('no splash'));
+    await render(<App />);
+    expect(screen.getByText('CMD')).toBeTruthy();
+  });
 });
