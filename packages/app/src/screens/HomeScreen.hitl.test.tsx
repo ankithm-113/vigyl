@@ -94,3 +94,38 @@ test('switching workspace clears a pending approval from the screen', async () =
   await screen.findByText('Home');
   expect(screen.queryByText('APPROVAL REQUIRED')).toBeNull();
 });
+
+test('while disconnected the modal hides and a note says the approval is held; it returns on reconnect', async () => {
+  awaitApproval('request-A', 'daemon-approval-1');
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.getByText('APPROVAL REQUIRED')).toBeTruthy();
+
+  const connection = useConnectionStore.getState();
+  const token = connection.connectionId;
+  connection.setStatus(token, 'reconnecting');
+  await screen.findByText(/An approval is waiting/);
+  expect(screen.queryByText('APPROVAL REQUIRED')).toBeNull();
+
+  useConnectionStore.getState().setStatus(token, 'connected');
+  await screen.findByText('APPROVAL REQUIRED');
+  await fireEvent.press(screen.getByLabelText('Approve'));
+  expect(actions.approve).toHaveBeenCalledWith('request-A', 'daemon-approval-1');
+});
+
+test('the countdown runs on the daemon clock, not the phone clock', async () => {
+  // The phone is 3 minutes behind the daemon: a deadline 4 minutes away on the
+  // daemon clock has only 4 minutes left, not 7.
+  const connection = useConnectionStore.getState();
+  connection.setServerTime(connection.connectionId, Date.now() + 3 * 60_000);
+  const store = useCommandStore.getState();
+  store.addCommand('clean up', 'request-A');
+  store.markAwaitingApproval('request-A', {
+    approvalId: 'daemon-approval-1',
+    message: 'Delete the build folder.',
+    reasons: [],
+    command: 'rm -rf build',
+    expiresAt: Date.now() + 3 * 60_000 + 4 * 60_000,
+  });
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.getByText(/Expires in 4:0[0-9]|Expires in 3:5[0-9]/)).toBeTruthy();
+});

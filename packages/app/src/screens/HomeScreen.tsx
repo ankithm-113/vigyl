@@ -20,7 +20,12 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
   const connected = useConnectionStore(s => s.connected);
   const workspace = useWorkspaceStore(s => s.workspaces.find(w => w.id === s.activeId));
   // The store prepends entries, so the first matching entry is the newest.
-  const waiting = workspace && commands.find(entry => entry.status === 'awaiting_approval' && entry.approval);
+  const serverNow = useConnectionStore(s => s.serverNow);
+  const pending = workspace && commands.find(entry => entry.status === 'awaiting_approval' && entry.approval);
+  // Approvals are answered over the socket. While it is down the modal hides
+  // (a tap would go nowhere) and comes back on reconnect: the daemon still
+  // holds the approval for this device.
+  const waiting = connected ? pending : undefined;
   const disabled = !connected || !workspace;
 
   const handleSend = (text: string) => {
@@ -66,11 +71,18 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
 
       <CommandBar onSend={handleSend} disabled={disabled} />
 
+      {pending && !connected && (
+        <Text style={styles.held}>
+          An approval is waiting. It will reappear when the connection is back.
+        </Text>
+      )}
+
       {waiting?.approval && (
         <HITLModal
           key={waiting.approval.approvalId}
           approval={waiting.approval}
           request={waiting.text}
+          now={serverNow}
           onApprove={(approvalId) => actions.approve(waiting.id, approvalId)}
           onDeny={(approvalId) => actions.deny(waiting.id, approvalId)}
         />
@@ -100,6 +112,7 @@ const styles = StyleSheet.create({
     letterSpacing: 4,
   },
   workspace: { fontFamily: 'SpaceMono', fontSize: 11, color: '#888', marginTop: 4 },
+  held: { color: '#ffd24e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, paddingHorizontal: 16, paddingBottom: 8 },
   unauthorized: { color: '#ff4e4e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, padding: 16 },
   list: { paddingHorizontal: 16, paddingBottom: 8 },
   empty: { flex: 1, paddingHorizontal: 16, paddingTop: 16 },

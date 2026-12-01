@@ -1,8 +1,14 @@
+import './src/stores/bindings';
 import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
-import { StyleSheet, Text, View } from 'react-native';
+import { StyleSheet } from 'react-native';
+import { GestureHandlerRootView } from 'react-native-gesture-handler';
+import { SafeAreaProvider, initialWindowMetrics } from 'react-native-safe-area-context';
 import * as SplashScreen from 'expo-splash-screen';
 import { useFonts, SpaceMono_400Regular, SpaceMono_700Bold } from '@expo-google-fonts/space-mono';
+import { Navigation } from './src/navigation';
+import { useWebSocket } from './src/hooks/useWebSocket';
+import { useWorkspaceStore } from './src/stores/workspaceStore';
 
 // The screens use fontFamily 'SpaceMono' throughout (guide key decision 3), so the
 // family is registered under exactly that name. The font ships inside the app bundle;
@@ -16,6 +22,16 @@ export default function App() {
   });
   const ready = fontsLoaded || fontError !== null;
 
+  // The one connection for the whole app. Called before the font gate so the
+  // hook order never changes between renders.
+  const actions = useWebSocket();
+
+  useEffect(() => {
+    // Saved servers come from secure storage; the controller connects to the
+    // active one as soon as they arrive.
+    void useWorkspaceStore.getState().load();
+  }, []);
+
   useEffect(() => {
     // A font that fails to load must not leave the app stuck on the splash screen:
     // fall back to the system font rather than hang.
@@ -24,24 +40,16 @@ export default function App() {
 
   if (!ready) return null;
 
-  // Day 1 placeholder. Navigation and the four tabs (CMD / AGENTS / HISTORY / SERVERS)
-  // arrive with the guide's Day 7.
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>VIGYL</Text>
-      <Text style={styles.subtitle}>v0.3.0 · not connected</Text>
-      <StatusBar style="light" />
-    </View>
+    <GestureHandlerRootView style={styles.root}>
+      <SafeAreaProvider initialMetrics={initialWindowMetrics}>
+        <Navigation actions={actions} />
+        <StatusBar style="light" />
+      </SafeAreaProvider>
+    </GestureHandlerRootView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: '#000',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  title: { color: '#fff', fontFamily: 'SpaceMono', fontSize: 18, letterSpacing: 4 },
-  subtitle: { color: '#444', fontFamily: 'SpaceMono', fontSize: 11, marginTop: 8 },
+  root: { flex: 1, backgroundColor: '#000' },
 });

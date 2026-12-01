@@ -1,0 +1,40 @@
+import { renderHook } from '@testing-library/react-native';
+import type { ConnectionController } from '../lib/connectionController';
+import { useWebSocket } from './useWebSocket';
+
+function fakeController(): jest.Mocked<ConnectionController> {
+  return { send: jest.fn(), approve: jest.fn(), deny: jest.fn(), dispose: jest.fn() };
+}
+
+test('creates one controller per mount, keeps it across renders, and disposes it on unmount', async () => {
+  const controller = fakeController();
+  const factory = jest.fn(() => controller);
+  const { rerender, unmount, result } = await renderHook(() => useWebSocket(factory));
+  const first = result.current;
+  await rerender({});
+  await rerender({});
+  expect(factory).toHaveBeenCalledTimes(1);
+  expect(result.current).toBe(first);
+  await unmount();
+  expect(controller.dispose).toHaveBeenCalledTimes(1);
+});
+
+test('the actions forward to the controller with the ids HomeScreen gives', async () => {
+  const controller = fakeController();
+  const { result } = await renderHook(() => useWebSocket(() => controller));
+  result.current.send('npm test');
+  result.current.approve('entry-1', 'approval-1');
+  result.current.deny('entry-2', 'approval-2');
+  expect(controller.send).toHaveBeenCalledWith('npm test');
+  expect(controller.approve).toHaveBeenCalledWith('entry-1', 'approval-1');
+  expect(controller.deny).toHaveBeenCalledWith('entry-2', 'approval-2');
+});
+
+test('a refusal while disconnected never throws into the UI', async () => {
+  const controller = fakeController();
+  controller.send.mockImplementation(() => { throw new Error('Not connected'); });
+  controller.approve.mockImplementation(() => { throw new Error('Not connected'); });
+  const { result } = await renderHook(() => useWebSocket(() => controller));
+  expect(() => result.current.send('npm test')).not.toThrow();
+  expect(() => result.current.approve('entry-1', 'approval-1')).not.toThrow();
+});
