@@ -61,10 +61,6 @@ test('HomeScreen actions reach the connection hook', async () => {
 });
 
 describe('font loading never stalls startup', () => {
-  afterEach(() => {
-    jest.useRealTimers();
-  });
-
   test('fonts loaded: the app renders and the splash hides', async () => {
     await render(<App />);
     expect(screen.getByText('CMD')).toBeTruthy();
@@ -78,22 +74,21 @@ describe('font loading never stalls startup', () => {
     expect(SplashScreen.hideAsync).toHaveBeenCalled();
   });
 
+  // Real time, not fake timers: with the whole app mounted, fake timers spin
+  // for ever on Node 22 (React Navigation's tab bar keeps scheduling timers),
+  // which hung the first v0.3.0 Publish runs on CI. Costs the 3 s deadline.
   test('a font load that never settles renders after the deadline, not before', async () => {
-    jest.useFakeTimers();
     mockFonts = [false, null];
+    const started = Date.now();
     await render(<App />);
     expect(screen.queryByText('CMD')).toBeNull();
-    expect(SplashScreen.hideAsync).not.toHaveBeenCalled();
-    await act(async () => {
-      jest.advanceTimersByTime(AppModule.FONT_TIMEOUT_MS - 1);
-    });
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, AppModule.FONT_TIMEOUT_MS - 500)));
     expect(screen.queryByText('CMD')).toBeNull();
-    await act(async () => {
-      jest.advanceTimersByTime(1);
-    });
-    expect(screen.getByText('CMD')).toBeTruthy();
+    expect(SplashScreen.hideAsync).not.toHaveBeenCalled();
+    await screen.findByText('CMD', {}, { timeout: 3000 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(AppModule.FONT_TIMEOUT_MS);
     expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(1);
-  });
+  }, 15000);
 
   test('a splash screen that refuses to hide does not break startup', async () => {
     (SplashScreen.hideAsync as jest.Mock).mockRejectedValueOnce(new Error('no splash'));
