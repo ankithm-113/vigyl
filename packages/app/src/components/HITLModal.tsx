@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { requireBiometric } from '../hooks/useBiometric';
+import { GATE_MESSAGES, promptFor, type GateResult } from '../lib/biometricGate';
 import type { ApprovalMetadata } from '../stores/commandStore';
 
 export interface HITLModalProps {
@@ -15,6 +17,7 @@ export interface HITLModalProps {
   onDeny: (approvalId: string) => boolean | void;
   /** Clock, injectable for tests. Defaults to Date.now. */
   now?: () => number;
+  confirm?: (promptMessage: string) => Promise<GateResult>;
 }
 
 /** "4:05" for 245 000 ms. Rounds up so it never shows 0:00 while still valid. */
@@ -38,23 +41,30 @@ export function formatRemaining(ms: number): string {
  *   tick, and Approve is disabled once expired. The daemon checks again.
  * - One decision per approval, enforced synchronously: two taps handled
  *   before the next render still send one decision.
- * - Not dismissable without a decision, and no "Face ID required" line until
- *   the biometric gate exists (Days 17-18).
+ * - Not dismissable without a decision; only Approve requires confirmation.
  */
-export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now }: HITLModalProps) {
+export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now, confirm = requireBiometric }: HITLModalProps) {
   const [clock, setClock] = useState(now);
   const [decided, setDecided] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [gateMessage, setGateMessage] = useState<string | null>(null);
   // The synchronous lock. React state alone is not enough: a second tap can be
   // handled before the re-render that disables the buttons.
   const decidedFor = useRef<string | null>(null);
+  // A unique attempt token lets Deny, replacement and unmount invalidate an
+  // in-flight prompt, even if another attempt starts before it returns.
+  const pendingConfirmation = useRef<symbol | null>(null);
 
   // A new approval is a new decision. Deliberately keyed on the approvalId
   // only: a different clock function must not reset a recorded decision.
-  useEffect(() => {
+  useLayoutEffect(() => {
+    setConfirming(false);
+    setGateMessage(null);
     if (decidedFor.current !== approval.approvalId) {
       setDecided(false);
       setClock(now());
     }
+    return () => { pendingConfirmation.current = null; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [approval.approvalId]);
 
@@ -70,14 +80,6 @@ export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now
 
   const decide = (choice: 'approve' | 'deny') => {
     if (decidedFor.current === approval.approvalId) return;
-    if (choice === 'approve') {
-      // The countdown is display state; this is the check that counts.
-      const at = now();
-      if (expiresAt !== undefined && at >= expiresAt) {
-        setClock(at);
-        return;
-      }
-    }
     decidedFor.current = approval.approvalId;
     setDecided(true);
     const accepted = choice === 'approve' ? onApprove(approval.approvalId) : onDeny(approval.approvalId);
@@ -88,7 +90,47 @@ export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now
     }
   };
 
-  const approveDisabled = decided || expired;
+  const handleApprove = async () => {
+    if (decidedFor.current === approval.approvalId || pendingConfirmation.current !== null) return;
+    // The countdown is display state; this is the check that counts.
+    const at = now();
+    if (expiresAt !== undefined && at >= expiresAt) {
+      setClock(at);
+      return;
+    }
+    const attempt = Symbol();
+    pendingConfirmation.current = attempt;
+    setConfirming(true);
+    setGateMessage(null);
+    let result: GateResult;
+    try {
+      result = await confirm(promptFor(approval.command, request));
+    } catch {
+      result = { ok: false, reason: 'failed', message: GATE_MESSAGES.failed };
+    }
+    if (pendingConfirmation.current !== attempt) return;
+    pendingConfirmation.current = null;
+    setConfirming(false);
+    if (!result.ok) {
+      setGateMessage(result.message);
+      return;
+    }
+    const confirmedAt = now();
+    if (expiresAt !== undefined && confirmedAt >= expiresAt) {
+      setClock(confirmedAt);
+      setGateMessage('This approval expired while you were confirming.');
+      return;
+    }
+    decide('approve');
+  };
+
+  const handleDeny = () => {
+    pendingConfirmation.current = null;
+    setConfirming(false);
+    decide('deny');
+  };
+
+  const approveDisabled = decided || expired || confirming;
 
   return (
     // Android's back button must not dismiss a pending approval: the daemon
@@ -136,10 +178,16 @@ export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now
             </Text>
           )}
 
+          {gateMessage !== null && (
+            <Text style={[styles.expiry, styles.expired]} accessibilityLiveRegion="polite">
+              {gateMessage}
+            </Text>
+          )}
+
           <View style={styles.buttons}>
             <Pressable
               style={[styles.button, styles.denyButton, decided && styles.buttonDisabled]}
-              onPress={() => decide('deny')}
+              onPress={handleDeny}
               disabled={decided}
               accessibilityRole="button"
               accessibilityLabel="Deny"
@@ -149,13 +197,13 @@ export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now
             </Pressable>
             <Pressable
               style={[styles.button, styles.approveButton, approveDisabled && styles.approveDisabled]}
-              onPress={() => decide('approve')}
+              onPress={() => { void handleApprove(); }}
               disabled={approveDisabled}
               accessibilityRole="button"
               accessibilityLabel="Approve"
               accessibilityState={{ disabled: approveDisabled }}
             >
-              <Text style={[styles.approveText, approveDisabled && styles.approveTextDisabled]}>APPROVE</Text>
+              <Text style={[styles.approveText, approveDisabled && styles.approveTextDisabled]}>{confirming ? 'CONFIRMING...' : 'APPROVE'}</Text>
             </Pressable>
           </View>
         </View>

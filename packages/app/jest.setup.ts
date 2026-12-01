@@ -26,3 +26,9 @@ jest.mock('react-native-gesture-handler', () => {
     State: { UNDETERMINED: 0, FAILED: 1, BEGAN: 2, CANCELLED: 3, ACTIVE: 4, END: 5 },
   };
 });
+
+// UI integration tests exercise the JS gate; a device prompt is not available in Jest.
+jest.mock('expo-local-authentication', () => ({
+  getEnrolledLevelAsync: async () => 1,
+  authenticateAsync: async () => ({ success: true }),
+}));
