@@ -318,6 +318,36 @@ describe('daemon results become events', () => {
     assert.equal(event.payload.expiresAt, 1234);
   });
 
+  it('includes the exact command that will run, not only the description', () => {
+    // Found reviewing the app's approval modal: the daemon knew the command,
+    // the Telegram bot showed it, but the socket dropped it, so the phone could
+    // only show the user's natural-language request.
+    const shell = toEvent('m1', {
+      status: 'approval_required',
+      approvalId: 'tok-1',
+      command: 'rm -rf build',
+      description: 'Clean the build folder',
+      reasons: ['matches rule: rm -rf'],
+      expiresAt: 1234,
+    });
+    assert.equal(shell.payload.command, 'rm -rf build');
+
+    const tool = toEvent('m2', {
+      status: 'approval_required',
+      approvalId: 'tok-2',
+      command: 'trigger_workflow {"workflow":"deploy.yml","ref":"main"}',
+      description: 'Run the deploy workflow',
+      reasons: ['the tool declares itself destructive'],
+      expiresAt: 1234,
+    });
+    assert.equal(tool.payload.command, 'trigger_workflow {"workflow":"deploy.yml","ref":"main"}');
+  });
+
+  it('leaves command out when the result has none, rather than sending an empty string', () => {
+    const event = toEvent('m1', { status: 'approval_required', approvalId: 'tok-1', reasons: [] });
+    assert.equal('command' in event.payload, false);
+  });
+
   it('maps the other statuses', () => {
     assert.equal(toEvent('m', { status: 'completed', description: 'Built' }).type, 'success');
     assert.equal(toEvent('m', { status: 'failed', reason: 'exit 1' }).type, 'error');

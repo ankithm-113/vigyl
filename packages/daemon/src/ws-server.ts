@@ -86,6 +86,12 @@ export interface ServerEvent {
     reasons?: string[];
     expiresAt?: number;
     description?: string;
+    /**
+     * On `hitl_request`: exactly what will run if approved, the shell command or
+     * the tool name with its arguments. The description is the model's summary;
+     * an approval screen must show this. Additive, so older apps ignore it.
+     */
+    command?: string;
     data?: unknown;
   };
 }
@@ -647,6 +653,7 @@ export function toEvent(id: string, result: unknown): ServerEvent {
           reasons: Array.isArray(value.reasons) ? (value.reasons as string[]) : [],
           ...(typeof value.expiresAt === 'number' ? { expiresAt: value.expiresAt } : {}),
           ...(typeof value.description === 'string' ? { description: value.description } : {}),
+          ...(typeof value.command === 'string' && value.command !== '' ? { command: value.command } : {}),
         },
       };
 
