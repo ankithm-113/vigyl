@@ -1,0 +1,44 @@
+{
+  "expo": {
+    "name": "Vigyl",
+    "slug": "vigyl",
+    "version": "0.3.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "ios": {
+      "bundleIdentifier": "com.nulldesk.vigyl",
+      "supportsTablet": false
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#000000",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.nulldesk.vigyl"
+    },
+    "backgroundColor": "#000000",
+    "plugins": [
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#000000",
+          "image": "./assets/splash-icon.png",
+          "imageWidth": 200
+        }
+      ],
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Vigyl uses Face ID to confirm approvals for destructive actions."
+        }
+      ],
+      "expo-secure-store",
+      "expo-notifications",
+      "expo-font"
+    ]
+  }
+}
