@@ -16,3 +16,13 @@ jest.mock('react-native-reanimated', () => {
     cancelAnimation: jest.fn(),
   };
 });
+
+// Stack routing is exercised in Jest; native pan gestures are not.
+jest.mock('react-native-gesture-handler', () => {
+  const { View } = require('react-native') as typeof import('react-native');
+  return {
+    GestureHandlerRootView: View,
+    PanGestureHandler: View,
+    State: { UNDETERMINED: 0, FAILED: 1, BEGAN: 2, CANCELLED: 3, ACTIVE: 4, END: 5 },
+  };
+});
