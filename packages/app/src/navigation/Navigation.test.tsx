@@ -98,12 +98,12 @@ test('AGENTS displays all four current states and reacts to store updates', asyn
   await render(<Navigation actions={actions} />);
   await fireEvent.press(screen.getByTestId('tab-agents'));
   expect(await screen.findByText('AGENT PIPELINE')).toBeTruthy();
-  for (const label of ['Supervisor', 'Machine peer', 'Monitor', 'MCP guy', 'routing', 'executing', 'watching', 'calling']) {
+  for (const label of ['SUPERVISOR', 'MACHINE PEER', 'MONITOR', 'MCP GUY', 'Routing to agent...', 'Executing command...', 'Monitoring output...', 'Calling MCP tool...']) {
     expect(screen.getByText(label)).toBeTruthy();
   }
   await act(() => connection.setAgentState(token, { supervisor: 'parsing', machinePeer: 'healing', monitor: 'classifying', mcpGuy: 'done' }));
-  expect(screen.getByText('healing')).toBeTruthy();
-  expect(screen.queryByText('executing')).toBeNull();
+  expect(screen.getByText('Self-healing in progress...')).toBeTruthy();
+  expect(screen.queryByText('Executing command...')).toBeNull();
 });
 
 test('HISTORY lists command text and status newest first', async () => {
