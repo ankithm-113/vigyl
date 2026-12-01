@@ -117,6 +117,6 @@ test('HISTORY lists command text and status newest first', async () => {
   await fireEvent.press(screen.getByTestId('tab-history'));
   expect(await screen.findByRole('header', { name: 'HISTORY' })).toBeTruthy();
   expect(screen.getAllByText(/command$/).map(node => node.props.children)).toEqual(['second command', 'first command']);
-  expect(screen.getByText('error')).toBeTruthy();
-  expect(screen.getByText('success')).toBeTruthy();
+  expect(screen.getByLabelText('Error')).toHaveTextContent('✗');
+  expect(screen.getByLabelText('Success')).toHaveTextContent('✓');
 });
