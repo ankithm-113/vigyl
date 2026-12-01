@@ -206,8 +206,13 @@ describe('SLMClassifier', () => {
     );
     await classifier.init();
 
+    // The classifier unrefs its timeout so a pending call never holds the process
+    // open. A real model keeps the loop alive; this fake hangs on nothing, so on
+    // Node 22 the test runner saw an empty loop and cancelled the suite (the
+    // v0.2.0 CI run). Hold the loop open for the length of this test only.
+    const keepAlive = setInterval(() => undefined, 1_000);
     const started = Date.now();
-    const result = await classifier.classify('mystery failure');
+    const result = await classifier.classify('mystery failure').finally(() => clearInterval(keepAlive));
 
     assert.ok(Date.now() - started < 2_000, 'should not wait on a hung model');
     assert.equal(result.source, 'fallback');
