@@ -231,8 +231,9 @@ export class SelfHealingLoop {
         result = await this.executor.execute(command);
       } finally {
         this.executor.off('data', onData);
-        // The run is over; classification below shows its own state.
-        this.agentState?.set({ monitor: 'idle' });
+        // This run's watching ends; a refused run had none to end, so it
+        // cannot idle another run's monitor (found in review).
+        monitor.release();
       }
 
       lastExitCode = result.exitCode;
@@ -279,7 +280,7 @@ export class SelfHealingLoop {
 
       // Healing: asking for a patch and writing it. Every return inside, and
       // any throw, resets the machine peer to idle.
-      this.agentState?.set({ machinePeer: 'healing' });
+      const healing = this.agentState?.begin('machinePeer', 'healing');
       try {
         onProgress('🔧 Asking the model for a fix...');
 
@@ -315,7 +316,7 @@ export class SelfHealingLoop {
         patches.push(applied);
         onProgress(`✍ Patched ${applied.proposedPath}: ${applied.explanation}`);
       } finally {
-        this.agentState?.set({ machinePeer: 'idle' });
+        healing?.();
       }
     }
 

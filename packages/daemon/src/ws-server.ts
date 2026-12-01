@@ -479,6 +479,8 @@ export class VigylWebSocketServer {
   }
 
   async start(): Promise<number> {
+    // A second start would orphan the first listener, timer and keepalive.
+    if (this.http) throw new Error('WebSocket server already started');
     const { WebSocketServer } = await import('ws');
 
     this.http = createServer((_request, response) => {
@@ -535,6 +537,8 @@ export class VigylWebSocketServer {
       if (!this.http) return resolve();
       this.http.close(() => resolve());
     });
+    this.http = undefined;
+    this.wss = undefined;
   }
 
   private onConnection(socket: import('ws').WebSocket, request: IncomingMessage): void {
@@ -669,7 +673,12 @@ export class VigylWebSocketServer {
     // 1 === OPEN. Checked numerically so this file does not need the ws import
     // at module load.
     if (socket.readyState !== 1) return;
-    socket.send(JSON.stringify(event));
+    try {
+      socket.send(JSON.stringify(event));
+    } catch (error) {
+      // One broken socket must not stop a broadcast to the others.
+      logger.warn('WebSocket send failed', { error: (error as Error).message });
+    }
   }
 }
 

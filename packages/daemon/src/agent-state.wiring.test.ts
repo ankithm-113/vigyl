@@ -12,6 +12,7 @@ import { McpHub } from './mcp-guy';
 import { Supervisor } from './supervisor';
 import type { LlmProvider } from './llm';
 import { VigylDaemon } from './daemon';
+import { SelfHealingLoop } from './self-heal';
 import { VigylWebSocketServer, addDevice, sign } from './ws-server';
 import type { VigylConfig } from './config';
 
@@ -122,6 +123,23 @@ describe('each agent reports, and always returns to idle', () => {
     monitor.feed('Error: boom' + String.fromCharCode(10));
     monitor.classify(1);
     assert.deepEqual(seen, ['watching', 'classifying', 'idle']);
+  });
+
+  it('MCP Guy: a tool that answers with isError goes to idle, a good answer shows done', async () => {
+    // Tools report failure in the result rather than by rejecting.
+    const tracker = new AgentStateTracker();
+    const hub = new McpHub([]);
+    hub.attachAgentState(tracker);
+    const answers = [{ isError: true, content: [] }, { isError: false, content: [] }];
+    const internals = hub as unknown as { clients: Map<string, unknown>; tools: unknown[] };
+    internals.clients.set('fake', { callTool: async () => answers.shift() });
+    internals.tools = [{ name: 'count_users', description: 'Count', serverId: 'fake', inputSchema: {}, readOnly: true, destructive: false }];
+
+    await hub.callTool('count_users', {});
+    assert.equal(tracker.state.mcpGuy, 'idle');
+    await hub.callTool('count_users', {});
+    assert.equal(tracker.state.mcpGuy, 'done');
+    tracker.dispose();
   });
 
   it('MCP Guy: back to idle when the call fails', async () => {
@@ -260,5 +278,29 @@ describe('live: agent_state over the WebSocket', () => {
       assert.equal(tracker.listenerCount('change'), 0, 'the server stopped listening');
       await daemon.stop();
     }
+  });
+});
+
+describe('ownership across the self-heal loop (Codex review)', () => {
+  it('a second command refused as busy does not idle the first command monitor or machine peer', async () => {
+    fs.writeFileSync(path.join(workspace, 'chatty.js'), 'console.log("start"); setTimeout(() => console.log("done"), 500);');
+    const tracker = new AgentStateTracker();
+    const executor = new Executor({ workspace_root: workspace });
+    executor.attachAgentState(tracker);
+    const supervisor = new Supervisor(SETTINGS, { provider: provider(() => undefined) });
+    const loop = new SelfHealingLoop(executor, supervisor, makeConfig());
+    loop.attachAgentState(tracker);
+
+    const first = loop.runWithHealing('node chatty.js', () => undefined);
+    const deadline = Date.now() + 5_000;
+    while (tracker.state.monitor !== 'watching' && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(tracker.state.monitor, 'watching');
+
+    await assert.rejects(loop.runWithHealing('node ok.js', () => undefined), ExecutorBusyError);
+    assert.equal(tracker.state.monitor, 'watching', 'the refused run must not idle the running one');
+    assert.equal(tracker.state.machinePeer, 'executing');
+
+    await first;
+    assert.deepEqual(tracker.state, { supervisor: 'idle', machinePeer: 'idle', monitor: 'idle', mcpGuy: 'idle' });
   });
 });

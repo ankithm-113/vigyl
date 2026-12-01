@@ -223,7 +223,10 @@ export class McpHub {
    */
   async callTool(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
     if (!this.agentState) return this.callToolImpl(name, args);
-    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args));
+    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args), {
+      // Tools report failure in the result, not by rejecting.
+      succeeded: (result) => result?.isError !== true,
+    });
   }
 
   private async callToolImpl(name: string, args: Record<string, unknown>): Promise<McpCallResult> {

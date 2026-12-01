@@ -449,6 +449,7 @@ export class Monitor extends EventEmitter {
 
 
   private agentState?: AgentStateReporter;
+  private watching?: () => void;
 
   /** Report activity to the app's agent pipeline. Optional: works without. */
   attachAgentState(reporter: AgentStateReporter): void {
@@ -473,7 +474,9 @@ export class Monitor extends EventEmitter {
    * an incomplete trailing line is held back until the rest arrives.
    */
   feed(chunk: string): void {
-    this.agentState?.set({ monitor: 'watching' });
+    // One watching activity per monitor, started on its first output and
+    // released by release(), so another run's cleanup cannot end it.
+    if (chunk !== '' && this.agentState && !this.watching) this.watching = this.agentState.begin('monitor', 'watching');
     if (chunk === '') return;
 
     const combined = this.partial + chunk;
@@ -510,8 +513,16 @@ export class Monitor extends EventEmitter {
    * This is what the self-healing loop should call.
    */
   classify(exitCode: number, contextLines: number = DEFAULT_CONTEXT_LINES): ErrorContext {
-    if (this.agentState) return this.agentState.track('monitor', 'classifying', () => this.classifyImpl(exitCode, contextLines));
-    return this.classifyImpl(exitCode, contextLines);
+    if (!this.agentState) return this.classifyImpl(exitCode, contextLines);
+    // Classifying takes over from watching (the run is over): begin it first,
+    // then end watching, so the screen goes watching -> classifying -> idle.
+    const classifying = this.agentState.begin('monitor', 'classifying');
+    this.release();
+    try {
+      return this.classifyImpl(exitCode, contextLines);
+    } finally {
+      classifying();
+    }
   }
 
   private classifyImpl(exitCode: number, contextLines: number): ErrorContext {
@@ -546,8 +557,14 @@ export class Monitor extends EventEmitter {
     return context;
   }
 
+  /** End this monitor's watching activity (idempotent). */
+  release(): void {
+    this.watching?.();
+    this.watching = undefined;
+  }
+
   reset(): void {
-    this.agentState?.set({ monitor: 'idle' });
+    this.release();
     this.buffer = [];
     this.partial = '';
   }
