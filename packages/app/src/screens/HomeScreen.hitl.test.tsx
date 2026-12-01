@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
@@ -11,6 +11,10 @@ import { HomeScreen } from './HomeScreen';
 jest.mock('expo-haptics', () => ({
   ImpactFeedbackStyle: { Light: 'light' },
   impactAsync: jest.fn().mockResolvedValue(undefined),
+}));
+
+jest.mock('../hooks/useBiometric', () => ({
+  requireBiometric: jest.fn().mockResolvedValue({ ok: true, method: 'device' }),
 }));
 
 const workspace = { id: 'office', name: 'Office server', host: 'example.test', port: 8472, deviceId: 'device-1' };
@@ -52,7 +56,7 @@ test('an approval in the store opens the real modal, and Approve reaches actions
   expect(screen.getByLabelText('Will run: rm -rf build')).toBeTruthy();
   expect(screen.getByLabelText('You asked: clean up the build folder')).toBeTruthy();
   await fireEvent.press(screen.getByLabelText('Approve'));
-  expect(actions.approve).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(actions.approve).toHaveBeenCalledTimes(1));
   expect(actions.approve).toHaveBeenCalledWith('request-A', 'daemon-approval-1');
 });
 
@@ -81,7 +85,7 @@ test('with two approvals waiting, the newest is shown', async () => {
 
   expect(screen.getByLabelText('Will run: rm -rf new')).toBeTruthy();
   await fireEvent.press(screen.getByLabelText('Approve'));
-  expect(actions.approve).toHaveBeenCalledWith('request-B', 'daemon-approval-new');
+  await waitFor(() => expect(actions.approve).toHaveBeenCalledWith('request-B', 'daemon-approval-new'));
 });
 
 test('switching workspace clears a pending approval from the screen', async () => {
@@ -109,7 +113,7 @@ test('while disconnected the modal hides and a note says the approval is held; i
   useConnectionStore.getState().setStatus(token, 'connected');
   await screen.findByText('APPROVAL REQUIRED');
   await fireEvent.press(screen.getByLabelText('Approve'));
-  expect(actions.approve).toHaveBeenCalledWith('request-A', 'daemon-approval-1');
+  await waitFor(() => expect(actions.approve).toHaveBeenCalledWith('request-A', 'daemon-approval-1'));
 });
 
 test('the countdown runs on the daemon clock, not the phone clock', async () => {

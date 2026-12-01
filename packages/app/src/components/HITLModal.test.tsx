@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { HITLModal, formatRemaining } from './HITLModal';
+import { GATE_MESSAGES, promptFor, type GateResult } from '../lib/biometricGate';
 import type { ApprovalMetadata } from '../stores/commandStore';
 
 const T0 = 1_764_566_400_000;
@@ -15,10 +16,23 @@ function approval(overrides: Partial<ApprovalMetadata> = {}): ApprovalMetadata {
   };
 }
 
-async function setup(props: { approval?: ApprovalMetadata; clock?: { t: number }; request?: string } = {}) {
+const OK: GateResult = { ok: true, method: 'device' };
+
+function fakeConfirm() {
+  return jest.fn<Promise<GateResult>, [string]>().mockResolvedValue(OK);
+}
+
+function deferredConfirmation() {
+  let resolve!: (result: GateResult) => void;
+  const promise = new Promise<GateResult>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+async function setup(props: { approval?: ApprovalMetadata; clock?: { t: number }; request?: string; confirm?: ReturnType<typeof fakeConfirm> } = {}) {
   const clock = props.clock ?? { t: T0 };
   const onApprove = jest.fn();
   const onDeny = jest.fn();
+  const confirm = props.confirm ?? fakeConfirm();
   const now = () => clock.t;
   const view = await render(
     <HITLModal
@@ -27,9 +41,10 @@ async function setup(props: { approval?: ApprovalMetadata; clock?: { t: number }
       onApprove={onApprove}
       onDeny={onDeny}
       now={now}
+      confirm={confirm}
     />,
   );
-  return { onApprove, onDeny, clock, now, view };
+  return { onApprove, onDeny, clock, now, view, confirm };
 }
 
 afterEach(() => {
@@ -65,6 +80,7 @@ describe('HITLModal', () => {
   it('approves with the daemon approvalId, exactly once', async () => {
     const { onApprove, onDeny } = await setup();
     await fireEvent.press(screen.getByLabelText('Approve'));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(1));
     await fireEvent.press(screen.getByLabelText('Approve'));
     await fireEvent.press(screen.getByLabelText('Deny'));
     expect(onApprove).toHaveBeenCalledTimes(1);
@@ -72,29 +88,33 @@ describe('HITLModal', () => {
     expect(onDeny).not.toHaveBeenCalled();
   });
 
-  it('sends one decision even when two taps are handled before a re-render', async () => {
+  it('confirms once even when two Approve taps are handled before a re-render', async () => {
     // Found in review: the lock was React state only, which is not updated
     // until the next render. Both presses run inside one act(), so React has
     // no chance to re-render and disable the buttons between them.
-    const { onApprove, onDeny } = await setup();
+    const pending = deferredConfirmation();
+    const confirm = fakeConfirm().mockReturnValueOnce(pending.promise);
+    const { onApprove, onDeny } = await setup({ confirm });
     const approve = screen.getByLabelText('Approve');
-    const deny = screen.getByLabelText('Deny');
     await act(async () => {
-      void fireEvent.press(approve);
-      void fireEvent.press(approve);
-      void fireEvent.press(deny);
+      await fireEvent.press(approve);
+      await fireEvent.press(approve);
     });
-    expect(onApprove).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(onApprove).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve(OK); });
+    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(1));
     expect(onDeny).not.toHaveBeenCalled();
   });
 
   it('denies with the daemon approvalId, exactly once', async () => {
-    const { onApprove, onDeny } = await setup();
+    const { onApprove, onDeny, confirm } = await setup();
     await fireEvent.press(screen.getByLabelText('Deny'));
     await fireEvent.press(screen.getByLabelText('Approve'));
     expect(onDeny).toHaveBeenCalledTimes(1);
     expect(onDeny).toHaveBeenCalledWith('appr-7f3c');
     expect(onApprove).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it('counts down to the expiry', async () => {
@@ -112,7 +132,7 @@ describe('HITLModal', () => {
   it('refuses to approve once expired, live, but still allows deny', async () => {
     jest.useFakeTimers();
     const clock = { t: T0 + 5 * 60_000 - 1_500 };
-    const { onApprove, onDeny } = await setup({ clock });
+    const { onApprove, onDeny, confirm } = await setup({ clock });
     expect(screen.getByText('Expires in 0:02')).toBeTruthy();
     clock.t += 2_000;
     await act(async () => {
@@ -121,6 +141,7 @@ describe('HITLModal', () => {
     expect(screen.getByText('This approval has expired.')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('Approve'));
     expect(onApprove).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
     expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: true });
     await fireEvent.press(screen.getByLabelText('Deny'));
     expect(onDeny).toHaveBeenCalledWith('appr-7f3c');
@@ -130,26 +151,28 @@ describe('HITLModal', () => {
     // Found in review: the handler trusted the once-a-second display state,
     // so a tap in the gap after expiry still approved.
     const clock = { t: T0 + 5 * 60_000 - 500 };
-    const { onApprove } = await setup({ clock });
+    const { onApprove, confirm } = await setup({ clock });
     expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: false });
     clock.t += 1_000; // now past expiry, and no timer has fired
     await fireEvent.press(screen.getByLabelText('Approve'));
     expect(onApprove).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
     expect(screen.getByText('This approval has expired.')).toBeTruthy();
   });
 
   it('shows an approval that arrived already expired as expired', async () => {
-    const { onApprove } = await setup({ approval: approval({ expiresAt: T0 - 1 }) });
+    const { onApprove, confirm } = await setup({ approval: approval({ expiresAt: T0 - 1 }) });
     expect(screen.getByText('This approval has expired.')).toBeTruthy();
     await fireEvent.press(screen.getByLabelText('Approve'));
     expect(onApprove).not.toHaveBeenCalled();
+    expect(confirm).not.toHaveBeenCalled();
   });
 
   it('allows approval when the daemon gave no expiry, and shows no countdown', async () => {
     const { onApprove } = await setup({ approval: approval({ expiresAt: undefined }) });
     expect(screen.queryByText(/Expires in/)).toBeNull();
     await fireEvent.press(screen.getByLabelText('Approve'));
-    expect(onApprove).toHaveBeenCalledWith('appr-7f3c');
+    await waitFor(() => expect(onApprove).toHaveBeenCalledWith('appr-7f3c'));
   });
 
   it('leaves out the reasons block when there are none', async () => {
@@ -158,20 +181,22 @@ describe('HITLModal', () => {
   });
 
   it('treats a new approvalId as a new decision', async () => {
-    const { onApprove, onDeny, now, view } = await setup();
+    const { onApprove, onDeny, now, view, confirm } = await setup();
     await fireEvent.press(screen.getByLabelText('Approve'));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(1));
     await view.rerender(
-      <HITLModal approval={approval({ approvalId: 'appr-next' })} request="tidy" onApprove={onApprove} onDeny={onDeny} now={now} />,
+      <HITLModal approval={approval({ approvalId: 'appr-next' })} request="tidy" onApprove={onApprove} onDeny={onDeny} now={now} confirm={confirm} />,
     );
     await fireEvent.press(screen.getByLabelText('Approve'));
-    expect(onApprove.mock.calls).toEqual([['appr-7f3c'], ['appr-next']]);
+    await waitFor(() => expect(onApprove.mock.calls).toEqual([['appr-7f3c'], ['appr-next']]));
   });
 
   it('does not reset a decision when only the clock function changes', async () => {
-    const { onApprove, onDeny, view } = await setup();
+    const { onApprove, onDeny, view, confirm } = await setup();
     await fireEvent.press(screen.getByLabelText('Approve'));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(1));
     await view.rerender(
-      <HITLModal approval={approval()} request="clean up the build folder" onApprove={onApprove} onDeny={onDeny} now={() => T0 + 1} />,
+      <HITLModal approval={approval()} request="clean up the build folder" onApprove={onApprove} onDeny={onDeny} now={() => T0 + 1} confirm={confirm} />,
     );
     await fireEvent.press(screen.getByLabelText('Approve'));
     expect(onApprove).toHaveBeenCalledTimes(1);
@@ -195,7 +220,7 @@ describe('HITLModal', () => {
     expect(onDeny).not.toHaveBeenCalled();
   });
 
-  it('does not promise Face ID before the biometric gate exists', async () => {
+  it('does not promise Face ID', async () => {
     await setup();
     expect(screen.queryByText(/Face ID/i)).toBeNull();
   });
@@ -217,13 +242,121 @@ describe('refused decisions', () => {
     // whether the decision was accepted.
     const onApprove = jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
     const onDeny = jest.fn();
-    await render(<HITLModal approval={approval()} request="clean up" onApprove={onApprove} onDeny={onDeny} now={() => T0} />);
+    await render(<HITLModal approval={approval()} request="clean up" onApprove={onApprove} onDeny={onDeny} now={() => T0} confirm={fakeConfirm()} />);
     await fireEvent.press(screen.getByLabelText('Approve'));
-    expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: false });
+    await waitFor(() => expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: false }));
     await fireEvent.press(screen.getByLabelText('Approve'));
-    expect(onApprove).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(2));
     expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: true });
     await fireEvent.press(screen.getByLabelText('Approve'));
     expect(onApprove).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('confirmation gate', () => {
+  it('shows confirmation in progress and approves only after confirmation succeeds', async () => {
+    const pending = deferredConfirmation();
+    const confirm = fakeConfirm().mockReturnValueOnce(pending.promise);
+    const { onApprove } = await setup({ confirm });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledWith(promptFor(approval().command, 'clean up the build folder'));
+    expect(screen.getByText('CONFIRMING...')).toBeTruthy();
+    expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: true });
+    expect(screen.getByLabelText('Deny').props.accessibilityState).toMatchObject({ disabled: false });
+    expect(onApprove).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve(OK); });
+    await waitFor(() => expect(onApprove).toHaveBeenCalledWith('appr-7f3c'));
+    expect(screen.queryByText('CONFIRMING...')).toBeNull();
+  });
+
+  it.each(['cancelled', 'failed'] as const)('unlocks on %s confirmation and allows a retry', async reason => {
+    const pending = deferredConfirmation();
+    const confirm = fakeConfirm().mockReturnValueOnce(pending.promise);
+    const { onApprove } = await setup({ confirm });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await act(async () => { pending.resolve({ ok: false, reason, message: GATE_MESSAGES[reason] }); });
+    expect(screen.getByText(GATE_MESSAGES[reason]).props.accessibilityLiveRegion).toBe('polite');
+    expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: false });
+    expect(onApprove).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(1));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText(GATE_MESSAGES[reason])).toBeNull();
+  });
+
+  it('refuses an approval which expires during confirmation, but still allows Deny', async () => {
+    const pending = deferredConfirmation();
+    const confirm = fakeConfirm().mockReturnValueOnce(pending.promise);
+    const { onApprove, onDeny, clock } = await setup({ confirm });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    clock.t = T0 + 5 * 60_000;
+    await act(async () => { pending.resolve(OK); });
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(screen.getByText('This approval expired while you were confirming.')).toBeTruthy();
+    expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: true });
+    await fireEvent.press(screen.getByLabelText('Deny'));
+    expect(onDeny).toHaveBeenCalledWith('appr-7f3c');
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it('denies immediately while confirmation is pending and ignores its result', async () => {
+    const pending = deferredConfirmation();
+    const confirm = fakeConfirm().mockReturnValueOnce(pending.promise);
+    const { onApprove, onDeny } = await setup({ confirm });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await fireEvent.press(screen.getByLabelText('Deny'));
+    expect(onDeny).toHaveBeenCalledWith('appr-7f3c');
+    expect(confirm).toHaveBeenCalledTimes(1);
+    await act(async () => { pending.resolve(OK); });
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it('ignores a confirmation after unmount', async () => {
+    const pending = deferredConfirmation();
+    const { onApprove, view } = await setup({ confirm: fakeConfirm().mockReturnValueOnce(pending.promise) });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await view.unmount();
+    await act(async () => { pending.resolve(OK); });
+    expect(onApprove).not.toHaveBeenCalled();
+  });
+
+  it('ignores a pending confirmation when a different approval arrives', async () => {
+    const pending = deferredConfirmation();
+    const confirm = fakeConfirm().mockReturnValueOnce(pending.promise);
+    const { onApprove, onDeny, now, view } = await setup({ confirm });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await view.rerender(
+      <HITLModal approval={approval({ approvalId: 'appr-next' })} request="tidy" onApprove={onApprove} onDeny={onDeny} now={now} confirm={confirm} />,
+    );
+    await act(async () => { pending.resolve(OK); });
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(screen.queryByText('CONFIRMING...')).toBeNull();
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledWith('appr-next'));
+    expect(onApprove).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears a gate message when a different approval arrives', async () => {
+    const confirm = fakeConfirm().mockResolvedValueOnce({ ok: false, reason: 'cancelled', message: GATE_MESSAGES.cancelled });
+    const { onApprove, onDeny, now, view } = await setup({ confirm });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await screen.findByText(GATE_MESSAGES.cancelled);
+    await view.rerender(
+      <HITLModal approval={approval({ approvalId: 'appr-next' })} request="tidy" onApprove={onApprove} onDeny={onDeny} now={now} confirm={confirm} />,
+    );
+    expect(screen.queryByText(GATE_MESSAGES.cancelled)).toBeNull();
+    expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: false });
+  });
+
+  it('treats a thrown confirmation as failed and unlocks the decision', async () => {
+    const confirm = fakeConfirm().mockRejectedValueOnce(new Error('unexpected failure'));
+    const { onApprove } = await setup({ confirm });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await screen.findByText(GATE_MESSAGES.failed);
+    expect(onApprove).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: false });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await waitFor(() => expect(onApprove).toHaveBeenCalledTimes(1));
   });
 });
