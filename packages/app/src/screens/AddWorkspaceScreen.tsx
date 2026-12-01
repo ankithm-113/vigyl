@@ -81,6 +81,11 @@ export function AddWorkspaceScreen({ navigation }: Props) {
               autoCapitalize="none"
               autoComplete="off"
               secureTextEntry={key === 'secret'}
+              // Keep the device id and secret out of password managers: iOS
+              // offers "Save Password?" for a masked field, which would sync the
+              // secret off the phone through iCloud Keychain.
+              textContentType={key === 'secret' || key === 'deviceId' ? 'none' : undefined}
+              importantForAutofill={key === 'secret' || key === 'deviceId' ? 'no' : 'auto'}
               editable={!saving}
             />
             {errors[key] && <Text accessibilityRole="alert" style={styles.error}>{errors[key]}</Text>}

@@ -199,3 +199,12 @@ test('ADD SERVER opens the real stack form and returns to the new active card, w
     expectSecretNotRendered();
   }
 }, 15_000);
+
+test('the secret field never offers to save the secret to a password manager', async () => {
+  // Found in review: on iOS a secureTextEntry field triggers "Save Password?",
+  // which would put the device secret in iCloud Keychain and sync it off the
+  // phone, undoing WHEN_UNLOCKED_THIS_DEVICE_ONLY. Android autofill likewise.
+  await render(<AddWorkspaceScreen navigation={{ goBack }} />);
+  expect(screen.getByLabelText('SECRET').props).toMatchObject({ textContentType: 'none', importantForAutofill: 'no' });
+  expect(screen.getByLabelText('DEVICE ID').props).toMatchObject({ textContentType: 'none', importantForAutofill: 'no' });
+});
