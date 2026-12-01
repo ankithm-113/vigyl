@@ -1,0 +1,92 @@
+import { fireEvent, render, screen } from '@testing-library/react-native';
+import { useCommandStore } from '../stores/commandStore';
+import { useConnectionStore } from '../stores/connectionStore';
+import { useWorkspaceStore } from '../stores/workspaceStore';
+import { HomeScreen } from './HomeScreen';
+
+// The real HITLModal inside the real HomeScreen, driven only through the
+// stores, the way the Day 7 hook will drive it. HomeScreen.test.tsx stubs the
+// modal to test HomeScreen's own wiring; this proves the two fit together.
+
+jest.mock('expo-haptics', () => ({
+  ImpactFeedbackStyle: { Light: 'light' },
+  impactAsync: jest.fn().mockResolvedValue(undefined),
+}));
+
+const workspace = { id: 'office', name: 'Office server', host: 'example.test', port: 8472, deviceId: 'device-1' };
+const actions = { send: jest.fn(), approve: jest.fn(), deny: jest.fn() };
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  useWorkspaceStore.setState(useWorkspaceStore.getInitialState());
+  useConnectionStore.getState().reset();
+  useCommandStore.getState().setWorkspace(null);
+  useCommandStore.getState().clear();
+
+  useWorkspaceStore.setState({ workspaces: [workspace], activeId: workspace.id, loaded: true });
+  useCommandStore.getState().setWorkspace(workspace.id);
+  const connection = useConnectionStore.getState();
+  connection.setWorkspace(workspace.id);
+  connection.setStatus(connection.beginConnection(workspace.id)!, 'connected');
+});
+
+function awaitApproval(requestId: string, approvalId: string, text = 'rm -rf build') {
+  const store = useCommandStore.getState();
+  store.addCommand(text, requestId);
+  store.markAwaitingApproval(requestId, {
+    approvalId,
+    message: 'This command will delete files.',
+    reasons: ['matches rule: rm -rf'],
+    expiresAt: Date.now() + 5 * 60_000,
+  });
+}
+
+test('an approval in the store opens the real modal, and Approve reaches actions with both ids', async () => {
+  awaitApproval('request-A', 'daemon-approval-1');
+  await render(<HomeScreen actions={actions} />);
+
+  expect(screen.getByText('APPROVAL REQUIRED')).toBeTruthy();
+  expect(screen.getByText('· matches rule: rm -rf')).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText('Approve'));
+  expect(actions.approve).toHaveBeenCalledTimes(1);
+  expect(actions.approve).toHaveBeenCalledWith('request-A', 'daemon-approval-1');
+});
+
+test('Deny reaches actions with both ids, and the entry then shows as denied, not success', async () => {
+  awaitApproval('request-A', 'daemon-approval-1');
+  await render(<HomeScreen actions={actions} />);
+
+  await fireEvent.press(screen.getByLabelText('Deny'));
+  expect(actions.deny).toHaveBeenCalledWith('request-A', 'daemon-approval-1');
+
+  // What the Day 7 hook will do with the daemon's reply to the deny.
+  const store = useCommandStore.getState();
+  store.linkRequest('request-D', 'request-A');
+  store.recordApprovalDecision('request-D', 'denied');
+  store.setStatus('request-D', 'success', 'Denied.');
+  await screen.findByText('Denied.');
+  expect(screen.queryByText('APPROVAL REQUIRED')).toBeNull();
+  expect(screen.getByLabelText('Denied')).toBeTruthy();
+  expect(screen.queryByLabelText('Success')).toBeNull();
+});
+
+test('with two approvals waiting, the newest is shown', async () => {
+  awaitApproval('request-A', 'daemon-approval-old', 'rm -rf old');
+  awaitApproval('request-B', 'daemon-approval-new', 'rm -rf new');
+  await render(<HomeScreen actions={actions} />);
+
+  expect(screen.getByLabelText('Command: rm -rf new')).toBeTruthy();
+  await fireEvent.press(screen.getByLabelText('Approve'));
+  expect(actions.approve).toHaveBeenCalledWith('request-B', 'daemon-approval-new');
+});
+
+test('switching workspace clears a pending approval from the screen', async () => {
+  awaitApproval('request-A', 'daemon-approval-1');
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.getByText('APPROVAL REQUIRED')).toBeTruthy();
+
+  useWorkspaceStore.setState({ workspaces: [workspace, { ...workspace, id: 'home', name: 'Home' }], activeId: 'home' });
+  useCommandStore.getState().setWorkspace('home');
+  await screen.findByText('Home');
+  expect(screen.queryByText('APPROVAL REQUIRED')).toBeNull();
+});
