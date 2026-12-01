@@ -21,11 +21,13 @@
     "noEmit": false
   },
   "include": [
-    "src/lib/**/*.ts"
+    "src/lib/**/*.ts",
+    "src/stores/**/*.ts"
   ],
   "exclude": [
     "src/lib/random.ts",
     "src/lib/secureStore.ts",
+    "src/stores/bindings.ts",
     "node_modules",
     "test-dist"
   ]
