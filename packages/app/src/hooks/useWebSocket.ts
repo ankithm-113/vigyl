@@ -17,6 +17,16 @@ export function createAppController(): ConnectionController {
   });
 }
 
+/** True when the controller took the action (returned a request id). */
+function attempt(action: () => string | undefined): boolean {
+  try {
+    return action() !== undefined;
+  } catch {
+    // not connected: nothing was registered or sent
+    return false;
+  }
+}
+
 /**
  * Thin React glue over the connection controller. Use it exactly once, at the
  * app root: every mount owns its own controller and connection.
@@ -42,27 +52,11 @@ export function useWebSocket(createController: () => ConnectionController = crea
 
   return useMemo<HomeActions>(
     () => ({
-      send: (text) => {
-        try {
-          controller.current?.send(text);
-        } catch {
-          // not connected: the bar is disabled; nothing was registered or sent
-        }
-      },
-      approve: (entryId, approvalId) => {
-        try {
-          controller.current?.approve(entryId, approvalId);
-        } catch {
-          // not connected: the approval stays waiting and reappears on reconnect
-        }
-      },
-      deny: (entryId, approvalId) => {
-        try {
-          controller.current?.deny(entryId, approvalId);
-        } catch {
-          // as above
-        }
-      },
+      // Each returns whether the action was accepted, so the UI can keep the
+      // user's text or unlock a decision when nothing was sent.
+      send: (text) => attempt(() => controller.current?.send(text)),
+      approve: (entryId, approvalId) => attempt(() => controller.current?.approve(entryId, approvalId)),
+      deny: (entryId, approvalId) => attempt(() => controller.current?.deny(entryId, approvalId)),
     }),
     [],
   );

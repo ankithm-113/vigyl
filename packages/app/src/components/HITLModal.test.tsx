@@ -210,3 +210,20 @@ describe('formatRemaining', () => {
     expect(formatRemaining(60_000)).toBe('1:00');
   });
 });
+
+describe('refused decisions', () => {
+  it('a refused decision unlocks the buttons so the user can try again', async () => {
+    // Carried from the Day 7 review: the buttons locked before anyone knew
+    // whether the decision was accepted.
+    const onApprove = jest.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const onDeny = jest.fn();
+    await render(<HITLModal approval={approval()} request="clean up" onApprove={onApprove} onDeny={onDeny} now={() => T0} />);
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: false });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    expect(onApprove).toHaveBeenCalledTimes(2);
+    expect(screen.getByLabelText('Approve').props.accessibilityState).toMatchObject({ disabled: true });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    expect(onApprove).toHaveBeenCalledTimes(2);
+  });
+});

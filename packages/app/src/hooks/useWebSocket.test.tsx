@@ -38,3 +38,16 @@ test('a refusal while disconnected never throws into the UI', async () => {
   expect(() => result.current.send('npm test')).not.toThrow();
   expect(() => result.current.approve('entry-1', 'approval-1')).not.toThrow();
 });
+
+test('the actions report whether the controller accepted them', async () => {
+  const controller = fakeController();
+  controller.send.mockReturnValue('request-1');
+  controller.approve.mockReturnValue('request-2');
+  const { result } = await renderHook(() => useWebSocket(() => controller));
+  expect(result.current.send('npm test')).toBe(true);
+  expect(result.current.approve('entry-1', 'approval-1')).toBe(true);
+  controller.send.mockImplementation(() => { throw new Error('Not connected'); });
+  controller.deny.mockImplementation(() => { throw new Error('Not connected'); });
+  expect(result.current.send('npm test')).toBe(false);
+  expect(result.current.deny('entry-1', 'approval-1')).toBe(false);
+});

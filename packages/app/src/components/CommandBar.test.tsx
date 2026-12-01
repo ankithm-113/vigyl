@@ -45,3 +45,19 @@ test('disabling the bar prevents sending even with a draft', async () => {
   expect(onSend).not.toHaveBeenCalled();
   expect(input).toHaveProp('value', 'build project');
 });
+
+test('keeps the text when the send is refused, and clears it when accepted', async () => {
+  // Carried from the Day 7 review: the bar cleared even when nothing was sent.
+  const refused = jest.fn(() => false);
+  const { rerender } = await render(<CommandBar onSend={refused} />);
+  await fireEvent.changeText(screen.getByLabelText('Command input'), 'npm test');
+  await fireEvent.press(screen.getByLabelText('Send command'));
+  expect(refused).toHaveBeenCalledWith('npm test');
+  expect(screen.getByLabelText('Command input').props.value).toBe('npm test');
+
+  const accepted = jest.fn(() => true);
+  await rerender(<CommandBar onSend={accepted} />);
+  await fireEvent.press(screen.getByLabelText('Send command'));
+  expect(accepted).toHaveBeenCalledWith('npm test');
+  expect(screen.getByLabelText('Command input').props.value).toBe('');
+});

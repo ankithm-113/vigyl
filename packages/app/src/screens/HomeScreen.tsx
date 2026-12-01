@@ -8,10 +8,11 @@ import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 
+/** Each returns false when the action was refused (nothing was sent). */
 export interface HomeActions {
-  send(text: string): void;
-  approve(entryId: string, approvalId: string): void;
-  deny(entryId: string, approvalId: string): void;
+  send(text: string): boolean | void;
+  approve(entryId: string, approvalId: string): boolean | void;
+  deny(entryId: string, approvalId: string): boolean | void;
 }
 
 export function HomeScreen({ actions }: { actions: HomeActions }) {
@@ -28,11 +29,12 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
   const waiting = connected ? pending : undefined;
   const disabled = !connected || !workspace;
 
-  const handleSend = (text: string) => {
-    if (disabled) return;
+  const handleSend = (text: string): boolean => {
+    if (disabled) return false;
+    if (actions.send(text) === false) return false;
     // Haptic support must not determine whether a command is sent.
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    actions.send(text);
+    return true;
   };
 
   return (

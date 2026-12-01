@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { View, TextInput, Pressable, Text, StyleSheet } from 'react-native';
 
 interface Props {
-  onSend: (text: string) => void;
+  /** Return false when the command was not accepted: the text is kept. */
+  onSend: (text: string) => boolean | void;
   disabled?: boolean;
 }
 
@@ -12,7 +13,8 @@ export function CommandBar({ onSend, disabled = false }: Props) {
   const handleSubmit = () => {
     const trimmed = text.trim();
     if (!trimmed || disabled) return;
-    onSend(trimmed);
+    // Clear only what was actually sent; a refused send keeps the user's text.
+    if (onSend(trimmed) === false) return;
     setText('');
   };
 

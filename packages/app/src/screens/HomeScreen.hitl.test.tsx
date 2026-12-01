@@ -129,3 +129,12 @@ test('the countdown runs on the daemon clock, not the phone clock', async () => 
   await render(<HomeScreen actions={actions} />);
   expect(screen.getByText(/Expires in 4:0[0-9]|Expires in 3:5[0-9]/)).toBeTruthy();
 });
+
+test('the typed command stays when the connection refuses it', async () => {
+  const refusing = { send: jest.fn(() => false), approve: jest.fn(() => true), deny: jest.fn(() => true) };
+  await render(<HomeScreen actions={refusing} />);
+  await fireEvent.changeText(screen.getByLabelText('Command input'), 'npm test');
+  await fireEvent.press(screen.getByLabelText('Send command'));
+  expect(refusing.send).toHaveBeenCalledWith('npm test');
+  expect(screen.getByLabelText('Command input').props.value).toBe('npm test');
+});

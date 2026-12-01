@@ -518,3 +518,83 @@ test('the daemon agent_state reaches the pipeline store, starting from the state
   agents.reset();
   await waitFor(() => Object.values(s.connection.getState().agentState).every((v) => v === 'idle'), 'back to idle');
 });
+
+async function trackedServer(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'vigyl-agents-app-'));
+  const device = await addDevice(root);
+  const agents = new AgentStateTracker();
+  const options = { workspaceRoot: root, port: 0 };
+  const server = new VigylWebSocketServer(
+    {
+      async handleCommand() { return { status: 'completed', description: 'ok' }; },
+      async approve() { return { status: 'completed', description: 'ok' }; },
+      deny() { return false; },
+      agentState: agents,
+    },
+    options,
+  );
+  let running = true;
+  options.port = await server.start();
+  t.after(async () => {
+    if (running) await server.stop();
+    agents.dispose();
+    await rm(root, { recursive: true, force: true });
+  });
+  return {
+    agents,
+    device,
+    port: options.port,
+    restart: async () => {
+      await server.stop();
+      running = false;
+      await server.start();
+      running = true;
+    },
+  };
+}
+
+test('after a reconnect the pipeline is restored from the daemon snapshot, not left idle', { timeout: TIMEOUT }, async (t) => {
+  const d = await trackedServer(t);
+  const s = stores();
+  controllerFor(t, s);
+  await s.workspaces.getState().addWorkspace({ id: 'office', name: 'Office', host: '127.0.0.1', port: d.port, deviceId: d.device.deviceId }, d.device.secret);
+  await waitFor(() => s.connection.getState().status === 'connected', 'connected');
+
+  const stopExecuting = d.agents.begin('machinePeer', 'executing');
+  await waitFor(() => s.connection.getState().agentState.machinePeer === 'executing', 'executing');
+
+  await d.restart();
+  await waitFor(() => s.connection.getState().status === 'reconnecting', 'the drop');
+  // While down the store shows idle: nothing is reporting.
+  assert.equal(s.connection.getState().agentState.machinePeer, 'idle');
+
+  await waitFor(() => s.connection.getState().status === 'connected', 'reconnected', 10_000);
+  // The daemon is still executing; the snapshot after hello says so.
+  await waitFor(() => s.connection.getState().agentState.machinePeer === 'executing', 'the snapshot after reconnect');
+
+  stopExecuting();
+  await waitFor(() => s.connection.getState().agentState.machinePeer === 'idle', 'idle after the work ends');
+});
+
+test('MCP Guy reaches the app as calling, then done, then idle', { timeout: TIMEOUT }, async (t) => {
+  const d = await trackedServer(t);
+  const s = stores();
+  controllerFor(t, s);
+  await s.workspaces.getState().addWorkspace({ id: 'office', name: 'Office', host: '127.0.0.1', port: d.port, deviceId: d.device.deviceId }, d.device.secret);
+  await waitFor(() => s.connection.getState().status === 'connected', 'connected');
+
+  const seen: string[] = [];
+  const unsubscribe = s.connection.subscribe((state) => {
+    if (seen.at(-1) !== state.agentState.mcpGuy) seen.push(state.agentState.mcpGuy);
+  });
+  t.after(unsubscribe);
+
+  let finish!: () => void;
+  const call = d.agents.track('mcpGuy', 'calling', () => new Promise<void>((resolve) => { finish = resolve; }));
+  await waitFor(() => s.connection.getState().agentState.mcpGuy === 'calling', 'calling');
+  finish();
+  await call;
+  await waitFor(() => s.connection.getState().agentState.mcpGuy === 'done', 'done');
+  await waitFor(() => s.connection.getState().agentState.mcpGuy === 'idle', 'idle after the done flash', 5_000);
+  assert.deepEqual(seen, ['calling', 'done', 'idle']);
+});

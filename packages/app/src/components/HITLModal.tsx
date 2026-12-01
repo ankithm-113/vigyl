@@ -7,9 +7,12 @@ export interface HITLModalProps {
   approval: ApprovalMetadata;
   /** What the user typed. Context only: what will run is `approval.command`. */
   request: string;
-  /** Called with the daemon's approvalId, never a client-made id. */
-  onApprove: (approvalId: string) => void;
-  onDeny: (approvalId: string) => void;
+  /**
+   * Called with the daemon's approvalId, never a client-made id. Return false
+   * when the decision was not accepted (not sent): the buttons unlock again.
+   */
+  onApprove: (approvalId: string) => boolean | void;
+  onDeny: (approvalId: string) => boolean | void;
   /** Clock, injectable for tests. Defaults to Date.now. */
   now?: () => number;
 }
@@ -77,8 +80,12 @@ export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now
     }
     decidedFor.current = approval.approvalId;
     setDecided(true);
-    if (choice === 'approve') onApprove(approval.approvalId);
-    else onDeny(approval.approvalId);
+    const accepted = choice === 'approve' ? onApprove(approval.approvalId) : onDeny(approval.approvalId);
+    if (accepted === false) {
+      // Not sent: lift the lock so the user can try again.
+      decidedFor.current = null;
+      setDecided(false);
+    }
   };
 
   const approveDisabled = decided || expired;
