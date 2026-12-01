@@ -64,8 +64,13 @@ jobs:
       - name: Build
         run: npm run build
 
+      # Streamed, and bounded: the first v0.3.0 dry run hung in @vigylx/app's
+      # tests for the job's whole 20 minutes, and grouped output only prints a
+      # task once it finishes, so the log never said which one. Every node test
+      # now has a 2-minute limit and Jest always exits, so a hang fails with a name.
       - name: Test
-        run: npx turbo run test --force
+        timeout-minutes: 12
+        run: npx turbo run test --force --log-order=stream
 
       - name: Check the tag matches the version
         if: startsWith(github.ref, 'refs/tags/')
