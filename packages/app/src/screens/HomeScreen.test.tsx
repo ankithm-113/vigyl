@@ -70,7 +70,7 @@ test('shows the active workspace and commands from the store, including updates'
   expect(screen.queryByText('Server is ready. Try a command:')).toBeNull();
   await act(() => commands.addCommand('build project', 'request-2'));
   expect(screen.getByText('build project')).toBeTruthy();
-}, 15_000);
+});
 
 const statuses: ConnectionStatus[] = ['idle', 'connecting', 'connected', 'reconnecting', 'unauthorized'];
 

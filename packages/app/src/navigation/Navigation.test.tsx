@@ -47,7 +47,7 @@ test('shows exactly four tabs and routes to each screen', async () => {
   expect(await screen.findByText('No servers added yet')).toBeTruthy();
   await fireEvent.press(screen.getByTestId('tab-cmd'));
   expect(await screen.findByText('VIGYL')).toBeTruthy();
-}, 15_000);
+});
 
 test('CMD renders HomeScreen and forwards the injected send action', async () => {
   selectOffice();
@@ -89,7 +89,7 @@ test('SERVERS lists workspaces, changes the active workspace and opens AddWorksp
   expect(within(screen.getByRole('button', { name: 'Office server, office.test:8472' })).queryByText('ACTIVE')).toBeNull();
   await fireEvent.press(screen.getByRole('button', { name: '+ ADD SERVER' }));
   expect(await screen.findByRole('button', { name: 'CONNECT SERVER' })).toBeTruthy();
-}, 15_000);
+});
 
 test('AGENTS displays all four current states and reacts to store updates', async () => {
   const token = selectOffice();

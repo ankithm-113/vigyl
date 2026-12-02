@@ -198,7 +198,7 @@ test('ADD SERVER opens the real stack form and returns to the new active card, w
     await fireEvent.press(screen.getByTestId('tab-' + tab));
     expectSecretNotRendered();
   }
-}, 15_000);
+});
 
 test('the secret field never offers to save the secret to a password manager', async () => {
   // Found in review: on iOS a secureTextEntry field triggers "Save Password?",
