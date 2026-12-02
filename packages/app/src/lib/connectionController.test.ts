@@ -835,3 +835,80 @@ test('a confirmation is per server: confirming one does not open another', async
   assert.equal(f.clients[1]!.workspace.id, lanServer.id);
   f.controller.dispose();
 });
+
+test('a completed reply publishes cleaned output in order with the final status', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const client = f.clients[0]!;
+  client.emit('connected');
+  const id = f.controller.send('list the files here');
+  client.emit('progress', { id, type: 'progress', payload: { message: 'Listing files' } });
+
+  const esc = String.fromCharCode(27);
+  const crlf = String.fromCharCode(13, 10);
+  const output = [esc + '[32mDirectory' + esc + '[0m', '  alpha.txt', '', esc + '[?25h' + '  beta.txt', '', ''].join(crlf);
+  const expected = ['Listing files', 'Directory', '  alpha.txt', '', '  beta.txt'];
+  const seen: Array<{ status: string; output: string[] }> = [];
+  const unsubscribe = f.commands.subscribe(state => {
+    const entry = state.commands.find(e => e.id === id)!;
+    seen.push({ status: entry.status, output: entry.output });
+  });
+  client.emit('success', { id, type: 'success', payload: { message: 'Files listed', data: { status: 'completed', output } } });
+  unsubscribe();
+
+  const entry = f.commands.getState().commands[0]!;
+  assert.deepEqual(seen, [{ status: 'success', output: expected }]);
+  assert.deepEqual(entry.output, expected);
+  assert.equal(entry.status, 'success');
+  assert.equal(entry.message, 'Files listed');
+  f.controller.dispose();
+});
+
+test('a failed reply includes the terminal output with the error', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const client = f.clients[0]!;
+  client.emit('connected');
+  const id = f.controller.send('show disk usage');
+  client.emit('progress', { id, type: 'progress', payload: { message: 'Checking drives' } });
+  const output = ['Drive table', 'Access unavailable'].join(String.fromCharCode(10));
+  client.emit('error', { id, type: 'error', payload: { message: 'Failed', data: { status: 'failed', output } } });
+  const entry = f.commands.getState().commands[0]!;
+  assert.deepEqual(entry.output, ['Checking drives', 'Drive table', 'Access unavailable']);
+  assert.equal(entry.status, 'error');
+  assert.equal(entry.message, 'Failed');
+  f.controller.dispose();
+});
+
+test('final replies without string output leave progress unchanged', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const client = f.clients[0]!;
+  client.emit('connected');
+  for (const data of [undefined, { status: 'completed' }, { output: 123 }, { output: null }]) {
+    const id = f.controller.send('show disk usage');
+    client.emit('progress', { id, type: 'progress', payload: { message: 'Checking drives' } });
+    client.emit('success', { id, type: 'success', payload: { message: 'Done', data } });
+    const entry = f.commands.getState().commands.find(e => e.id === id)!;
+    assert.deepEqual(entry.output, ['Checking drives']);
+    assert.equal(entry.status, 'success');
+  }
+  f.controller.dispose();
+});
+
+test('output from unknown requests and replaced clients is ignored', async () => {
+  const f = fakeSetup();
+  await f.workspaces.getState().addWorkspace(office, 's1');
+  const first = f.clients[0]!;
+  first.removeAllListeners = (() => first) as typeof first.removeAllListeners;
+  first.emit('connected');
+  const id = f.controller.send('list the files here');
+  first.emit('success', { id: 'unknown', type: 'success', payload: { data: { output: 'unrequested' } } });
+  assert.deepEqual(f.commands.getState().commands[0]!.output, []);
+  await f.workspaces.getState().addWorkspace({ ...office, host: 'office-new.local', plaintextConfirmedHost: 'office-new.local' }, 's1');
+  first.emit('success', { id, type: 'success', payload: { data: { output: 'stale' } } });
+  first.emit('error', { id, type: 'error', payload: { data: { output: 'stale error' } } });
+  assert.deepEqual(f.commands.getState().commands[0]!.output, []);
+  assert.equal(f.commands.getState().commands[0]!.status, 'error');
+  f.controller.dispose();
+});

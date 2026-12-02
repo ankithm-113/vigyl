@@ -1,4 +1,5 @@
-import { View, Text, StyleSheet } from 'react-native';
+import { useState } from 'react';
+import { View, Text, StyleSheet, Pressable } from 'react-native';
 import type { CommandEntry } from '../stores/commandStore';
 
 const STATES: Record<CommandEntry['status'], { icon: string; color: string; label: string }> = {
@@ -13,6 +14,8 @@ const STATES: Record<CommandEntry['status'], { icon: string; color: string; labe
 export function OutputStream({ entry }: { entry: CommandEntry }) {
   const { text, output, status, timestamp, message } = entry;
   const state = STATES[status];
+  const [expanded, setExpanded] = useState(false);
+  const visibleOutput = expanded ? output : output.slice(-8);
 
   return (
     <View style={styles.container}>
@@ -27,7 +30,18 @@ export function OutputStream({ entry }: { entry: CommandEntry }) {
       </View>
       {output.length > 0 && (
         <View style={styles.outputContainer}>
-          {output.slice(-8).map((line, i) => (
+          {output.length > 8 && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityState={{ expanded }}
+              onPress={() => setExpanded(value => !value)}
+            >
+              <Text style={styles.expandOutput}>
+                {expanded ? 'Show last 8 lines' : 'Show all ' + output.length + ' lines'}
+              </Text>
+            </Pressable>
+          )}
+          {visibleOutput.map((line, i) => (
             <Text key={i} style={styles.outputLine}>{line}</Text>
           ))}
         </View>
@@ -71,8 +85,9 @@ const styles = StyleSheet.create({
     borderLeftWidth: 2,
     borderLeftColor: '#222',
   },
+  expandOutput: { color: '#aaa', fontFamily: 'SpaceMono', fontSize: 11, paddingVertical: 6 },
   outputLine: {
-    color: '#777',
+    color: '#999',
     fontFamily: 'SpaceMono',
     fontSize: 11,
     lineHeight: 18,

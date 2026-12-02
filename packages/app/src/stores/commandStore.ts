@@ -3,6 +3,26 @@ import type { ServerEvent } from '@vigylx/daemon';
 
 export const MAX_COMMANDS = 50;
 export const MAX_OUTPUT_LINES = 500;
+const MAX_OUTPUT_LINE_LENGTH = 2000;
+const ANSI_SEQUENCE = new RegExp(String.fromCharCode(27) + '[[][0-?]*[ -/]*[@-~]', 'g');
+
+function mergeResultOutput(previous: string[], output: string | undefined): string[] {
+  if (output === undefined) return previous;
+  const lines = output.replaceAll(String.fromCharCode(13), '').replace(ANSI_SEQUENCE, '')
+    .split(String.fromCharCode(10));
+  while (lines.at(-1) === '') lines.pop();
+  if (!lines.length) return previous;
+  const retained = lines.slice(-MAX_OUTPUT_LINES).map(line => line.slice(0, MAX_OUTPUT_LINE_LENGTH));
+
+  // Progress currently carries status messages only. If the start of the
+  // result was already streamed, reuse that overlap without removing genuine
+  // repeated lines within the terminal output itself.
+  let overlap = Math.min(previous.length, retained.length);
+  while (overlap > 0 && !retained.slice(0, overlap).every(
+    (line, i) => line === previous[previous.length - overlap + i],
+  )) overlap--;
+  return [...previous, ...retained.slice(overlap)].slice(-MAX_OUTPUT_LINES);
+}
 
 export type ApprovalMetadata = Required<Pick<ServerEvent['payload'], 'approvalId' | 'message' | 'reasons'>> &
   Pick<ServerEvent['payload'], 'expiresAt' | 'command'>;
@@ -27,7 +47,7 @@ export interface CommandState {
   appendOutput(requestId: string, line: string): void;
   markAwaitingApproval(requestId: string, approval: ApprovalMetadata): void;
   recordApprovalDecision(requestId: string, decision: ApprovalDecision): void;
-  setStatus(requestId: string, status: 'success' | 'error', message?: string): void;
+  setStatus(requestId: string, status: 'success' | 'error', message?: string, output?: string): void;
   clear(): void;
 }
 
@@ -95,8 +115,9 @@ export function createCommandStore() {
       // The daemon confirms a deny with a `success` event ("Denied."). That
       // success belongs to the deny, not the command, so it must not turn a
       // refused command into a green tick. A failed deny still shows as an error.
-      setStatus: (requestId, status, message) => update(requestId, command => ({
+      setStatus: (requestId, status, message, output) => update(requestId, command => ({
         ...command,
+        output: mergeResultOutput(command.output, output),
         status: command.status === 'denied' && status === 'success' ? 'denied' : status,
         message,
       })),
