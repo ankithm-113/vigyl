@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react-native';
+import { fireEvent, render, screen } from '@testing-library/react-native';
 import type { CommandEntry } from '../stores/commandStore';
 import { OutputStream } from './OutputStream';
 
@@ -47,4 +47,16 @@ test('shows the command, timestamp, last eight lines, and final error message', 
     expect(screen.getByText(line)).toBeTruthy();
   }
   expect(screen.getByText('Build failed.')).toBeTruthy();
+});
+
+test('renders terminal output before the summary and can expand the retained lines', async () => {
+  const output = ['Directory', ...Array.from({ length: 10 }, (_, i) => 'file-' + i + '.txt')];
+  await render(<OutputStream entry={{ ...entry, status: 'success', output, message: 'Files listed.' }} />);
+  expect(screen.getByText('file-9.txt')).toHaveStyle({ fontFamily: 'SpaceMono' });
+  expect(screen.queryByText('Directory')).toBeNull();
+  await fireEvent.press(screen.getByRole('button', { name: 'Show all 11 lines' }));
+  for (const line of output) expect(screen.getByText(line)).toBeTruthy();
+  expect(screen.getByText('Files listed.')).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'Show last 8 lines' }));
+  expect(screen.queryByText('Directory')).toBeNull();
 });

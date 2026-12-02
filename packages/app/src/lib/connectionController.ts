@@ -151,9 +151,12 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     });
     c.on('success', (event) => {
       if (!mine()) return;
-      commands().setStatus(event.id, 'success', event.payload.message);
+      const data = event.payload.data as { status?: unknown; patches?: unknown; output?: unknown } | undefined;
+      // The phone test showed only the summary: raw output arrives in the
+      // final result, not in progress. Store both in a single update.
+      commands().setStatus(event.id, 'success', event.payload.message,
+        typeof data?.output === 'string' ? data.output : undefined);
       // Only a run that self-healed is worth interrupting the user for.
-      const data = event.payload.data as { status?: unknown; patches?: unknown } | undefined;
       const patches = Array.isArray(data?.patches) ? data.patches.length : 0;
       if (data?.status === 'completed' && patches > 0) {
         notify({ kind: 'healed', key: requestKey('healed', event.id), request: requestText.get(event.id) ?? 'A command', patches });
@@ -161,11 +164,12 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     });
     c.on('error', (event) => {
       if (!mine()) return;
-      commands().setStatus(event.id, 'error', event.payload.message);
+      const data = event.payload.data as { status?: unknown; output?: unknown } | undefined;
+      commands().setStatus(event.id, 'error', event.payload.message,
+        typeof data?.output === 'string' ? data.output : undefined);
       // Errors for requests this app did not send (e.g. "Could not read that
       // message") have no command to name, and a busy refusal of an approval
       // puts the approval back on screen instead: neither notifies.
-      const data = event.payload.data as { status?: unknown } | undefined;
       const text = requestText.get(event.id);
       if (text !== undefined && data?.status !== 'busy') {
         notify({ kind: 'error', key: requestKey('error', event.id), request: text, message: event.payload.message ?? 'Command failed' });

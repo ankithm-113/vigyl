@@ -200,3 +200,46 @@ test('workspace switches discard request links even if a command ID is reused', 
   state.appendOutput('old-B', 'late output');
   assert.equal(store.getState(), previous);
 });
+
+test('final output retains internal blank lines and repeated lines without repeating streamed output', () => {
+  const store = setup();
+  const state = store.getState();
+  const lf = String.fromCharCode(10);
+  state.addCommand('list the files here', 'request-A');
+  state.appendOutput('request-A', 'Working');
+  state.appendOutput('request-A', 'alpha');
+  state.appendOutput('request-A', 'beta');
+  state.setStatus('request-A', 'success', 'Done', ['alpha', 'beta', '', 'beta', 'gamma', '', ''].join(lf));
+  const entry = store.getState().commands[0]!;
+  assert.deepEqual(entry.output, ['Working', 'alpha', 'beta', '', 'beta', 'gamma']);
+  assert.equal(entry.status, 'success');
+  assert.equal(entry.message, 'Done');
+});
+
+test('final output keeps the newest 500 lines and bounds a long terminal line', () => {
+  const store = setup();
+  const state = store.getState();
+  const lf = String.fromCharCode(10);
+  state.addCommand('list the files here', 'request-A');
+  state.appendOutput('request-A', 'Working');
+  const lines = Array.from({ length: MAX_OUTPUT_LINES + 10 }, (_, i) => String(i));
+  lines.push('x'.repeat(5000));
+  state.setStatus('request-A', 'success', 'Done', lines.join(lf));
+  const output = store.getState().commands[0]!.output;
+  assert.equal(output.length, MAX_OUTPUT_LINES);
+  assert.equal(output[0], '11');
+  assert.equal(output.at(-2), String(MAX_OUTPUT_LINES + 9));
+  assert.equal(output.at(-1), 'x'.repeat(2000));
+});
+
+test('an absent or empty final output preserves the existing output', () => {
+  const store = setup();
+  const state = store.getState();
+  state.addCommand('build project', 'request-A');
+  state.appendOutput('request-A', 'Working');
+  const previous = store.getState().commands[0]!.output;
+  state.setStatus('request-A', 'success', 'Done');
+  assert.equal(store.getState().commands[0]!.output, previous);
+  state.setStatus('request-A', 'success', 'Done', String.fromCharCode(10, 13, 10));
+  assert.equal(store.getState().commands[0]!.output, previous);
+});
