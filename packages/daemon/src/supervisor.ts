@@ -166,19 +166,25 @@ function buildParseSystemPrompt(context: SupervisorContext): string {
 - "show a file"         -> type README.md
 - "show logs"           -> powershell -NoProfile -Command "Get-Content logs/app.log -Tail 100"
 - "find text"           -> findstr "error" logs/app.log
-- "check health"        -> powershell -NoProfile -Command "Invoke-RestMethod -Uri http://localhost:3000/health"`
+- "check health"        -> powershell -NoProfile -Command "Invoke-RestMethod -Uri http://localhost:3000/health"
+- "delete the build folder" -> rmdir /s /q build, requiresApproval true, isDestructive true
+- "delete old.log"      -> del old.log, requiresApproval true, isDestructive true`
     : shell === 'pwsh' || shell === 'powershell' ? `- "list the files here" -> Get-ChildItem
 - "show disk usage"     -> Get-PSDrive -PSProvider FileSystem
 - "show a file"         -> Get-Content README.md
 - "show logs"           -> Get-Content logs/app.log -Tail 100
 - "find text"           -> Select-String -Pattern "error" -Path logs/app.log
-- "check health"        -> Invoke-RestMethod -Uri http://localhost:3000/health`
+- "check health"        -> Invoke-RestMethod -Uri http://localhost:3000/health
+- "delete the build folder" -> Remove-Item -Recurse -Force build, requiresApproval true, isDestructive true
+- "delete old.log"      -> Remove-Item old.log, requiresApproval true, isDestructive true`
     : `- "list the files here" -> ls -la
 - "show disk usage"     -> df -h
 - "show a file"         -> cat README.md
 - "show logs"           -> tail -n 100 logs/app.log
 - "find text"           -> grep "error" logs/app.log
-- "check health"        -> curl -s http://localhost:3000/health`;
+- "check health"        -> curl -s http://localhost:3000/health
+- "delete the build folder" -> rm -rf build, requiresApproval true, isDestructive true
+- "delete old.log"      -> rm old.log, requiresApproval true, isDestructive true`;
 
   return `You are Vigyl's Supervisor. You turn a developer's plain-English request into
 one shell command to run on their server.
@@ -205,13 +211,19 @@ Set it to false for read-only inspection: logs, status, health checks, listing.
 Set isDestructive to true if the command could lose data or cause user-visible
 impact, whether or not it needs approval.
 
+Deleting, moving or overwriting files INSIDE the workspace is allowed: produce
+the command and set requiresApproval to true. The developer approves or denies
+it on their phone; that gate is what keeps it safe, not refusing.
+
 If the request is ambiguous, choose the safest reasonable interpretation and say
-so in the description. Only if the request genuinely cannot be satisfied safely,
-use action "status" with a harmless no-op command such as
+so in the description. Only if the request breaks a SAFETY RULE above (outside
+the workspace, a drive root, privilege escalation, piping a download into a
+shell), use action "status" with a harmless no-op command such as
 "echo Request cannot be performed safely". Put the explanation in the description.
 Use fixed literal text with no shell operators, substitutions, or redirections.
 For that harmless no-op, set requiresApproval to false and isDestructive to false.
-Do not use this fallback for ordinary read-only requests.
+Do not use this fallback for ordinary read-only requests or for deletes inside
+the workspace.
 
 COMMON MAPPINGS
 - "restart the api"    -> pm2 restart api

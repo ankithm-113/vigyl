@@ -211,11 +211,38 @@ describe('Supervisor.parseCommand', () => {
   it('does not request approval for the harmless no-op fallback', async () => {
     const prompt = await capturePrompt({ workspaceRoot: 'C:/ws', platform: 'win32', shell: 'cmd.exe' });
     const fallback = prompt.slice(prompt.indexOf('If the request is ambiguous'), prompt.indexOf('COMMON MAPPINGS'));
-    assert.ok(fallback.includes('Only if the request genuinely cannot be satisfied safely'));
+    assert.ok(fallback.includes('Only if the request breaks a SAFETY RULE above'));
     assert.ok(fallback.includes('set requiresApproval to false and isDestructive to false'));
-    assert.ok(fallback.includes('Do not use this fallback for ordinary read-only requests.'));
+    assert.ok(fallback.includes('Do not use this fallback for ordinary read-only requests or for deletes inside'));
     assert.doesNotMatch(fallback, /requiresApproval to true/);
     assert.ok(prompt.includes('Set requiresApproval to true when the command touches production'));
+  });
+
+  // Found on the phone test: with only read-only examples, the model refused
+  // "delete the notes folder" outright, so there was nothing to approve or deny.
+  it('an in-workspace delete goes to approval, not to the refusal fallback', async () => {
+    const prompt = await capturePrompt({ workspaceRoot: 'C:/ws', platform: 'win32', shell: 'cmd.exe' });
+    assert.ok(prompt.includes('Deleting, moving or overwriting files INSIDE the workspace is allowed'));
+    assert.ok(prompt.includes('that gate is what keeps it safe, not refusing'));
+    const fallback = prompt.slice(prompt.indexOf('If the request is ambiguous'), prompt.indexOf('COMMON MAPPINGS'));
+    assert.ok(fallback.includes('outside'), 'the fallback names what the safety rules forbid');
+    assert.ok(fallback.includes('or for deletes inside'));
+  });
+
+  it('gives each shell a delete example that needs approval', async () => {
+    const cases: [string, string, string[]][] = [
+      ['win32', 'cmd.exe', ['-> rmdir /s /q build, requiresApproval true, isDestructive true', '-> del old.log, requiresApproval true, isDestructive true']],
+      ['win32', 'pwsh', ['-> Remove-Item -Recurse -Force build, requiresApproval true, isDestructive true', '-> Remove-Item old.log, requiresApproval true']],
+      ['linux', 'bash', ['-> rm -rf build, requiresApproval true, isDestructive true', '-> rm old.log, requiresApproval true, isDestructive true']],
+    ];
+    for (const [platform, shell, expected] of cases) {
+      const prompt = await capturePrompt({ workspaceRoot: platform === 'win32' ? 'C:/ws' : '/ws', platform: platform as NodeJS.Platform, shell });
+      for (const line of expected) assert.ok(prompt.includes(line), shell + ': ' + line);
+    }
+    // The safety rules themselves are unchanged.
+    const prompt = await capturePrompt({ workspaceRoot: '/ws', platform: 'linux', shell: 'bash' });
+    assert.ok(prompt.includes('Never produce commands that delete from /, /etc, /usr, or a drive root.'));
+    assert.ok(prompt.includes('Never reference paths outside it.'));
   });
 
   it('returns the parsed command', async () => {
