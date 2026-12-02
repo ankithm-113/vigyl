@@ -88,7 +88,7 @@ describe('font loading never stalls startup', () => {
     await screen.findByText('CMD', {}, { timeout: 3000 });
     expect(Date.now() - started).toBeGreaterThanOrEqual(AppModule.FONT_TIMEOUT_MS);
     expect(SplashScreen.hideAsync).toHaveBeenCalledTimes(1);
-  }, 15000);
+  });
 
   test('a splash screen that refuses to hide does not break startup', async () => {
     (SplashScreen.hideAsync as jest.Mock).mockRejectedValueOnce(new Error('no splash'));
