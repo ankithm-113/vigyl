@@ -16,6 +16,7 @@ import {
   type PatchProposal,
   type SupervisorContext,
 } from './supervisor';
+import { REFUSAL_COMMAND, isRefusal } from './supervisor';
 import type { LlmSettings } from './config';
 
 const BS = String.fromCharCode(92);
@@ -176,6 +177,18 @@ describe('Supervisor.parseCommand', () => {
     return system;
   }
 
+  async function captureUser(context: SupervisorContext): Promise<string> {
+    let user = '';
+    const supervisor = new Supervisor(CONFIG, {
+      client: stubClient((request) => {
+        user = JSON.stringify((request as { messages?: unknown }).messages);
+        return okResponse(VALID_COMMAND);
+      }),
+    });
+    await supervisor.parseCommand('delete the notes folder', context);
+    return user;
+  }
+
   it('names Windows and cmd.exe and uses Windows read-only mappings', async () => {
     const prompt = await capturePrompt({ workspaceRoot: 'C:/ws', platform: 'win32', shell: 'cmd.exe' });
     assert.ok(prompt.includes('Operating system: Windows (win32). Commands run in: cmd.exe. Write commands for that shell.'));
@@ -245,6 +258,28 @@ describe('Supervisor.parseCommand', () => {
     const prompt = await capturePrompt({ workspaceRoot: '/ws', platform: 'linux', shell: 'bash' });
     assert.ok(prompt.includes('Never produce commands that delete from /, /etc, /usr, or a drive root.'));
     assert.ok(prompt.includes('Never reference paths outside it.'));
+  });
+
+  it('the prompt names the exact refusal command the daemon recognises', async () => {
+    const prompt = await capturePrompt({ workspaceRoot: 'C:/ws', platform: 'win32', shell: 'cmd.exe' });
+    assert.ok(prompt.includes('"' + REFUSAL_COMMAND + '"'));
+    assert.equal(isRefusal(REFUSAL_COMMAND), true);
+    assert.equal(isRefusal('  ' + REFUSAL_COMMAND + '  '), true);
+    assert.equal(isRefusal('echo hello'), false);
+    assert.equal(isRefusal('rmdir /s /q notes'), false);
+    assert.equal(isRefusal(undefined), false);
+  });
+
+  it('shows a Windows workspace path with forward slashes', async () => {
+    const root = ['C:', 'Users', 'me', 'sandbox'].join(String.fromCharCode(92));
+    const prompt = await capturePrompt({ workspaceRoot: root, platform: 'win32', shell: 'cmd.exe' });
+    assert.ok(prompt.includes('The workspace root is: C:/Users/me/sandbox'));
+    assert.ok(!prompt.includes(root));
+  });
+
+  it('tells the model earlier refusals in recent output do not apply', async () => {
+    const supervisorUser = await captureUser({ workspaceRoot: '/ws', platform: 'linux', shell: 'bash', recentOutput: REFUSAL_COMMAND });
+    assert.ok(supervisorUser.includes('those do not apply to this request'));
   });
 
   it('returns the parsed command', async () => {

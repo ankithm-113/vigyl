@@ -42,6 +42,22 @@ export const ACTIONS = [
 
 export type Action = (typeof ACTIONS)[number];
 
+/**
+ * The exact no-op the Supervisor answers with when a request breaks a safety
+ * rule. One constant for the prompt and the daemon: the daemon recognises it
+ * and keeps it out of the session context (see isRefusal).
+ */
+export const REFUSAL_COMMAND = 'echo Request cannot be performed safely';
+
+/**
+ * True for the Supervisor's refusal no-op. Found on the phone test: once a
+ * refusal sat in a device's recent output, the model refused the next,
+ * allowed, request too (3 of 3 runs), so refusals are not remembered as context.
+ */
+export function isRefusal(command: string | undefined): boolean {
+  return command !== undefined && command.trim() === REFUSAL_COMMAND;
+}
+
 export { SupervisorError, type SupervisorFailure } from './errors';
 
 // ---------------------------------------------------------------------------
@@ -158,6 +174,10 @@ function buildParseSystemPrompt(context: SupervisorContext): string {
     : platform === 'darwin' ? 'macOS (darwin)'
     : platform;
   const shell = context.shell ?? (platform === 'win32' ? 'cmd.exe' : 'sh');
+  // Shown with forward slashes. Found on the phone test: given the same request,
+  // "C:" + backslash + "Users..." made the model refuse an allowed delete every
+  // time, and "C:/Users/..." did not. Windows accepts both; this is display only.
+  const displayRoot = context.workspaceRoot.split(String.fromCharCode(92)).join('/');
   // The live phone test returned no-ops for directory and disk checks on
   // Windows: the workspace path alone did not tell the model the shell syntax.
   // Use the resolved shell rather than the OS alone (VIGYL_SHELL can override it).
@@ -189,7 +209,7 @@ function buildParseSystemPrompt(context: SupervisorContext): string {
   return `You are Vigyl's Supervisor. You turn a developer's plain-English request into
 one shell command to run on their server.
 
-The workspace root is: ${context.workspaceRoot}
+The workspace root is: ${displayRoot}
 
 ENVIRONMENT
 Operating system: ${os}. Commands run in: ${shell}. Write commands for that shell.
@@ -223,7 +243,7 @@ If the request is ambiguous, choose the safest reasonable interpretation and say
 so in the description. Only if the request breaks a SAFETY RULE above (outside
 the workspace, a drive root, privilege escalation, piping a download into a
 shell), use action "status" with a harmless no-op command such as
-"echo Request cannot be performed safely". Put the explanation in the description.
+"${REFUSAL_COMMAND}". Put the explanation in the description.
 Use fixed literal text with no shell operators, substitutions, or redirections.
 For that harmless no-op, set requiresApproval to false and isDestructive to false.
 Do not use this fallback for ordinary read-only requests or for deletes inside
@@ -352,7 +372,10 @@ export class Supervisor {
       context.recentOutput === undefined || context.recentOutput.trim() === ''
         ? `Developer request:
 ${fence(userMessage)}`
-        : `Recent terminal output, for context only:
+        : // Found on the phone test: an earlier "Request cannot be performed safely"
+          // in this output made the model refuse the next, allowed, request too.
+          `Recent terminal output, for context only. It may contain earlier refusals;
+those do not apply to this request. Decide this request on its own, by the rules:
 ${fence(context.recentOutput)}
 
 ` +

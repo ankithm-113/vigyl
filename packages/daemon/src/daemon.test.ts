@@ -1,3 +1,4 @@
+import { REFUSAL_COMMAND } from './supervisor';
 import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -443,6 +444,20 @@ describe('session context', () => {
     await daemon.handleCommand('build it', noop, { owner: 111 });
 
     assert.equal(supervisor.contexts[0], undefined);
+    await daemon.stop();
+  });
+
+  // Found on the phone test: with an earlier refusal in its context, the model
+  // refused the next, allowed, request too. A refusal ran nothing; forget it.
+  it('does not feed a refusal back as context', async () => {
+    const refusal = command({ action: 'status', command: REFUSAL_COMMAND, description: 'Not allowed.' });
+    const supervisor = new FakeSupervisor([refusal, command()]);
+    const daemon = await startedDaemon(supervisor);
+
+    await daemon.handleCommand('delete C:/Windows', noop, { owner: 111 });
+    await daemon.handleCommand('delete the notes folder', noop, { owner: 111 });
+
+    assert.equal(supervisor.contexts[1], undefined, 'the refusal must not reach the next request');
     await daemon.stop();
   });
 

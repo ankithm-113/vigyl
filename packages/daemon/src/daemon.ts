@@ -43,7 +43,7 @@ import { CommandLogStore, type StoredLog } from './log-store';
 import { LOG_DIR, logger } from './logger';
 import { SessionStore, type ChatKey, type SessionTurn } from './session';
 import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopReason } from './self-heal';
-import { Supervisor, SupervisorError, type ParsedCommand } from './supervisor';
+import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
 import { resolveLlm, type VigylConfig } from './config';
@@ -711,6 +711,10 @@ export class VigylDaemon {
       ...(exitCode === undefined ? {} : { exitCode }),
       ...(commandId === undefined ? {} : { commandId }),
     });
+
+    // A refusal ran nothing; kept as context it made the model refuse the next,
+    // allowed request as well (phone test). /history still shows it.
+    if (isRefusal(command)) return;
 
     this.sessions.record(owner, {
       userMessage,
