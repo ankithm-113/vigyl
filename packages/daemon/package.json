@@ -27,7 +27,7 @@
     "openai": "^7.20.0",
     "winston": "^3.13.0",
     "ws": "^8.22.0",
-    "zod": "^3.25.0"
+    "zod": "^4.6.7"
   },
   "optionalDependencies": {
     "@modelcontextprotocol/sdk": "^1.21.0",

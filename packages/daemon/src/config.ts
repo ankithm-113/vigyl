@@ -88,6 +88,7 @@ const ChatIdSchema = z.union([z.number(), z.string()]).transform((raw, ctx) => {
   return parsed;
 });
 
+// Object prefaults are parsed so that omitted sections still receive every field default.
 export const VigylConfigSchema = z
   .object({
     workspace_root: WorkspaceRootSchema,
@@ -129,7 +130,7 @@ export const VigylConfigSchema = z
         timeout_seconds: z.number().int().positive('must be greater than 0').default(300),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     /**
      * MCP servers to spawn and ask questions of.
@@ -153,7 +154,7 @@ export const VigylConfigSchema = z
         host: z.string().min(1).default('127.0.0.1'),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     mcp_servers: z
       .array(
@@ -165,7 +166,7 @@ export const VigylConfigSchema = z
             // Values may reference the daemon's own environment as ${VAR};
             // credentials are passed to the child this way rather than on the
             // command line, where they would appear in a process listing.
-            env: z.record(z.string()).default({}),
+            env: z.record(z.string(), z.string()).default({}),
           })
           .strict(),
       )
@@ -178,7 +179,7 @@ export const VigylConfigSchema = z
         context_lines: z.number().int().positive('must be greater than 0').default(80),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     monitor: z
       .object({
@@ -204,13 +205,13 @@ export const VigylConfigSchema = z
               })
               .strict()
               .refine((service) => service.url !== undefined || service.port !== undefined, {
-                message: 'needs either a url or a port',
+                error: 'needs either a url or a port',
               }),
           )
           .default([]),
       })
       .strict()
-      .default({}),
+      .prefault({}),
 
     daemon: z
       .object({
@@ -218,7 +219,7 @@ export const VigylConfigSchema = z
         log_retention_days: z.number().int().positive('must be greater than 0').default(7),
       })
       .strict()
-      .default({}),
+      .prefault({}),
   })
   .strict()
   .superRefine((config, ctx) => {
@@ -261,6 +262,44 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'daemon.log_level': 'VIGYL_LOG_LEVEL',
   'hitl.timeout_seconds': 'VIGYL_HITL_TIMEOUT_SECONDS',
   'monitor.interval_seconds': 'VIGYL_MONITOR_INTERVAL_SECONDS',
+};
+
+/**
+ * Keep the Zod 3 wording in CLI config diagnostics. Schema-specific messages
+ * take precedence over this per-parse map; other Zod consumers are unaffected.
+ */
+const configIssueMessage: z.core.$ZodErrorMap = (issue) => {
+  const received = z.util.parsedType(issue.input);
+  switch (issue.code) {
+    case 'invalid_type':
+      if (issue.input === undefined) return 'Required';
+      if (issue.expected === 'int') return 'Expected integer, received float';
+      return `Expected ${issue.expected === 'record' ? 'object' : issue.expected}, received ${received}`;
+    case 'invalid_value': {
+      const options = issue.values.map((value) => `'${String(value)}'`).join(' | ');
+      if (issue.input === undefined) return 'Required';
+      return typeof issue.input === 'string'
+        ? `Invalid enum value. Expected ${options}, received '${issue.input}'`
+        : `Expected ${options}, received ${received}`;
+    }
+    case 'unrecognized_keys':
+      return `Unrecognized key(s) in object: ${issue.keys.map((key) => `'${key}'`).join(', ')}`;
+    case 'too_small':
+      if (issue.origin === 'string') {
+        return `String must contain ${issue.inclusive ? 'at least' : 'over'} ${issue.minimum} character(s)`;
+      }
+      if (issue.origin === 'number') {
+        return `Number must be greater than ${issue.inclusive ? 'or equal to ' : ''}${issue.minimum}`;
+      }
+      return undefined;
+    case 'too_big':
+      if (issue.origin === 'number') {
+        return `Number must be less than ${issue.inclusive ? 'or equal to ' : ''}${issue.maximum}`;
+      }
+      return undefined;
+    default:
+      return undefined;
+  }
 };
 
 function formatIssues(error: z.ZodError, source: string): ConfigError {
@@ -434,7 +473,7 @@ export function loadConfig(configPath?: string): VigylConfig {
   }
 
   const source = fileExists ? filePath : 'environment variables';
-  const result = VigylConfigSchema.safeParse(merged);
+  const result = VigylConfigSchema.safeParse(merged, { error: configIssueMessage });
   if (!result.success) throw formatIssues(result.error, source);
 
   current = result.data;
