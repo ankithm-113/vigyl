@@ -14,6 +14,7 @@ import {
   fence,
   toUnvalidatedPatch,
   type PatchProposal,
+  type SupervisorContext,
 } from './supervisor';
 import type { LlmSettings } from './config';
 
@@ -26,10 +27,10 @@ const CONFIG: LlmSettings = {
 };
 
 /** Minimal stand-in for the parts of the SDK the Supervisor touches. */
-function stubClient(handler: () => unknown): Anthropic {
+function stubClient(handler: (request: { system: string }) => unknown): Anthropic {
   return {
     messages: {
-      parse: async () => handler(),
+      parse: async (request: { system: string }) => handler(request),
     },
   } as unknown as Anthropic;
 }
@@ -163,6 +164,60 @@ describe('toUnvalidatedPatch', () => {
 });
 
 describe('Supervisor.parseCommand', () => {
+  async function capturePrompt(context: SupervisorContext): Promise<string> {
+    let system = '';
+    const supervisor = new Supervisor(CONFIG, {
+      client: stubClient((request) => {
+        system = request.system;
+        return okResponse(VALID_COMMAND);
+      }),
+    });
+    await supervisor.parseCommand('list the files here', context);
+    return system;
+  }
+
+  it('names Windows and cmd.exe and uses Windows read-only mappings', async () => {
+    const prompt = await capturePrompt({ workspaceRoot: 'C:/ws', platform: 'win32', shell: 'cmd.exe' });
+    assert.ok(prompt.includes('Operating system: Windows (win32). Commands run in: cmd.exe. Write commands for that shell.'));
+    assert.ok(prompt.includes('"list the files here" -> dir'));
+    assert.ok(prompt.includes('powershell -NoProfile -Command "Get-PSDrive -PSProvider FileSystem"'));
+    assert.ok(prompt.includes('wmic logicaldisk get caption,freespace,size if WMIC is installed'));
+    assert.ok(prompt.includes('type README.md'));
+    assert.ok(prompt.includes('Get-Content logs/app.log -Tail 100'));
+    assert.ok(prompt.includes('findstr "error" logs/app.log'));
+    assert.doesNotMatch(prompt, /-> (tail |df |ls |curl )/);
+  });
+
+  it('uses PowerShell cmdlets for pwsh', async () => {
+    const prompt = await capturePrompt({ workspaceRoot: 'C:/ws', platform: 'win32', shell: 'pwsh' });
+    assert.ok(prompt.includes('Operating system: Windows (win32). Commands run in: pwsh.'));
+    assert.ok(prompt.includes('-> Get-ChildItem'));
+    assert.ok(prompt.includes('-> Get-PSDrive -PSProvider FileSystem'));
+    assert.ok(prompt.includes('-> Get-Content logs/app.log -Tail 100'));
+    assert.doesNotMatch(prompt, /-> (tail |df |ls |curl )/);
+  });
+
+  it('names Linux and bash and uses POSIX read-only mappings', async () => {
+    const prompt = await capturePrompt({ workspaceRoot: '/ws', platform: 'linux', shell: 'bash' });
+    assert.ok(prompt.includes('Operating system: Linux (linux). Commands run in: bash. Write commands for that shell.'));
+    assert.ok(prompt.includes('-> ls -la'));
+    assert.ok(prompt.includes('-> df -h'));
+    assert.ok(prompt.includes('-> cat README.md'));
+    assert.ok(prompt.includes('-> tail -n 100 logs/app.log'));
+    assert.ok(prompt.includes('-> grep "error" logs/app.log'));
+    assert.doesNotMatch(prompt, /-> (dir|Get-PSDrive|powershell)/);
+  });
+
+  it('does not request approval for the harmless no-op fallback', async () => {
+    const prompt = await capturePrompt({ workspaceRoot: 'C:/ws', platform: 'win32', shell: 'cmd.exe' });
+    const fallback = prompt.slice(prompt.indexOf('If the request is ambiguous'), prompt.indexOf('COMMON MAPPINGS'));
+    assert.ok(fallback.includes('Only if the request genuinely cannot be satisfied safely'));
+    assert.ok(fallback.includes('set requiresApproval to false and isDestructive to false'));
+    assert.ok(fallback.includes('Do not use this fallback for ordinary read-only requests.'));
+    assert.doesNotMatch(fallback, /requiresApproval to true/);
+    assert.ok(prompt.includes('Set requiresApproval to true when the command touches production'));
+  });
+
   it('returns the parsed command', async () => {
     const supervisor = new Supervisor(CONFIG, {
       client: stubClient(() => okResponse(VALID_COMMAND)),
