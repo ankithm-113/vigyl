@@ -290,7 +290,7 @@ export function registerGitHubTools(
         ...repoShape,
         workflowId: z.string().describe('Workflow file name, e.g. deploy.yml, or its numeric id.'),
         ref: z.string().optional().describe('Branch or tag to run on. Default main.'),
-        inputs: z.record(z.string()).optional().describe('Workflow inputs.'),
+        inputs: z.record(z.string(), z.string()).optional().describe('Workflow inputs.'),
       },
       // The daemon's approval gate keys off this: not read-only, and it causes
       // something to happen that cannot be taken back.
