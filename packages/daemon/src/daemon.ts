@@ -34,7 +34,7 @@ import {
   toolGate,
   type McpToolCall,
 } from './mcp-guy';
-import { Executor } from './executor';
+import { Executor, resolveShell } from './executor';
 
 import { SecurityError, SecurityLayer } from './security';
 import { HealthMonitor, type HealthAlert, type HealthMetrics } from './health';
@@ -371,6 +371,8 @@ export class VigylDaemon {
 
       parsed = await this.supervisor.parseCommand(userMessage, {
         workspaceRoot: this.security.workspaceRoot,
+        platform: process.platform,
+        shell: resolveShell().label,
         ...(recentOutput === undefined ? {} : { recentOutput }),
       });
     } catch (err) {

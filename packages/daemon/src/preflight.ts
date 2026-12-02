@@ -15,6 +15,7 @@ import OpenAI from 'openai';
 import type { LlmSettings } from './config';
 import { logger } from './logger';
 import { Supervisor } from './supervisor';
+import { resolveShell } from './executor';
 
 export interface CheckResult {
   ok: boolean;
@@ -128,6 +129,8 @@ export async function checkCommandParsing(
   try {
     const parsed = await supervisor.parseCommand('show me the last 20 lines of the app log', {
       workspaceRoot,
+      platform: process.platform,
+      shell: resolveShell().label,
     });
     return {
       ok: true,

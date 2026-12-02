@@ -125,6 +125,8 @@ export interface UnvalidatedPatch {
 
 export interface SupervisorContext {
   workspaceRoot: string;
+  platform?: NodeJS.Platform;
+  shell?: string;
   /** Recent terminal output, if any. Untrusted — fenced in the prompt. */
   recentOutput?: string;
 }
@@ -150,10 +152,41 @@ export function fence(text: string): string {
 }
 
 function buildParseSystemPrompt(context: SupervisorContext): string {
+  const platform = context.platform ?? process.platform;
+  const os = platform === 'win32' ? 'Windows (win32)'
+    : platform === 'linux' ? 'Linux (linux)'
+    : platform === 'darwin' ? 'macOS (darwin)'
+    : platform;
+  const shell = context.shell ?? (platform === 'win32' ? 'cmd.exe' : 'sh');
+  // The live phone test returned no-ops for directory and disk checks on
+  // Windows: the workspace path alone did not tell the model the shell syntax.
+  // Use the resolved shell rather than the OS alone (VIGYL_SHELL can override it).
+  const mappings = shell === 'cmd.exe' ? `- "list the files here" -> dir
+- "show disk usage"     -> powershell -NoProfile -Command "Get-PSDrive -PSProvider FileSystem" (or wmic logicaldisk get caption,freespace,size if WMIC is installed)
+- "show a file"         -> type README.md
+- "show logs"           -> powershell -NoProfile -Command "Get-Content logs/app.log -Tail 100"
+- "find text"           -> findstr "error" logs/app.log
+- "check health"        -> powershell -NoProfile -Command "Invoke-RestMethod -Uri http://localhost:3000/health"`
+    : shell === 'pwsh' || shell === 'powershell' ? `- "list the files here" -> Get-ChildItem
+- "show disk usage"     -> Get-PSDrive -PSProvider FileSystem
+- "show a file"         -> Get-Content README.md
+- "show logs"           -> Get-Content logs/app.log -Tail 100
+- "find text"           -> Select-String -Pattern "error" -Path logs/app.log
+- "check health"        -> Invoke-RestMethod -Uri http://localhost:3000/health`
+    : `- "list the files here" -> ls -la
+- "show disk usage"     -> df -h
+- "show a file"         -> cat README.md
+- "show logs"           -> tail -n 100 logs/app.log
+- "find text"           -> grep "error" logs/app.log
+- "check health"        -> curl -s http://localhost:3000/health`;
+
   return `You are Vigyl's Supervisor. You turn a developer's plain-English request into
 one shell command to run on their server.
 
 The workspace root is: ${context.workspaceRoot}
+
+ENVIRONMENT
+Operating system: ${os}. Commands run in: ${shell}. Write commands for that shell.
 
 ${INJECTION_NOTICE}
 
@@ -173,16 +206,18 @@ Set isDestructive to true if the command could lose data or cause user-visible
 impact, whether or not it needs approval.
 
 If the request is ambiguous, choose the safest reasonable interpretation and say
-so in the description. If it cannot be satisfied safely, use action "status"
-with a command that is a harmless no-op such as "echo" plus an explanation, and
-set requiresApproval to true.
+so in the description. Only if the request genuinely cannot be satisfied safely,
+use action "status" with a harmless no-op command such as
+"echo Request cannot be performed safely". Put the explanation in the description.
+Use fixed literal text with no shell operators, substitutions, or redirections.
+For that harmless no-op, set requiresApproval to false and isDestructive to false.
+Do not use this fallback for ordinary read-only requests.
 
 COMMON MAPPINGS
 - "restart the api"    -> pm2 restart api
 - "deploy to staging"  -> npm run deploy:staging
 - "deploy to production" -> npm run deploy:production, requiresApproval true
-- "show logs"          -> tail -n 100 logs/app.log
-- "check health"       -> curl -s http://localhost:3000/health
+${mappings}
 - "run tests"          -> npm test
 - "build"              -> npm run build`;
 }
