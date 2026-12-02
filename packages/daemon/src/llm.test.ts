@@ -66,6 +66,9 @@ describe('OpenAIProvider', () => {
     const body = captured.body ?? {};
     assert.equal(body['model'], 'gpt-4o-mini');
     assert.equal(body['max_completion_tokens'], 256);
+    // Same request, same command: the phone test saw a delete approved on one run
+    // and refused on the next at the default temperature.
+    assert.equal(body['temperature'], 0);
     assert.deepEqual(body['messages'], [
       { role: 'system', content: 'system prompt' },
       { role: 'user', content: 'user message' },

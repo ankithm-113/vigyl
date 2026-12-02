@@ -72,6 +72,9 @@ export class OpenAIProvider implements LlmProvider {
         {
           model: this.model,
           max_completion_tokens: req.maxTokens,
+          // Same request, same command. At the default temperature the live phone
+          // test got rmdir behind an approval on one run and a refusal on the next.
+          temperature: 0,
           messages: [
             { role: 'system', content: req.system },
             { role: 'user', content: req.user },

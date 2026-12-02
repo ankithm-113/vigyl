@@ -224,6 +224,8 @@ describe('Supervisor.parseCommand', () => {
     const prompt = await capturePrompt({ workspaceRoot: 'C:/ws', platform: 'win32', shell: 'cmd.exe' });
     assert.ok(prompt.includes('Deleting, moving or overwriting files INSIDE the workspace is allowed'));
     assert.ok(prompt.includes('that gate is what keeps it safe, not refusing'));
+    assert.ok(prompt.includes('is inside the workspace unless they give a path outside it'));
+    assert.ok(prompt.includes('Needing approval is never a reason to refuse'));
     const fallback = prompt.slice(prompt.indexOf('If the request is ambiguous'), prompt.indexOf('COMMON MAPPINGS'));
     assert.ok(fallback.includes('outside'), 'the fallback names what the safety rules forbid');
     assert.ok(fallback.includes('or for deletes inside'));
