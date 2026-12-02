@@ -583,7 +583,7 @@ Post 3:
 ```
 Destructive commands stop and show the exact command before you approve.
 
-Face ID or fingerprint, with passcode fallback. No screen lock means no prompt. Deny never prompts.
+Face ID or fingerprint, with passcode fallback. No screen lock, no approval. Deny never prompts.
 
 The approval expires on the daemon's clock.
 ```
@@ -650,8 +650,9 @@ There is no local model in the loop. Firebase, GitHub and Postgres are
 available through MCP, read-only by default with approval for actions.
 
 Destructive commands pause on an approval showing exactly what will run.
-Approve asks for biometrics or device passcode if configured; deny and
-phones with no screen lock do not prompt. An expired approval is not sent.
+Approve asks for biometrics or the device passcode; a phone with no screen
+lock cannot approve at all. Deny never prompts. An expired approval is not
+sent.
 
 The app signs its WebSocket connection using HMAC-SHA256. The pairing
 secret stays in the phone's secure storage. This authenticates the client,
@@ -698,8 +699,8 @@ Now there is an iOS and Android app as well, and Telegram still works.
 
 The four tabs cover commands and approvals, the live state of the daemon's
 four agents, command history and switching between servers. Destructive
-commands ask first and show the exact command; approval prompts for
-biometrics or passcode when the phone has a screen lock.
+commands ask first and show the exact command; approval needs biometrics
+or the passcode, and a phone with no screen lock cannot approve.
 
 There is no hosted backend to sign up for. You run the daemon on your
 machine with your own OpenAI or Anthropic key. Pairing uses a device ID and
@@ -748,7 +749,7 @@ past output, and SERVERS switches between machines.
 
 For destructive commands, the phone shows the exact command and asks for
 Face ID or fingerprint on approval, with passcode fallback. If the phone
-has no screen lock, approving does not prompt. Denying never prompts.
+has no screen lock, it cannot approve until one is set. Denying never prompts.
 An approval can expire while the biometric prompt is open; the app does
 not send the expired approval.
 
@@ -809,11 +810,11 @@ you will not get an alert. Remote push is not in this release.
 **"What if my phone has no screen lock?"**
 
 ```
-The daemon still requires approval for destructive commands, and you
-still see the exact command and must tap Approve. Without a device screen
-lock there is no biometric or passcode prompt, so someone with access
-to your unlocked phone could approve. Set a screen lock. Deny never asks
-for biometrics, and an expired approval is not sent.
+Then it cannot approve destructive commands. The app says "Enable a
+screen lock to approve this action." Without a lock there is nothing to
+check, and an unlocked phone in someone else's hand should not be able to
+run rm -rf on your server. Deny still works without any prompt. (The
+v0.3.0 tag itself approved without a prompt; this changed right after.)
 ```
 
 **"Is it on the stores?"**

@@ -38,7 +38,7 @@ CLOUD SERVICES
 Query Firebase, GitHub and Postgres through the daemon's MCP integrations. These are read-only by default; actions require approval.
 
 APPROVALS AND NOTIFICATIONS
-Destructive commands pause for approval and show the exact command that will run. Approving uses Face ID or fingerprint, with the device passcode as fallback. A phone without a screen lock does not prompt; denying never prompts. If the approval expires while you confirm, it is not sent.
+Destructive commands pause for approval and show the exact command that will run. Approving uses Face ID or fingerprint, with the device passcode as fallback. A phone without a screen lock cannot approve until one is set; denying never prompts. If the approval expires while you confirm, it is not sent.
 
 Local notifications tell you when approval is needed, a command fails or self-heal succeeds. Each is shown once, including across reconnects. They work while the app is open or in the background, not when fully closed. There is no remote push.
 

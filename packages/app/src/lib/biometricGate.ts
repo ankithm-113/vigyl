@@ -6,9 +6,10 @@
  * - biometrics enrolled: Face ID / fingerprint, with the device passcode as
  *   fallback (never biometrics-only: a wet finger must not block an urgent fix);
  * - passcode only: the device passcode;
- * - no screen lock at all: nothing. The guide's rule, kept so a phone without a
- *   lock is never locked out of its own server (month-end question 3 asks
- *   whether that should change).
+ * - no screen lock at all: BLOCKED, with "Enable a screen lock to approve this
+ *   action." (Ankith, month-end question 3, 2026-12-02: the guide approved with
+ *   no check at all, which let anyone holding an unlocked phone run a
+ *   destructive command.) Deny still works.
  *
  * Anything unexpected fails closed: the approval is not given, the user can
  * try again, and Deny never goes through this gate at all.
@@ -32,15 +33,16 @@ export interface LocalAuthApi {
 }
 
 export type GateResult =
-  /** `method` says how: biometrics or passcode, or no lock set up at all. */
-  | { ok: true; method: 'device' | 'none' }
-  | { ok: false; reason: 'cancelled' | 'locked_out' | 'failed'; message: string };
+  /** Biometrics or the device passcode confirmed it. There is no other way through. */
+  | { ok: true; method: 'device' }
+  | { ok: false; reason: 'no_lock' | 'cancelled' | 'locked_out' | 'failed'; message: string };
 
 const CANCELLED = new Set(['user_cancel', 'system_cancel', 'app_cancel', 'user_fallback']);
-/** The device has no lock after all: the same rule as SecurityLevel.NONE. */
+/** The device has no lock after all: blocked, the same as SecurityLevel.NONE. */
 const NO_LOCK = new Set(['not_enrolled', 'passcode_not_set', 'not_available']);
 
 export const GATE_MESSAGES = {
+  no_lock: 'Enable a screen lock to approve this action.',
   cancelled: 'Not confirmed. Tap Approve to try again.',
   locked_out: 'Too many attempts. Unlock your phone, then try again.',
   failed: 'Could not confirm it was you. Tap Approve to try again.',
@@ -53,7 +55,7 @@ export async function confirmApproval(auth: LocalAuthApi, promptMessage: string)
   } catch {
     return { ok: false, reason: 'failed', message: GATE_MESSAGES.failed };
   }
-  if (level <= SECURITY_LEVEL.NONE) return { ok: true, method: 'none' };
+  if (level <= SECURITY_LEVEL.NONE) return { ok: false, reason: 'no_lock', message: GATE_MESSAGES.no_lock };
 
   let result: Awaited<ReturnType<LocalAuthApi['authenticateAsync']>>;
   try {
@@ -71,7 +73,7 @@ export async function confirmApproval(auth: LocalAuthApi, promptMessage: string)
   if (result.success) return { ok: true, method: 'device' };
   if (CANCELLED.has(result.error)) return { ok: false, reason: 'cancelled', message: GATE_MESSAGES.cancelled };
   if (result.error === 'lockout') return { ok: false, reason: 'locked_out', message: GATE_MESSAGES.locked_out };
-  if (NO_LOCK.has(result.error)) return { ok: true, method: 'none' };
+  if (NO_LOCK.has(result.error)) return { ok: false, reason: 'no_lock', message: GATE_MESSAGES.no_lock };
   return { ok: false, reason: 'failed', message: GATE_MESSAGES.failed };
 }
 

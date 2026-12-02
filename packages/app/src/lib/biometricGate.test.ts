@@ -37,16 +37,31 @@ describe('confirmApproval', () => {
     assert.equal(calls.length, 1);
   });
 
-  it('never locks out a phone with no screen lock: approves without a prompt', async () => {
+  it('blocks approval on a phone with no screen lock, and says how to fix it', async () => {
     const { auth, calls } = fakeAuth(SECURITY_LEVEL.NONE);
-    assert.deepEqual(await confirmApproval(auth, 'Approve'), { ok: true, method: 'none' });
-    assert.equal(calls.length, 0);
+    assert.deepEqual(await confirmApproval(auth, 'Approve'), {
+      ok: false,
+      reason: 'no_lock',
+      message: 'Enable a screen lock to approve this action.',
+    });
+    assert.equal(calls.length, 0, 'nothing to prompt with');
   });
 
-  it('treats "nothing is set up" errors from the prompt like a phone with no lock', async () => {
+  it('blocks just the same when the prompt reports that nothing is set up', async () => {
     for (const error of ['not_enrolled', 'passcode_not_set', 'not_available']) {
       const { auth } = fakeAuth(SECURITY_LEVEL.SECRET, { success: false, error });
-      assert.deepEqual(await confirmApproval(auth, 'Approve'), { ok: true, method: 'none' }, error);
+      assert.deepEqual(await confirmApproval(auth, 'Approve'), { ok: false, reason: 'no_lock', message: GATE_MESSAGES.no_lock }, error);
+    }
+  });
+
+  it('the only way through is the device confirming it', async () => {
+    const levels = [SECURITY_LEVEL.NONE, SECURITY_LEVEL.SECRET, BIOMETRIC_STRONG];
+    const outcomes = [{ success: false as const, error: 'not_enrolled' }, { success: false as const, error: 'unknown' }, { success: true as const }];
+    for (const level of levels) {
+      for (const outcome of outcomes) {
+        const result = await confirmApproval(fakeAuth(level, outcome).auth, 'Approve');
+        if (result.ok) assert.equal(level > SECURITY_LEVEL.NONE && outcome.success, true, JSON.stringify({ level, outcome }));
+      }
     }
   });
 

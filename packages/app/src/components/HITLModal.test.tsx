@@ -285,6 +285,19 @@ describe('confirmation gate', () => {
     expect(screen.queryByText(GATE_MESSAGES[reason])).toBeNull();
   });
 
+  it('a phone with no screen lock cannot approve: it says how to fix it, and Deny still works', async () => {
+    const confirm = fakeConfirm().mockResolvedValue({ ok: false, reason: 'no_lock', message: GATE_MESSAGES.no_lock });
+    const { onApprove, onDeny } = await setup({ confirm });
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    expect(await screen.findByText('Enable a screen lock to approve this action.')).toBeTruthy();
+    await fireEvent.press(screen.getByLabelText('Approve'));
+    await waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+    expect(onApprove).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByLabelText('Deny'));
+    expect(onDeny).toHaveBeenCalledTimes(1);
+    expect(confirm).toHaveBeenCalledTimes(2);
+  });
+
   it('refuses an approval which expires during confirmation, but still allows Deny', async () => {
     const pending = deferredConfirmation();
     const confirm = fakeConfirm().mockReturnValueOnce(pending.promise);
