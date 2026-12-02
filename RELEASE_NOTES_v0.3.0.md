@@ -1,5 +1,10 @@
 # Vigyl v0.3.0 — the mobile app
 
+> **Changed since v0.3.0 (2 December 2026):** a phone with **no screen lock** (no fingerprint or face unlock, and no
+> passcode) can no longer approve a destructive command. Approve now says *"Enable a screen lock to approve this
+> action."* Deny still works. This applies to app builds made from `main`; the `v0.3.0` tag itself approved such phones
+> without a prompt, as described below. ([commit 1f80f86](https://github.com/ankithm-113/vigyl/commit/1f80f86))
+
 v0.1.0 ran commands on your server from Telegram and fixed failed builds.
 v0.2.0 added your cloud services. v0.3.0 is **the Vigyl app for iOS and
 Android**: the same daemon, the same commands and approvals, from your phone,
