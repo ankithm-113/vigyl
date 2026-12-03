@@ -128,6 +128,28 @@ device
     finish(await deviceRevoke(deviceId));
   });
 
+// Manage the license for the configured workspace.
+const license = program
+  .command('license')
+  .description('Manage your Vigyl license');
+
+license
+  .command('status')
+  .description('Show the current plan and monthly command usage')
+  .action(async () => {
+    const { licenseStatus } = await import('./commands/license');
+    finish(await licenseStatus());
+  });
+
+license
+  .command('activate')
+  .description('Activate a license key')
+  .argument('<key>', 'your license key')
+  .action(async (key: string) => {
+    const { licenseActivate } = await import('./commands/license');
+    finish(await licenseActivate(key));
+  });
+
 // `vigyl slm ...` — the local model that classifies failures without a cloud
 // call. Month 2 week 1; nothing depends on it yet.
 const slm = program
