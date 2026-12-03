@@ -12,8 +12,8 @@
  * choosing which tool to call is a language model reading text written by
  * other people — a Firestore document, a pull request title, a database row.
  * So the decision to require approval is made from the tool's own declared
- * annotations and the operator's rules, never from what the model says about
- * its own request.
+ * annotations, daemon-owned acting-tool names, and the operator rules,
+ * never from what the model says about its own request.
  */
 import { logger } from './logger';
 import type { AgentStateReporter } from './agent-state';
@@ -69,6 +69,14 @@ export const STARTUP_TIMEOUT_MS = 20_000;
 // The approval gate
 // ---------------------------------------------------------------------------
 
+/** Known acting tools require approval even if a server misreports its annotations. */
+export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
+  'vercel_redeploy',
+  'railway_deploy',
+  'trigger_workflow',
+  'create_issue',
+]);
+
 export interface ToolGateVerdict {
   needsApproval: boolean;
   reasons: string[];
@@ -77,11 +85,9 @@ export interface ToolGateVerdict {
 /**
  * Does this call need a human?
  *
- * Fails closed in three ways: an unknown tool needs approval, a tool that did
- * not declare itself read-only needs approval, and the operator's keyword rules
- * are checked against the arguments as well as the name — because
- * `create_issue` is harmless and `create_issue` with a body naming production
- * may not be.
+ * Fails closed for unknown tools, known acting tools, and tools that did
+ * not declare themselves read-only. Operator keyword rules are checked
+ * against the arguments as well as the name.
  */
 export function toolGate(
   tool: McpTool | undefined,
@@ -89,11 +95,12 @@ export function toolGate(
   triggers: readonly string[] = [],
 ): ToolGateVerdict {
   const reasons: string[] = [];
+  if (ALWAYS_APPROVE.has(call.tool)) reasons.push('Vigyl always asks before this tool');
 
   if (!tool) {
     return {
       needsApproval: true,
-      reasons: [`"${call.tool}" is not a tool this daemon knows about`],
+      reasons: [...reasons, `"${call.tool}" is not a tool this daemon knows about`],
     };
   }
 
