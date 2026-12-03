@@ -2,6 +2,8 @@ import type { DeviceCredentials } from './auth';
 import type { Workspace } from './storage';
 import type { BeforeSend, SentRequest, TerminalEvent, VIGYLWSClient } from './wsClient';
 import { parseInvite, parseTeamSnapshot, TeamRequestError, type TeamActions } from './teamProtocol';
+import { parseBillingStatus, type BillingActions } from './billing';
+import type { PaywallState } from '../stores/paywallStore';
 import type { CommandState } from '../stores/commandStore';
 import type { ConnectionState } from '../stores/connectionStore';
 import { approvalKey, requestKey, type Notify } from './notifyEvents';
@@ -50,6 +52,8 @@ export interface ControllerDeps {
    * current connection; the notifier shows each key at most once.
    */
   notify?: Notify;
+  /** The soft paywall (Days 19-21): billing_limit shows it; a server switch clears it. */
+  paywall?: Store<PaywallState>;
 }
 
 export interface ConnectionController {
@@ -59,6 +63,8 @@ export interface ConnectionController {
   deny(entryId: string, approvalId: string): string;
   /** Team state and admin actions (Days 17-18). Reject if not connected. */
   team: TeamActions;
+  /** /billing: plan, usage and upgrade links for the paywall. */
+  billing: BillingActions;
   dispose(): void;
 }
 
@@ -198,6 +204,9 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       // busy refusal, a replay) is one notification.
       if (p.approvalId) notify({ kind: 'approval', key: approvalKey(p.approvalId), ...(p.command !== undefined ? { command: p.command } : {}), message: p.message ?? '' });
     });
+    c.on('billing_limit', (event) => {
+      if (mine()) deps.paywall?.getState().show(event.payload, workspace.id);
+    });
     c.on('agent_state', (event) => {
       if (mine()) connection().setAgentState(t, event.payload);
     });
@@ -219,6 +228,9 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     // user has not agreed to reach over plain ws://. Their go-ahead lifts it.
     const gate = active !== null && needsPlaintextConfirmation(active);
     if (sameEndpoint(active, current) && sameRevision && gate === gated) return;
+
+    // Another server may have another plan: its paywall does not carry over.
+    if (!sameEndpoint(active, current)) deps.paywall?.getState().clear();
 
     const sameWorkspace = active !== null && current !== null && active.id === current.id;
     const serverChanged = sameWorkspace && !sameEndpoint(active, current);
@@ -309,6 +321,11 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     },
   };
 
+  const billing: BillingActions = {
+    billing: async () => expect(await teamRequest('/billing'), (data) =>
+      typeof data === 'object' && data !== null && (data as { status?: unknown }).status === 'billing' ? parseBillingStatus(data) : null),
+  };
+
   const unsubscribe = deps.workspaces.subscribe(() => sync());
   sync();
 
@@ -324,6 +341,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     approve: (entryId, approvalId) => decide('approve', entryId, approvalId),
     deny: (entryId, approvalId) => decide('deny', entryId, approvalId),
     team,
+    billing,
     dispose() {
       if (disposed) return;
       const t = token;

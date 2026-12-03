@@ -63,7 +63,7 @@ function makeConfig(overrides: Partial<VigylConfig> = {}): VigylConfig {
     telegram: { bot_token: '1:x', allowed_chat_ids: [1] },
     provider: 'anthropic',
     anthropic: { api_key: 'sk-ant-test', model: 'claude-haiku-4-5' },
-    billing: { url: 'https://billing.example', free_command_limit: 100 },
+    billing: { url: 'https://billing.example', free_command_limit: 100, upgrade_url: 'https://vigyl.example/pricing' },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
     hitl: { require_for: ['production', 'delete', 'push'], timeout_seconds: 300 },
@@ -701,7 +701,7 @@ describe('billing quota', () => {
   });
 
   it('allows existing approvals and denials at the limit without counting them again', async (t) => {
-    const config = makeConfig({ billing: { url: 'https://billing.example', free_command_limit: 2 } });
+    const config = makeConfig({ billing: { url: 'https://billing.example', free_command_limit: 2, upgrade_url: 'https://vigyl.example/pricing' } });
     const supervisor = new FakeSupervisor([command({ requiresApproval: true }), command({ requiresApproval: true })]);
     const billing = new BillingManager({
       stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url, freeLimit: 2,
@@ -725,6 +725,30 @@ describe('billing quota', () => {
       assert.equal(execute.mock.callCount(), 1);
       assert.equal(billing.getUsageSummary().used, 2);
       assert.equal(supervisor.parseCalls, 2);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it('a refusal carries the paywall status: plan, usage, https plans page, checkout endpoint', async () => {
+    const config = makeConfig({ billing: { url: 'https://billing.example/base', free_command_limit: 1, upgrade_url: 'https://vigyl.example/pricing' } });
+    const supervisor = new FakeSupervisor([command({ requiresApproval: true })]);
+    const billing = new BillingManager({ stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url, freeLimit: 1 });
+    const daemon = new VigylDaemon(config, {
+      supervisor: supervisor as unknown as Supervisor, executor: new Executor(config), billing, stateDir: path.join(workspace, '.vigyl'),
+    });
+    await daemon.start();
+    try {
+      await daemon.handleCommand('first', noop);
+      const refused = await daemon.handleCommand('second', noop);
+      if (refused.status !== 'limit_reached') throw new Error('expected the limit');
+      assert.match(refused.message, /vigyl license activate/);
+      assert.deepEqual(refused.billing, {
+        plan: 'free', used: 1, limit: 1,
+        upgradeUrl: 'https://vigyl.example/pricing',
+        checkoutUrl: 'https://billing.example/checkout',
+      });
+      assert.ok(!JSON.stringify(refused).includes('vgl_'), 'never a licence key');
     } finally {
       await daemon.stop();
     }

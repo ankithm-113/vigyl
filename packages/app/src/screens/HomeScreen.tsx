@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { View, Text, StyleSheet, FlatList, KeyboardAvoidingView, Platform, Pressable } from 'react-native';
+import { View, Text, StyleSheet, FlatList, KeyboardAvoidingView, Platform, Pressable, Modal } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { CommandBar } from '../components/CommandBar';
 import { needsPlaintextConfirmation } from '../lib/lanAccess';
@@ -9,6 +9,8 @@ import { StatusBadge } from '../components/StatusBadge';
 import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
+import { paywallVisible, usePaywallStore } from '../stores/paywallStore';
+import { PaywallScreen } from './PaywallScreen';
 
 /** Each returns false when the action was refused (nothing was sent). */
 export interface HomeActions {
@@ -25,6 +27,9 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
   const status = useConnectionStore(s => s.status);
   const connected = useConnectionStore(s => s.connected);
   const workspace = useWorkspaceStore(s => s.workspaces.find(w => w.id === s.activeId));
+  const paywall = usePaywallStore();
+  const showPaywall = paywallVisible(paywall) && paywall.workspaceId === workspace?.id;
+  const dismissPaywall = () => usePaywallStore.getState().dismiss();
   // The store prepends entries, so the first matching entry is the newest.
   const serverNow = useConnectionStore(s => s.serverNow);
   const pending = workspace && commands.find(entry => entry.status === 'awaiting_approval' && entry.approval);
@@ -128,6 +133,11 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
           onApprove={(approvalId) => actions.approve(waiting.id, approvalId)}
           onDeny={(approvalId) => actions.deny(waiting.id, approvalId)}
         />
+      )}
+      {showPaywall && (
+        <Modal testID="paywall-modal" visible transparent={false} animationType="slide" onRequestClose={dismissPaywall}>
+          <PaywallScreen key={workspace?.id} status={paywall.status} onDismiss={dismissPaywall} />
+        </Modal>
       )}
     </KeyboardAvoidingView>
   );

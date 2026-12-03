@@ -224,3 +224,19 @@ test('TEAM is a Servers stack route, not a fifth bottom tab', async () => {
   expect(team.team).toHaveBeenCalledTimes(1);
   expect(screen.getAllByTestId(/^tab-/).map(tab => tab.props.testID)).toEqual(['tab-cmd', 'tab-agents', 'tab-history', 'tab-servers']);
 });
+
+test('PLANS opens the real Servers stack paywall with billing, keeping four bottom tabs', async () => {
+  const billing = { billing: jest.fn().mockResolvedValue({
+    plan: 'free', used: 12, limit: 100,
+    upgradeUrl: 'https://vigyl.example/pricing',
+    checkoutUrl: 'https://billing.example/checkout',
+  }) };
+  await render(<Navigation actions={{ send: jest.fn(), approve: jest.fn(), deny: jest.fn() }} billing={billing} />);
+  await fireEvent.press(screen.getByTestId('tab-servers'));
+  expect(await screen.findByRole('button', { name: 'TEAM' })).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'PLANS' }));
+  expect(await screen.findByRole('header', { name: 'UPGRADE VIGYL' })).toBeTruthy();
+  expect(await screen.findByText('12 / 100 commands this month')).toBeTruthy();
+  expect(billing.billing).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByTestId(/^tab-/).map(tab => tab.props.testID)).toEqual(['tab-cmd', 'tab-agents', 'tab-history', 'tab-servers']);
+});

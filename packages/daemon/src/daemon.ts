@@ -111,7 +111,22 @@ export interface RejectedResult {
 
 export interface LimitReachedResult {
   status: 'limit_reached';
+  /** Readable text: Telegram and older apps show only this. */
   message: string;
+  /** Structured, for the app's paywall (Days 19-21). */
+  billing?: BillingStatus;
+}
+
+/** What the app's paywall needs: no key, no licence details. */
+export interface BillingStatus {
+  plan: 'free' | 'pro' | 'team';
+  used: number;
+  /** Commands allowed this month; null when unlimited. */
+  limit: number | null;
+  /** Plans page (https, from billing.upgrade_url). */
+  upgradeUrl: string;
+  /** The billing server's POST /checkout; the app checks it is https. */
+  checkoutUrl: string;
 }
 
 export interface BusyResult {
@@ -203,7 +218,7 @@ function explainClaimFailure(failure: 'unknown' | 'expired' | 'wrong_owner'): st
 export class VigylDaemon {
   private readonly config: VigylConfig;
   private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-    Partial<Pick<BillingManager, 'seatLimit'>>;
+    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary'>>;
   private readonly security: SecurityLayer;
   private readonly executor: Executor;
   private readonly supervisor: Supervisor;
@@ -252,7 +267,7 @@ export class VigylDaemon {
       executor?: Executor;
       stateDir?: string;
       billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-        Partial<Pick<BillingManager, 'seatLimit'>>;
+        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary'>>;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -369,6 +384,18 @@ export class VigylDaemon {
    * Never throws for an expected condition. Everything a caller needs to react
    * to is encoded in the returned status.
    */
+  /** Plan and usage for the app's paywall and /billing. */
+  billingStatus(): BillingStatus {
+    const summary = this.billing.getUsageSummary?.();
+    return {
+      plan: summary?.plan ?? 'free',
+      used: summary?.used ?? 0,
+      limit: summary === undefined ? this.config.billing.free_command_limit : summary.limit,
+      upgradeUrl: this.config.billing.upgrade_url,
+      checkoutUrl: new URL('/checkout', this.config.billing.url).toString(),
+    };
+  }
+
   /** Team seats the current licence allows (free 1). Team invites read this on every check. */
   seatLimit(): number {
     return this.billing.seatLimit?.() ?? 1;
@@ -382,7 +409,7 @@ export class VigylDaemon {
     if (!this.running) throw new DaemonNotStartedError();
 
     const allowance = this.billing.checkCommandAllowed();
-    if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message };
+    if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
 
     if (this.executor.isRunning) {
       return { status: 'busy', reason: 'A command is already running. Wait for it to finish.' };

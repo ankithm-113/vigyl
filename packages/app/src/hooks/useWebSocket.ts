@@ -8,12 +8,15 @@ import { useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type { HomeActions } from '../screens/HomeScreen';
 import type { TeamActions } from '../lib/teamProtocol';
+import type { BillingActions } from '../lib/billing';
+import { usePaywallStore } from '../stores/paywallStore';
 
 export function createAppController(): ConnectionController {
   return createConnectionController({
     workspaces: useWorkspaceStore,
     commands: useCommandStore,
     connection: useConnectionStore,
+    paywall: usePaywallStore,
     createClient: (workspace, getCredentials) =>
       new VIGYLWSClient(workspace, { getCredentials, randomBytes: secureRandomBytes }),
     // Fire and forget: the notifier catches its own errors and dedupes by key.
@@ -41,7 +44,7 @@ function attempt(action: () => string | undefined): boolean {
  * the controller; HomeScreen keeps the bar disabled then, so this only guards
  * the gap between a drop and the next render.
  */
-export type AppActions = HomeActions & { team: TeamActions };
+export type AppActions = HomeActions & { team: TeamActions; billing: BillingActions };
 
 export function useWebSocket(createController: () => ConnectionController = createAppController): AppActions {
   const controller = useRef<ConnectionController | null>(null);
@@ -71,6 +74,9 @@ export function useWebSocket(createController: () => ConnectionController = crea
         team: () => controller.current?.team.team() ?? notConnected(),
         invite: () => controller.current?.team.invite() ?? notConnected(),
         removeMember: (deviceId) => controller.current?.team.removeMember(deviceId) ?? notConnected(),
+      },
+      billing: {
+        billing: () => controller.current?.billing.billing() ?? notConnected(),
       },
     }),
     [],

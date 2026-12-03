@@ -39,9 +39,14 @@ export function WorkspacesScreen({ navigation }: Props) {
         ListHeaderComponent={
           <View style={styles.header}>
             <Text accessibilityRole="header" style={styles.title}>SERVERS</Text>
-            <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Team')} style={styles.teamButton}>
-              <Text style={styles.teamText}>TEAM</Text>
-            </Pressable>
+            <View style={styles.headerActions}>
+              <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Team')} style={styles.teamButton}>
+                <Text style={styles.teamText}>TEAM</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Paywall')} style={styles.teamButton}>
+                <Text style={styles.teamText}>PLANS</Text>
+              </Pressable>
+            </View>
           </View>
         }
         ListEmptyComponent={<Text style={styles.empty}>No servers added yet</Text>}
@@ -70,6 +75,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   list: { padding: 16 },
   header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
+  headerActions: { flexDirection: 'row', gap: 8 },
   teamButton: { borderWidth: 1, borderColor: '#333', padding: 10, borderRadius: 8 },
   teamText: { color: '#fff', fontFamily: 'SpaceMono', fontSize: 11 },
   title: { fontFamily: 'SpaceMono', fontSize: 18, letterSpacing: 2, color: '#fff' },

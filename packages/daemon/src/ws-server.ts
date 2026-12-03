@@ -38,6 +38,7 @@ import * as path from 'node:path';
 
 import { logger } from './logger';
 import type { TeamManager } from './team';
+import type { BillingStatus } from './daemon';
 import type { AgentState, AgentStateSource } from './agent-state';
 
 const NL = String.fromCharCode(10);
@@ -108,7 +109,13 @@ export type ServerEventType =
   | 'success'
   | 'error'
   | 'ping'
-  | 'hello';
+  | 'hello'
+  /**
+   * A command was refused by the free-tier limit (Days 19-21). Sent just before
+   * that request's readable `error`, under the same id, for the paywall.
+   * Additive: older apps drop the unknown type and show the error text.
+   */
+  | 'billing_limit';
 
 /**
  * The four agents' state, sent to every connected device when it changes and
@@ -142,6 +149,12 @@ export interface ServerEvent {
      * the handshake allows. Additive.
      */
     serverTime?: number;
+    /** On `billing_limit`: plan, usage and where to upgrade. */
+    plan?: 'free' | 'pro' | 'team';
+    used?: number;
+    limit?: number | null;
+    upgradeUrl?: string;
+    checkoutUrl?: string;
     data?: unknown;
   };
 }
@@ -452,6 +465,8 @@ export async function revokeDevice(workspaceRoot: string, deviceId: string): Pro
 
 /** What the server needs from the daemon. Narrow, so tests can fake it. */
 export interface WsDaemonLike {
+  /** Plan and usage for /billing; absent means not offered. */
+  billingStatus?(): BillingStatus;
   handleCommand(
     text: string,
     onProgress: (message: string) => void,
@@ -822,6 +837,12 @@ export class VigylWebSocketServer {
       // Team state for the app (Days 17-18): answered here, never by the
       // daemon, so these never reach the command runner or its history.
       const words = message.type === 'command' ? (message.payload.text ?? '').trim().split(' ').filter(Boolean) : [];
+      if (words[0]?.toLowerCase() === '/billing' && words.length === 1) {
+        const status = this.daemon.billingStatus?.();
+        if (status) this.send(client.socket, { id: message.id, type: 'success', payload: { message: 'Billing', data: { status: 'billing', ...status } } });
+        else this.send(client.socket, { id: message.id, type: 'error', payload: { message: 'Billing is not available on this server.', data: { status: 'refused' } } });
+        return;
+      }
       if (words[0]?.toLowerCase() === '/team' && words.length === 1) {
         this.sendTeam(client.socket, message.id, client.deviceId);
         return;
@@ -833,6 +854,14 @@ export class VigylWebSocketServer {
 
       if (message.type === 'command') {
         const result = await this.daemon.handleCommand(message.payload.text ?? '', onProgress, owner);
+        const limited = result as { status?: unknown; message?: unknown; billing?: BillingStatus };
+        if (limited.status === 'limit_reached' && limited.billing) {
+          this.send(client.socket, {
+            id: message.id,
+            type: 'billing_limit',
+            payload: { message: String(limited.message ?? 'Free tier limit reached.'), ...limited.billing },
+          });
+        }
         this.send(client.socket, toEvent(message.id, result));
         return;
       }

@@ -132,6 +132,7 @@ export {
   type FailedResult,
   type HandleOptions,
   type LimitReachedResult,
+  type BillingStatus,
   type RejectedResult,
 } from './daemon';
 
