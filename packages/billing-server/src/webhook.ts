@@ -1,0 +1,204 @@
+import type Stripe from 'stripe';
+import type { DatabaseSync } from 'node:sqlite';
+import type { Config } from './config';
+import { bySubscription, transaction, type PaidPlan } from './db';
+import { deriveKey, hashKey } from './keys';
+
+// Stripe v23 has item-level period ends; older event payloads may have the
+// subscription-level field instead. Only the fields we consume are required here.
+interface Subscription {
+  id: string;
+  status: Stripe.Subscription.Status;
+  current_period_end?: number;
+  items: { data: { current_period_end?: number; quantity?: number | null; price: { id: string } }[] };
+}
+
+type Reference = string | { id: string } | null | undefined;
+
+export interface StripeClient {
+  webhooks: Pick<Stripe['webhooks'], 'constructEvent'>;
+  subscriptions: { retrieve(id: string): Promise<Subscription> };
+  checkout: { sessions: {
+    create(params: Stripe.Checkout.SessionCreateParams): Promise<{ url: string | null }>;
+  } };
+}
+
+export interface Mailer {
+  sendMail(message: { from: string; to: string; subject: string; text: string }): Promise<unknown>;
+}
+
+export interface Dependencies {
+  config: Config;
+  db: DatabaseSync;
+  stripe: StripeClient;
+  mailer: Mailer;
+  clock: () => Date;
+}
+
+export const isPlan = (value: unknown): value is PaidPlan => value === 'pro' || value === 'team';
+
+export function isEmail(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 254 || /[^!-~]/.test(value) ||
+      /[<>,;:"()]/.test(value)) return false;
+  const parts = value.split('@');
+  const domain = parts[1];
+  return parts.length === 2 && !!parts[0] && !!domain &&
+    domain.includes('.') && !domain.startsWith('.') && !domain.endsWith('.');
+}
+
+function referenceId(value: Reference): string | undefined {
+  return (typeof value === 'string' ? value : value?.id) || undefined;
+}
+
+function isoPeriod(end: number | undefined): string {
+  if (!Number.isFinite(end) || !end || end <= 0) throw new Error('Missing Stripe period end');
+  return new Date(end * 1000).toISOString();
+}
+
+function period(subscription: Subscription): string {
+  return isoPeriod(subscription.items.data[0]?.current_period_end ?? subscription.current_period_end);
+}
+
+function seats(plan: PaidPlan, subscription: Subscription): number {
+  const quantity = subscription.items.data[0]?.quantity;
+  return plan === 'team' ? 10 : quantity && Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 1;
+}
+
+function active(subscription: Subscription): number {
+  return ['active', 'trialing', 'past_due'].includes(subscription.status) ? 1 : 0;
+}
+
+export function createWebhookHandler(deps: Dependencies) {
+  const { db, config, stripe, mailer, clock } = deps;
+  const sending = new Set<string>();
+  const seen = (id: string) => !!db.prepare('SELECT 1 FROM stripe_events WHERE event_id = ?').get(id);
+
+  async function sendPending(id: string): Promise<void> {
+    const license = bySubscription(db, id);
+    if (!license || license.email_sent || !license.active || sending.has(id)) return;
+    sending.add(id);
+    try {
+      const key = deriveKey(config.licenseKeySecret, id);
+      // A changed derivation secret must never cause a different key to be mailed.
+      if (hashKey(key) !== license.key_hash) throw new Error('License key mismatch');
+      await mailer.sendMail({
+        from: config.mailFrom,
+        to: license.email,
+        subject: `Your Vigyl ${license.plan.toUpperCase()} license key`,
+        text: [
+          `Thanks for subscribing to Vigyl ${license.plan.toUpperCase()}.`,
+          '',
+          'Your license key:',
+          `  ${key}`,
+          '',
+          'Activate it on your server:',
+          `  vigyl license activate ${key}`,
+          '',
+          'Docs: https://vigyl.dev/docs',
+          'Support: hello@vigyl.dev',
+          '',
+          '? Ankith, Nulldesk',
+        ].join(String.fromCharCode(10)),
+      });
+      db.prepare('UPDATE licenses SET email_sent = 1, updated_at = ? WHERE subscription_id = ?')
+        .run(clock().toISOString(), id);
+    } catch {
+      console.error('License email delivery failed');
+    } finally {
+      sending.delete(id);
+    }
+  }
+
+  return async function handle(event: Stripe.Event): Promise<{ received: true; duplicate?: true }> {
+    if (seen(event.id)) return { received: true, duplicate: true };
+
+    // Fetch Stripe data before opening a synchronous SQLite transaction. Recheck
+    // event identity inside it because a concurrent delivery may have committed.
+    let apply: (now: string) => string | undefined = () => undefined;
+    switch (event.type) {
+      case 'checkout.session.completed': {
+        const session = event.data.object;
+        if (session.mode !== 'subscription') break;
+        const plan = session.metadata?.plan;
+        const email = session.customer_details?.email ?? session.customer_email ?? session.metadata?.email;
+        const id = referenceId(session.subscription);
+        if (!isPlan(plan) || !isEmail(email) || !id) {
+          console.warn('Ignoring checkout without valid subscription, plan or email');
+          break;
+        }
+        const subscription = await stripe.subscriptions.retrieve(id);
+        const until = period(subscription);
+        apply = (now) => {
+          db.prepare(`
+            INSERT INTO licenses
+              (key_hash, subscription_id, customer_id, email, plan, seats, valid_until, active, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(subscription_id) DO UPDATE SET
+              customer_id = excluded.customer_id, email = excluded.email, plan = excluded.plan,
+              seats = excluded.seats, valid_until = excluded.valid_until,
+              active = excluded.active, updated_at = excluded.updated_at
+          `).run(hashKey(deriveKey(config.licenseKeySecret, id)), id, referenceId(session.customer) ?? null,
+            email, plan, seats(plan, subscription), until, active(subscription), now, now);
+          return id;
+        };
+        break;
+      }
+      case 'invoice.paid': {
+        const invoice = event.data.object as Stripe.Invoice & { subscription?: Reference };
+        // In v23 the subscription moved to parent.subscription_details.
+        const id = referenceId(invoice.parent?.subscription_details?.subscription ?? invoice.subscription);
+        if (!id) break;
+        const ends = invoice.lines?.data.map(line => line.period?.end)
+          .filter((end): end is number => typeof end === 'number' && end > 0) ?? [];
+        const until = ends.length ? isoPeriod(Math.max(...ends)) : period(await stripe.subscriptions.retrieve(id));
+        apply = (now) => {
+          db.prepare(`
+            UPDATE licenses SET valid_until = max(valid_until, ?), active = 1, updated_at = ?
+            WHERE subscription_id = ?
+          `).run(until, now, id);
+          return id;
+        };
+        break;
+      }
+      case 'customer.subscription.updated': {
+        const subscription: Subscription = event.data.object;
+        const price = subscription.items.data[0]?.price.id;
+        const until = period(subscription);
+        apply = (now) => {
+          const existing = bySubscription(db, subscription.id);
+          if (!existing) return;
+          const plan = price === config.stripePricePro ? 'pro' :
+            price === config.stripePriceTeam ? 'team' : existing.plan;
+          db.prepare(`
+            UPDATE licenses SET plan = ?, seats = ?, valid_until = ?, active = ?, updated_at = ?
+            WHERE subscription_id = ?
+          `).run(plan, seats(plan, subscription), until, active(subscription), now, subscription.id);
+          return undefined;
+        };
+        break;
+      }
+      case 'customer.subscription.deleted': {
+        const id = event.data.object.id;
+        apply = (now) => {
+          db.prepare('UPDATE licenses SET active = 0, updated_at = ? WHERE subscription_id = ?').run(now, id);
+          return undefined;
+        };
+        break;
+      }
+    }
+
+    const result = transaction(db, () => {
+      if (seen(event.id)) return { duplicate: true } as const;
+      const now = clock().toISOString();
+      const id = apply(now);
+      db.prepare('INSERT INTO stripe_events (event_id, type, processed_at) VALUES (?, ?, ?)')
+        .run(event.id, event.type, now);
+      return { duplicate: false, id } as const;
+    });
+    if (result.duplicate) return { received: true, duplicate: true };
+    // The licence and event are durable even when SMTP is down. A later checkout
+    // or paid invoice retries the same key; exact event duplicates do nothing.
+    if (result.id) await sendPending(result.id);
+    return { received: true };
+  };
+}

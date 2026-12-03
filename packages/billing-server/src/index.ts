@@ -1,1 +1,143 @@
-export {};
+import { createServer as httpServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import Stripe from 'stripe';
+import nodemailer from 'nodemailer';
+import { loadConfig } from './config';
+import { byHash, openDatabase } from './db';
+import { hashKey, isLicenseKey } from './keys';
+import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
+
+const SIGNATURE_ERROR = { error: 'Invalid webhook signature' };
+
+class BodyTooLarge extends Error {}
+
+function readBody(request: IncomingMessage, limit: number): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks: Buffer[] = [];
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        chunks.length = 0;
+        reject(new BodyTooLarge());
+      } else {
+        chunks.push(chunk);
+      }
+    });
+    request.on('end', () => resolve(Buffer.concat(chunks)));
+    request.on('error', reject);
+    request.on('aborted', () => reject(new Error('Request aborted')));
+  });
+}
+
+function json(response: ServerResponse, status: number, body: object): void {
+  response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  response.end(JSON.stringify(body));
+}
+
+function parseObject(raw: Buffer): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw.toString('utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Invalid JSON is handled like an invalid request shape.
+  }
+  return {};
+}
+
+export function createServer(deps: Dependencies) {
+  const handleWebhook = createWebhookHandler(deps);
+  const { config, db, stripe, clock } = deps;
+
+  return httpServer(async (request, response) => {
+    try {
+      const path = request.url;
+      if (request.method === 'GET' && path === '/health') {
+        json(response, 200, { ok: true });
+        return;
+      }
+      if (request.method !== 'POST' || !['/webhooks/stripe', '/license/validate', '/checkout'].includes(path ?? '')) {
+        json(response, 404, { error: 'Not found' });
+        return;
+      }
+      const raw = await readBody(request, path === '/webhooks/stripe' ? 1024 * 1024 : 4096);
+      if (path === '/webhooks/stripe') {
+        const signature = request.headers['stripe-signature'];
+        let event: Stripe.Event;
+        try {
+          if (typeof signature !== 'string' || !signature) throw new Error();
+          // Verify the original bytes, not JSON reserialized after parsing.
+          event = stripe.webhooks.constructEvent(raw, signature, config.stripeWebhookSecret);
+        } catch {
+          json(response, 400, SIGNATURE_ERROR);
+          return;
+        }
+        json(response, 200, await handleWebhook(event));
+        return;
+      }
+
+      const body = parseObject(raw);
+      if (path === '/license/validate') {
+        if (!isLicenseKey(body.key)) {
+          json(response, 400, { valid: false });
+          return;
+        }
+        const license = byHash(db, hashKey(body.key));
+        if (!license || !license.active || !(Date.parse(license.valid_until) > clock().getTime())) {
+          json(response, 200, { valid: false });
+          return;
+        }
+        // The daemon accepts an optional string, not a nullable teamId.
+        json(response, 200, {
+          valid: true, plan: license.plan, validUntil: license.valid_until, seats: license.seats,
+          ...(license.team_id === null ? {} : { teamId: license.team_id }),
+        });
+        return;
+      }
+
+      if (!isPlan(body.plan) || !isEmail(body.email)) {
+        json(response, 400, { error: 'Invalid plan or email' });
+        return;
+      }
+      try {
+        const session = await stripe.checkout.sessions.create({
+          mode: 'subscription',
+          customer_email: body.email,
+          line_items: [{ price: body.plan === 'pro' ? config.stripePricePro : config.stripePriceTeam, quantity: 1 }],
+          success_url: config.publicUrl + '/activated?session_id={CHECKOUT_SESSION_ID}',
+          cancel_url: config.publicUrl + '/pricing',
+          metadata: { plan: body.plan },
+        });
+        if (!session.url) throw new Error();
+        json(response, 200, { url: session.url });
+      } catch {
+        json(response, 502, { error: 'Could not create checkout session' });
+      }
+    } catch (error) {
+      if (error instanceof BodyTooLarge) {
+        json(response, 413, { error: 'Request body too large' });
+      } else {
+        console.error('Billing request failed');
+        json(response, 500, { error: 'Internal server error' });
+      }
+    }
+  });
+}
+
+export function main(): void {
+  const config = loadConfig();
+  const db = openDatabase(config.dbPath);
+  const stripe = new Stripe(config.stripeSecretKey);
+  const mailer = nodemailer.createTransport({
+    host: config.smtpHost,
+    port: config.smtpPort,
+    secure: config.smtpPort === 465,
+    auth: { user: config.smtpUser, pass: config.smtpPass },
+  });
+  createServer({ config, db, stripe, mailer, clock: () => new Date() }).listen(config.port, () => {
+    console.log('Billing server listening on port ' + config.port);
+  });
+}
+
+if (require.main === module) main();

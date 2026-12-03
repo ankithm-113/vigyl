@@ -10,7 +10,11 @@ const DetailsSchema = z.object({
   seats: z.number().int().positive().optional(),
   teamId: z.string().optional(),
 });
-const ReplySchema = DetailsSchema.extend({ valid: z.boolean() });
+// Invalid licences intentionally return only { valid: false }; do not require paid details.
+const ReplySchema = z.discriminatedUnion('valid', [
+  z.object({ valid: z.literal(false) }),
+  DetailsSchema.extend({ valid: z.literal(true) }),
+]);
 const LicenseSchema = DetailsSchema.partial({ validUntil: true }).extend({
   cachedAt: z.iso.datetime(),
 }).refine((status) => status.plan === 'free' || status.validUntil !== undefined);
@@ -189,8 +193,9 @@ export class BillingManager {
     }
     const parsed = ReplySchema.safeParse(data);
     if (!parsed.success) return { kind: 'malformed' };
-    const { valid, ...details } = parsed.data;
-    if (!valid || Date.parse(details.validUntil) <= this.now().getTime()) {
+    if (!parsed.data.valid) return { kind: 'invalid' };
+    const { valid: _, ...details } = parsed.data;
+    if (Date.parse(details.validUntil) <= this.now().getTime()) {
       return { kind: 'invalid' };
     }
     if (!reply.ok) return { kind: 'malformed' };

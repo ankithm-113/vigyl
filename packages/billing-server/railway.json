@@ -1,0 +1,10 @@
+{
+  "build": {
+    "builder": "RAILPACK",
+    "buildCommand": "npm run build -w @vigylx/billing-server"
+  },
+  "deploy": {
+    "startCommand": "node packages/billing-server/dist/index.js",
+    "healthcheckPath": "/health"
+  }
+}
