@@ -144,6 +144,26 @@ describe('billing', () => {
     assert.deepEqual(fs.readdirSync(stateDir), []);
   });
 
+  // The real billing server answers a bad key with just { valid: false }. The
+  // tests above sent { ...GOOD, valid: false }, so this passed here and failed
+  // against the server (found by the billing-server round trip).
+  it('treats a bare { valid: false } reply as invalid, on activation and on re-check', async () => {
+    const fresh = manager({ fetch: response({ valid: false }) });
+    await fresh.init();
+    const result = await fresh.activateLicense(KEY);
+    assert.equal(result.success, false);
+    assert.equal(result.message, 'Invalid or expired license key.');
+
+    const billing = manager();
+    await billing.init();
+    await billing.activateLicense(KEY);
+    date = new Date('2026-12-17T00:00:00Z');
+    const restarted = manager({ fetch: response({ valid: false }) });
+    await restarted.init();
+    assert.equal(restarted.getUsageSummary().plan, 'free');
+    assert.deepEqual(fs.readdirSync(stateDir), []);
+  });
+
   it('keeps cached status on network errors and timeouts but not malformed replies', async () => {
     const billing = manager();
     await billing.init();
