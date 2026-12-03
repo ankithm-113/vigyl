@@ -4,6 +4,8 @@ import { HITLModal, type HITLModalProps } from '../components/HITLModal';
 import { useCommandStore } from '../stores/commandStore';
 import { type ConnectionStatus, useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
+import { usePaywallStore } from '../stores/paywallStore';
+import type { BillingStatus } from '../lib/billing';
 import { HomeScreen } from './HomeScreen';
 
 jest.mock('expo-haptics', () => ({
@@ -36,6 +38,7 @@ const actions = { send: jest.fn(), approve: jest.fn(), deny: jest.fn() };
 
 beforeEach(() => {
   jest.clearAllMocks();
+  usePaywallStore.getState().clear();
   useWorkspaceStore.setState(useWorkspaceStore.getInitialState());
   useConnectionStore.getState().reset();
   useCommandStore.getState().setWorkspace(null);
@@ -247,4 +250,41 @@ describe('plain ws:// to a LAN server (board task 12)', () => {
     await render(<HomeScreen actions={actions} />);
     expect(screen.getByText('Not encrypted')).toBeTruthy();
   });
+});
+
+const refusal: BillingStatus = {
+  message: 'Monthly free command limit reached.',
+  plan: 'free', used: 100, limit: 100,
+  upgradeUrl: 'https://vigyl.example/pricing',
+  checkoutUrl: 'https://billing.example/checkout',
+};
+
+test('selected server paywall opens and dismisses without losing the command error', async () => {
+  selectWorkspace();
+  const commands = useCommandStore.getState();
+  commands.addCommand('check status', 'refused-request');
+  commands.setStatus('refused-request', 'error', refusal.message);
+  await render(<HomeScreen actions={actions} />);
+  await act(() => usePaywallStore.getState().show(refusal, workspace.id));
+  expect(screen.getByTestId('paywall-modal')).toBeTruthy();
+  expect(screen.getByRole('header', { name: 'UPGRADE VIGYL' })).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'CONTINUE ON FREE' }));
+  expect(screen.queryByTestId('paywall-modal')).toBeNull();
+  expect(usePaywallStore.getState().dismissed).toBe(true);
+  expect(screen.getByText(refusal.message!)).toBeTruthy();
+  expect(screen.getByText('check status')).toBeTruthy();
+  await act(() => usePaywallStore.getState().show(refusal, workspace.id));
+  await fireEvent(screen.getByTestId('paywall-modal'), 'requestClose');
+  expect(screen.queryByTestId('paywall-modal')).toBeNull();
+});
+
+test('only the selected workspace can show its paywall and clearing removes it', async () => {
+  selectWorkspace();
+  usePaywallStore.getState().show(refusal, 'other');
+  await render(<HomeScreen actions={actions} />);
+  expect(screen.queryByTestId('paywall-modal')).toBeNull();
+  await act(() => usePaywallStore.getState().show(refusal, workspace.id));
+  expect(screen.getByTestId('paywall-modal')).toBeTruthy();
+  await act(() => usePaywallStore.getState().clear());
+  expect(screen.queryByTestId('paywall-modal')).toBeNull();
 });

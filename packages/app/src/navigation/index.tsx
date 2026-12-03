@@ -8,6 +8,8 @@ import { WorkspacesScreen } from '../screens/WorkspacesScreen';
 import { AddWorkspaceScreen } from '../screens/AddWorkspaceScreen';
 
 import { TeamScreen } from '../screens/TeamScreen';
+import { PaywallScreen } from '../screens/PaywallScreen';
+import type { BillingActions } from '../lib/billing';
 import type { TeamActions } from '../lib/teamProtocol';
 
 type TabParamList = {
@@ -21,6 +23,7 @@ export type WorkspacesStackParamList = {
   WorkspacesList: undefined;
   AddWorkspace: undefined;
   Team: undefined;
+  Paywall: undefined;
 };
 
 const Tab = createBottomTabNavigator<TabParamList>();
@@ -44,7 +47,7 @@ const theme: Theme = {
   },
 };
 
-function WorkspacesStack({ team }: { team?: TeamActions }) {
+function WorkspacesStack({ team, billing }: { team?: TeamActions; billing?: BillingActions }) {
   return (
     <Stack.Navigator
       screenOptions={{
@@ -58,11 +61,14 @@ function WorkspacesStack({ team }: { team?: TeamActions }) {
       <Stack.Screen name="Team" options={{ title: 'Team' }}>
         {() => <TeamScreen team={team} />}
       </Stack.Screen>
+      <Stack.Screen name="Paywall" options={{ title: 'Plans' }}>
+        {() => <PaywallScreen billing={billing} />}
+      </Stack.Screen>
     </Stack.Navigator>
   );
 }
 
-export function Navigation({ actions, team }: { actions: HomeActions; team?: TeamActions }) {
+export function Navigation({ actions, team, billing }: { actions: HomeActions; team?: TeamActions; billing?: BillingActions }) {
   return (
     <NavigationContainer theme={theme}>
       <Tab.Navigator
@@ -82,7 +88,7 @@ export function Navigation({ actions, team }: { actions: HomeActions; team?: Tea
         <Tab.Screen name="Pipeline" component={PipelineScreen} options={{ tabBarLabel: 'AGENTS', tabBarButtonTestID: 'tab-agents' }} />
         <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarLabel: 'HISTORY', tabBarButtonTestID: 'tab-history' }} />
         <Tab.Screen name="Workspaces" options={{ tabBarLabel: 'SERVERS', tabBarButtonTestID: 'tab-servers' }}>
-          {() => <WorkspacesStack team={team} />}
+          {() => <WorkspacesStack team={team} billing={billing} />}
         </Tab.Screen>
       </Tab.Navigator>
     </NavigationContainer>
