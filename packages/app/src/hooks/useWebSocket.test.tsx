@@ -3,7 +3,10 @@ import type { ConnectionController } from '../lib/connectionController';
 import { useWebSocket } from './useWebSocket';
 
 function fakeController(): jest.Mocked<ConnectionController> {
-  return { send: jest.fn(), approve: jest.fn(), deny: jest.fn(), dispose: jest.fn() };
+  return {
+    send: jest.fn(), approve: jest.fn(), deny: jest.fn(), dispose: jest.fn(),
+    team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
+  } as jest.Mocked<ConnectionController>;
 }
 
 test('creates one controller per mount, keeps it across renders, and disposes it on unmount', async () => {
@@ -50,4 +53,17 @@ test('the actions report whether the controller accepted them', async () => {
   controller.deny.mockImplementation(() => { throw new Error('Not connected'); });
   expect(result.current.send('npm test')).toBe(false);
   expect(result.current.deny('entry-1', 'approval-1')).toBe(false);
+});
+
+test('team actions go to the live controller, and reject once it is gone', async () => {
+  const controller = fakeController();
+  const snapshot = { seats: { used: 1, limit: 1 }, members: [], pendingInvites: [], isAdmin: true };
+  (controller.team.team as jest.Mock).mockResolvedValue(snapshot);
+  const { result, unmount } = await renderHook(() => useWebSocket(() => controller));
+  const team = result.current.team;
+  await expect(team.team()).resolves.toBe(snapshot);
+  await unmount();
+  await expect(team.team()).rejects.toThrow('Not connected');
+  await expect(team.invite()).rejects.toThrow('Not connected');
+  await expect(team.removeMember('a'.repeat(24))).rejects.toThrow('Not connected');
 });

@@ -36,7 +36,14 @@ export function WorkspacesScreen({ navigation }: Props) {
         extraData={activeId}
         keyExtractor={workspace => workspace.id}
         contentContainerStyle={styles.list}
-        ListHeaderComponent={<Text accessibilityRole="header" style={styles.title}>SERVERS</Text>}
+        ListHeaderComponent={
+          <View style={styles.header}>
+            <Text accessibilityRole="header" style={styles.title}>SERVERS</Text>
+            <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Team')} style={styles.teamButton}>
+              <Text style={styles.teamText}>TEAM</Text>
+            </Pressable>
+          </View>
+        }
         ListEmptyComponent={<Text style={styles.empty}>No servers added yet</Text>}
         renderItem={({ item }) => (
           <WorkspaceCard
@@ -62,7 +69,10 @@ export function WorkspacesScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   list: { padding: 16 },
-  title: { fontFamily: 'SpaceMono', fontSize: 18, letterSpacing: 2, color: '#fff', marginBottom: 16 },
+  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
+  teamButton: { borderWidth: 1, borderColor: '#333', padding: 10, borderRadius: 8 },
+  teamText: { color: '#fff', fontFamily: 'SpaceMono', fontSize: 11 },
+  title: { fontFamily: 'SpaceMono', fontSize: 18, letterSpacing: 2, color: '#fff' },
   empty: { color: '#333', fontFamily: 'SpaceMono', textAlign: 'center', marginTop: 40 },
   error: { color: '#ff4e4e', fontFamily: 'SpaceMono', fontSize: 12, marginHorizontal: 16 },
   addButton: {

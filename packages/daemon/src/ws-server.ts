@@ -604,6 +604,56 @@ export class VigylWebSocketServer {
     this.send(socket, { id, type: 'success', payload: { message, data: { status: 'invite', token: result.token, expiresAt: result.expiresAt } } });
   }
 
+  /** The team as this device may see it: no secrets, no token hashes. */
+  private teamSnapshot(team: TeamManager, deviceId: string): Record<string, unknown> {
+    return {
+      status: 'team',
+      seats: { used: team.seatsUsed(), limit: team.seatLimit() },
+      members: team.members().map((m) => ({ ...m, you: m.deviceId === deviceId })),
+      pendingInvites: team.pendingInvites(),
+      isAdmin: team.isAdmin(deviceId),
+    };
+  }
+
+  private sendTeam(socket: import('ws').WebSocket, id: string, deviceId: string): void {
+    const team = this.options.team;
+    if (!team) {
+      this.send(socket, { id, type: 'error', payload: { message: 'Teams are not enabled on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    this.send(socket, { id, type: 'success', payload: { message: 'Team', data: this.teamSnapshot(team, deviceId) } });
+  }
+
+  /**
+   * Admin only. Revokes the device's credentials on disk and in the live map,
+   * closes its open connections, then drops it from the team. Never the last
+   * admin: that would leave nobody able to invite.
+   */
+  private async removeTeamMember(socket: import('ws').WebSocket, id: string, by: string, target: string): Promise<void> {
+    const team = this.options.team;
+    const refuse = (text: string): void => {
+      this.send(socket, { id, type: 'error', payload: { message: text, data: { status: 'refused' } } });
+    };
+    if (!team) return refuse('Teams are not enabled on this server.');
+    if (!team.isAdmin(by)) return refuse('Only admins can remove teammates.');
+    if (!team.isMember(target)) return refuse('That device is not on this team.');
+    const admins = team.members().filter((m) => m.role === 'admin');
+    if (team.isAdmin(target) && admins.length <= 1) return refuse('You cannot remove the last admin.');
+
+    await revokeDevice(this.options.workspaceRoot, target);
+    this.devices.delete(target);
+    team.removeMember(target);
+    logger.info('Team member removed', { deviceId: target, by });
+    const snapshot = this.teamSnapshot(team, by);
+    this.send(socket, { id, type: 'success', payload: { message: 'Removed', data: snapshot } });
+    for (const [key, client] of this.clients) {
+      if (client.deviceId === target) {
+        client.socket.close(4001, 'Removed from the team');
+        this.clients.delete(key);
+      }
+    }
+  }
+
   /** Five redemption attempts per address per ten minutes. */
   private allowRedeemAttempt(address: string): boolean {
     const now = Date.now();
@@ -766,6 +816,18 @@ export class VigylWebSocketServer {
     try {
       if (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/invite') {
         this.sendInvite(client.socket, message.id, client.deviceId);
+        return;
+      }
+
+      // Team state for the app (Days 17-18): answered here, never by the
+      // daemon, so these never reach the command runner or its history.
+      const words = message.type === 'command' ? (message.payload.text ?? '').trim().split(' ').filter(Boolean) : [];
+      if (words[0]?.toLowerCase() === '/team' && words.length === 1) {
+        this.sendTeam(client.socket, message.id, client.deviceId);
+        return;
+      }
+      if (words[0]?.toLowerCase() === '/team' && words[1]?.toLowerCase() === 'remove' && words.length === 3) {
+        await this.removeTeamMember(client.socket, message.id, client.deviceId, words[2] ?? '');
         return;
       }
 
