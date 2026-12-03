@@ -62,7 +62,7 @@ export default function App() {
   return (
     <GestureHandlerRootView style={styles.root}>
       <SafeAreaProvider initialMetrics={initialWindowMetrics}>
-        <Navigation actions={actions} />
+        <Navigation actions={actions} team={actions.team} />
         <StatusBar style="light" />
       </SafeAreaProvider>
     </GestureHandlerRootView>
