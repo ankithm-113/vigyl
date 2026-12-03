@@ -43,7 +43,7 @@ describe('vigyl license', () => {
       openai: { api_key: 'sk-test' },
     };
     assert.deepEqual(VigylConfigSchema.parse(base).billing, {
-      url: 'https://billing.vigyl.dev', free_command_limit: 100,
+      url: 'https://billing.vigyl.dev', free_command_limit: 100, upgrade_url: 'https://vigyl.dev/pricing',
     });
     for (const billing of [
       { url: 'not a URL' },
