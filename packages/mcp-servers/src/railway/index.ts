@@ -20,7 +20,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-railway';
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 const idSchema = z.string().min(1).max(100).refine((id) => !/[^A-Za-z0-9_-]/.test(id));
 const limitSchema = z.number().int().min(1).max(20).default(5);

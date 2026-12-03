@@ -49,7 +49,7 @@ import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } fro
 import { resolveLlm, type VigylConfig } from './config';
 import { BillingManager } from './billing';
 
-export const DAEMON_VERSION = '0.3.0';
+export const DAEMON_VERSION = '0.4.0';
 
 export type CommandStatus =
   | 'completed'
