@@ -264,6 +264,7 @@ test('checkout validates plan and email, uses matching prices and fixed Stripe f
       customer_email: 'owner@example.test', metadata: { plan },
       success_url: 'https://example.test/activated?session_id={CHECKOUT_SESSION_ID}',
       cancel_url: 'https://example.test/pricing',
+      allow_promotion_codes: true,
     });
   }
   h.flags.failCheckout = true;
