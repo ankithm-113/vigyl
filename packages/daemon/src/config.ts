@@ -28,6 +28,21 @@ export function loadDotenv(): void {
 }
 
 export const CONFIG_FILENAME = 'vigyl.config.json';
+
+/**
+ * The licence key is sent to billing.url, so it must not travel in clear text:
+ * https, or plain http only to this machine (a billing server run locally for
+ * testing). Found in review of the Month 4 guide, which allowed any URL.
+ */
+function isSecureBillingUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:') return true;
+    return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
 /** Default Anthropic model. */
 export const DEFAULT_MODEL = 'claude-haiku-4-5';
 /** Default OpenAI model — the default provider. */
@@ -158,7 +173,11 @@ export const VigylConfigSchema = z
 
     billing: z
       .object({
-        url: z.string().url().default('https://billing.vigyl.dev'),
+        url: z
+          .string()
+          .url()
+          .refine(isSecureBillingUrl, 'must use https (plain http only for localhost, for a local billing server)')
+          .default('https://billing.vigyl.dev'),
         free_command_limit: z.number().int().min(1).default(100),
       })
       .strict()
