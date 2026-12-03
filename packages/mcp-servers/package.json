@@ -28,6 +28,8 @@
     "prepack": "node -e \"for (const f of ['README.md','LICENSE']) require('fs').copyFileSync('../../'+f, f)\""
   },
   "dependencies": {
+    "@aws-sdk/client-cloudwatch": "^3.1184.0",
+    "@aws-sdk/client-cloudwatch-logs": "^3.1184.0",
     "@modelcontextprotocol/sdk": "^1.21.0",
     "zod": "^4.6.7"
   },
