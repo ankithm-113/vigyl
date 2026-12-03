@@ -2,6 +2,7 @@ import * as assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import {
+  TelegramInterface,
   CALLBACK_APPROVE,
   CALLBACK_DENY,
   CALLBACK_LOG,
@@ -221,6 +222,22 @@ describe('renderResult', () => {
     assert.match(rendered.text, /cannot be fixed by editing a file/);
     assert.match(rendered.text, /Cannot find module/);
     assert.equal(rendered.keyboard, undefined);
+  });
+
+  it('sends the billing refusal without an approval keyboard', async () => {
+    const message = 'Free tier limit reached. vigyl license activate <key>';
+    const rendered = renderResult({ status: 'limit_reached', message });
+    assert.equal(stripHtml(rendered.text), message);
+    assert.equal(rendered.keyboard, undefined);
+
+    const replies: Array<{ text: string; options: unknown }> = [];
+    const ctx = { reply: async (text: string, options: unknown) => { replies.push({ text, options }); } };
+    // Exercise the existing sender with a local fake context, never Telegram.
+    const sender = TelegramInterface.prototype as unknown as {
+      send(ctx: unknown, result: CommandResult): Promise<void>;
+    };
+    await sender.send(ctx, { status: 'limit_reached', message });
+    assert.deepEqual(replies, [{ text: escapeHtml(message), options: { parse_mode: 'HTML' } }]);
   });
 
   it('renders each status without throwing and within the length limit', () => {

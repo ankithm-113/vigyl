@@ -9,6 +9,7 @@ import { DaemonNotStartedError, VigylDaemon, type CommandResult } from './daemon
 import { Executor } from './executor';
 import type { Supervisor, ParsedCommand, UnvalidatedPatch } from './supervisor';
 import type { VigylConfig } from './config';
+import { BillingManager } from './billing';
 
 let workspace: string;
 
@@ -62,6 +63,7 @@ function makeConfig(overrides: Partial<VigylConfig> = {}): VigylConfig {
     telegram: { bot_token: '1:x', allowed_chat_ids: [1] },
     provider: 'anthropic',
     anthropic: { api_key: 'sk-ant-test', model: 'claude-haiku-4-5' },
+    billing: { url: 'https://billing.example', free_command_limit: 100 },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
     hitl: { require_for: ['production', 'delete', 'push'], timeout_seconds: 300 },
@@ -675,5 +677,120 @@ describe('health monitoring lifecycle', () => {
     assert.ok(metrics.cpuPercent >= 0);
     assert.equal(delivered.length, 0);
     await daemon.stop();
+  });
+});
+
+describe('billing quota', () => {
+  it('blocks the 101st request before parsing or routing it', async () => {
+    // A failed parse is still a new request. No actual command needs to run
+    // to exercise the quota boundary or count supervisor calls.
+    const supervisor = new FakeSupervisor(Array.from({ length: 100 }, () => new Error('test parse')));
+    const daemon = await startedDaemon(supervisor);
+    try {
+      for (let i = 0; i < 100; i++) {
+        assert.equal((await daemon.handleCommand('test request', noop)).status, 'error');
+      }
+      const result = await daemon.handleCommand('one more', noop);
+      assert.equal(result.status, 'limit_reached');
+      if (result.status !== 'limit_reached') throw new Error('narrowing');
+      assert.match(result.message, /100 commands this month/);
+      assert.equal(supervisor.parseCalls, 100);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it('allows existing approvals and denials at the limit without counting them again', async (t) => {
+    const config = makeConfig({ billing: { url: 'https://billing.example', free_command_limit: 2 } });
+    const supervisor = new FakeSupervisor([command({ requiresApproval: true }), command({ requiresApproval: true })]);
+    const billing = new BillingManager({
+      stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url, freeLimit: 2,
+    });
+    const executor = new Executor(config);
+    const execute = t.mock.method(executor, 'execute', async (command: string) => ({
+      command, cwd: workspace, exitCode: 0, output: 'ok', cleanOutput: 'ok',
+      durationMs: 1, timedOut: false, truncated: false,
+    }));
+    const daemon = new VigylDaemon(config, {
+      supervisor: supervisor as unknown as Supervisor, executor, billing, stateDir: path.join(workspace, '.vigyl'),
+    });
+    await daemon.start();
+    try {
+      const first = await daemon.handleCommand('build one', noop);
+      const second = await daemon.handleCommand('build two', noop);
+      if (first.status !== 'approval_required' || second.status !== 'approval_required') throw new Error('narrowing');
+      assert.equal((await daemon.handleCommand('one more', noop)).status, 'limit_reached');
+      assert.equal((await daemon.approve(first.approvalId, noop)).status, 'completed');
+      assert.equal(daemon.deny(second.approvalId), true);
+      assert.equal(execute.mock.callCount(), 1);
+      assert.equal(billing.getUsageSummary().used, 2);
+      assert.equal(supervisor.parseCalls, 2);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it('does not count a busy refusal', async () => {
+    const supervisor = new FakeSupervisor([]);
+    const config = makeConfig();
+    const executor = new Executor(config);
+    Object.defineProperty(executor, 'isRunning', { get: () => true });
+    const billing = new BillingManager({ stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url });
+    const daemon = new VigylDaemon(config, {
+      supervisor: supervisor as unknown as Supervisor, executor, billing, stateDir: path.join(workspace, '.vigyl'),
+    });
+    await daemon.start();
+    try {
+      assert.equal((await daemon.handleCommand('wait', noop)).status, 'busy');
+      assert.equal(billing.getUsageSummary().used, 0);
+      assert.equal(supervisor.parseCalls, 0);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it('does not cap pro requests, but still records usage', async () => {
+    const config = makeConfig();
+    const billing = new BillingManager({
+      stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url, freeLimit: 1,
+      fetch: async () => Response.json({ valid: true, plan: 'pro', validUntil: '2099-01-01T00:00:00Z' }),
+    });
+    assert.equal((await billing.activateLicense('fixture-pro-key')).success, true);
+    const supervisor = new FakeSupervisor([new Error('test parse'), new Error('test parse')]);
+    const daemon = new VigylDaemon(config, {
+      supervisor: supervisor as unknown as Supervisor, billing, stateDir: path.join(workspace, '.vigyl'),
+    });
+    await daemon.start();
+    try {
+      assert.equal((await daemon.handleCommand('one', noop)).status, 'error');
+      assert.equal((await daemon.handleCommand('two', noop)).status, 'error');
+      assert.equal(billing.getUsageSummary().used, 2);
+      assert.equal(supervisor.parseCalls, 2);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it('accepts requests again when the UTC month rolls over', async () => {
+    const config = makeConfig();
+    let now = new Date('2026-12-31T23:59:59Z');
+    const billing = new BillingManager({
+      stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url, freeLimit: 1, now: () => now,
+    });
+    const supervisor = new FakeSupervisor([new Error('test parse'), new Error('test parse')]);
+    const daemon = new VigylDaemon(config, {
+      supervisor: supervisor as unknown as Supervisor, billing, stateDir: path.join(workspace, '.vigyl'),
+    });
+    await daemon.start();
+    try {
+      assert.equal((await daemon.handleCommand('one', noop)).status, 'error');
+      assert.equal((await daemon.handleCommand('two', noop)).status, 'limit_reached');
+      now = new Date('2027-01-01T00:00:00Z');
+      assert.equal((await daemon.handleCommand('three', noop)).status, 'error');
+      assert.equal(billing.getUsageSummary().used, 1);
+      assert.equal(supervisor.parseCalls, 2);
+    } finally {
+      await daemon.stop();
+    }
   });
 });

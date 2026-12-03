@@ -766,6 +766,13 @@ export function toEvent(id: string, result: unknown): ServerEvent {
         payload: { message: String(value.text ?? ''), data: value },
       };
 
+    case 'limit_reached':
+      return {
+        id,
+        type: 'error',
+        payload: { message: String(value.message ?? 'Free tier limit reached.'), data: { status: 'limit_reached' } },
+      };
+
     case 'failed':
     case 'rejected':
     case 'busy':

@@ -64,6 +64,11 @@ variables always beat `.env`.
     "disk_percent": 85
   },
 
+  "billing": {
+    "url": "https://billing.vigyl.dev",
+    "free_command_limit": 100
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -115,6 +120,7 @@ of waiting out `cooldown_seconds`.
 | `VIGYL_MODEL` | the active provider's `model` |
 | `VIGYL_LOG_LEVEL` | `daemon.log_level` |
 | `VIGYL_HITL_TIMEOUT_SECONDS` | `hitl.timeout_seconds` |
+| `VIGYL_BILLING_URL` | `billing.url` |
 | `VIGYL_CONFIG` | path to the config file itself |
 | `VIGYL_SHELL` | shell used to run commands |
 
@@ -155,6 +161,17 @@ Vigyl logs a warning at startup whenever `host` is not loopback, and the app ask
 once per server before it connects to a non-loopback address. Only bind to a LAN
 you trust (home, not café Wi-Fi); for anything else, use a VPN such as Tailscale
 and bind to its address.
+
+**`billing`** controls the billing server URL and monthly free-tier command
+limit (a positive integer). Usage resets at the start of each UTC month. Pro
+and Team licenses are unlimited while valid. At startup, a cached license is
+revalidated after 24 hours; a network failure keeps the cached plan only
+until its expiry, while revocation removes the license.
+Use `vigyl license status` to see usage or `vigyl license activate <key>` to
+activate a license, then restart the daemon if it is running.
+The license key, cached license status and usage are stored in
+`<workspace_root>/.vigyl/` with owner-only file modes on POSIX systems.
+Do not share that directory.
 
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed
