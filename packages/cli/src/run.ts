@@ -5,12 +5,15 @@
  * the single place the daemon is actually constructed — foreground and
  * background differ only in who owns the terminal.
  */
+import * as path from 'node:path';
 import chalk from 'chalk';
 import {
   ConfigError,
+  TeamManager,
   TelegramInterface,
   VigylDaemon,
   VigylWebSocketServer,
+  listDevices,
   loadConfig,
   logger,
 } from '@vigylx/daemon';
@@ -46,10 +49,19 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   // optional one could not start would be the wrong trade.
   let ws: VigylWebSocketServer | undefined;
   if (config.ws.enabled) {
+    // Team invites (Month 4 Days 15-16): the devices already authorized here
+    // were added by the machine owner, so sync() makes them admins; the seat
+    // limit comes from the licence on every check.
+    const team = new TeamManager({
+      stateDir: path.join(config.workspace_root, '.vigyl'),
+      seatLimit: () => daemon.seatLimit(),
+    });
+    team.sync(listDevices(config.workspace_root).map((device) => device.deviceId));
     ws = new VigylWebSocketServer(daemon, {
       port: config.ws.port,
       host: config.ws.host,
       workspaceRoot: config.workspace_root,
+      team,
     });
     try {
       await ws.start();

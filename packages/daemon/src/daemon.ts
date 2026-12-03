@@ -202,7 +202,8 @@ function explainClaimFailure(failure: 'unknown' | 'expired' | 'wrong_owner'): st
 
 export class VigylDaemon {
   private readonly config: VigylConfig;
-  private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'>;
+  private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
+    Partial<Pick<BillingManager, 'seatLimit'>>;
   private readonly security: SecurityLayer;
   private readonly executor: Executor;
   private readonly supervisor: Supervisor;
@@ -250,7 +251,8 @@ export class VigylDaemon {
       supervisor?: Supervisor;
       executor?: Executor;
       stateDir?: string;
-      billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'>;
+      billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
+        Partial<Pick<BillingManager, 'seatLimit'>>;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -367,6 +369,11 @@ export class VigylDaemon {
    * Never throws for an expected condition. Everything a caller needs to react
    * to is encoded in the returned status.
    */
+  /** Team seats the current licence allows (free 1). Team invites read this on every check. */
+  seatLimit(): number {
+    return this.billing.seatLimit?.() ?? 1;
+  }
+
   async handleCommand(
     userMessage: string,
     onProgress: ProgressReporter,
