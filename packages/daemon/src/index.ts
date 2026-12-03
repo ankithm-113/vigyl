@@ -131,6 +131,7 @@ export {
   type ErrorResult,
   type FailedResult,
   type HandleOptions,
+  type LimitReachedResult,
   type RejectedResult,
 } from './daemon';
 
@@ -260,3 +261,14 @@ export {
   type AgentStateSource,
 } from './agent-state';
 export type { AgentStateEvent } from './ws-server';
+
+export {
+  BillingManager,
+  type ActivationResult,
+  type BillingOptions,
+  type CommandAllowance,
+  type LicenseStatus,
+  type Plan,
+  type UsageRecord,
+  type UsageSummary,
+} from './billing';
