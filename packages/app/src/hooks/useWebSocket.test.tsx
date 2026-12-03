@@ -6,6 +6,7 @@ function fakeController(): jest.Mocked<ConnectionController> {
   return {
     send: jest.fn(), approve: jest.fn(), deny: jest.fn(), dispose: jest.fn(),
     team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
+    billing: { billing: jest.fn() },
   } as jest.Mocked<ConnectionController>;
 }
 

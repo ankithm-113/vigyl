@@ -2,6 +2,7 @@ import { EventEmitter } from 'eventemitter3';
 import type { ClientMessage, ServerEvent } from '@vigylx/daemon';
 import { AuthConfigError, buildAuthHeaders, makeNonce, type DeviceCredentials, type RandomBytes } from './auth';
 import { validateEndpoint, type Workspace } from './storage';
+import { parseBillingStatus, type BillingStatus } from './billing';
 
 export type { Workspace } from './storage';
 
@@ -14,7 +15,9 @@ export interface AgentState {
 
 type ProtocolEvent<T extends ServerEvent['type']> = T extends ServerEvent['type'] ? ServerEvent & { type: T } : never;
 export type AgentStateEvent = { id: 'agent_state'; type: 'agent_state'; payload: AgentState };
-export type WSEvent = ProtocolEvent<ServerEvent['type']> | AgentStateEvent;
+/** Days 19-21: a free-tier refusal, structured. Not terminal: the request's error follows. */
+export type BillingLimitEvent = { id: string; type: 'billing_limit'; payload: BillingStatus & { message: string } };
+export type WSEvent = ProtocolEvent<Exclude<ServerEvent['type'], 'billing_limit'>> | AgentStateEvent | BillingLimitEvent;
 export type TerminalEvent = ProtocolEvent<'success' | 'error' | 'hitl_request'>;
 
 interface Events {
@@ -25,6 +28,7 @@ interface Events {
   success: (event: ProtocolEvent<'success'>) => void;
   error: (event: ProtocolEvent<'error'>) => void;
   agent_state: (event: AgentStateEvent) => void;
+  billing_limit: (event: BillingLimitEvent) => void;
   connected: () => void;
   disconnected: () => void;
   unauthorized: () => void;
@@ -81,6 +85,12 @@ export function parseServerEvent(raw: unknown): WSEvent | null {
         !['idle', 'watching', 'classifying'].includes(p.monitor as string) ||
         !['idle', 'calling', 'done'].includes(p.mcpGuy as string)) return null;
     return value as AgentStateEvent;
+  }
+  if (value.type === 'billing_limit') {
+    // Everything the paywall may open is checked here, before anyone sees it.
+    const status = parseBillingStatus(p);
+    if (!status || typeof status.message !== 'string') return null;
+    return { id: value.id, type: 'billing_limit', payload: { ...status, message: status.message } };
   }
   if (value.type !== 'ping' && value.type !== 'hello' && value.type !== 'progress' &&
       value.type !== 'hitl_request' && value.type !== 'success' && value.type !== 'error') return null;
@@ -269,6 +279,7 @@ export class VIGYLWSClient extends EventEmitter<Events> {
       case 'hello': this.emit('hello', event); break;
       case 'progress': this.emit('progress', event); break;
       case 'agent_state': this.emit('agent_state', event); break;
+      case 'billing_limit': this.emit('billing_limit', event); break;
       case 'success':
       case 'error':
       case 'hitl_request': {
