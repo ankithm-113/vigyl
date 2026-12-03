@@ -125,6 +125,14 @@ export class BillingManager {
     this.saveUsage();
   }
 
+  seatLimit(): number {
+    switch (this.effectivePlan()) {
+      case 'free': return 1;
+      case 'pro': return this.status.seats ?? 1;
+      case 'team': return this.status.seats ?? 10;
+    }
+  }
+
   getUsageSummary(): UsageSummary {
     this.resetUsageIfNewMonth();
     const plan = this.effectivePlan();
