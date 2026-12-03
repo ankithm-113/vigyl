@@ -193,7 +193,11 @@ describe('live: team invites over the WebSocket server', () => {
     assert.ok(!listDevices(workspace).some((d) => d.deviceId === member.deviceId));
     // Authentication runs after the upgrade: a revoked device is closed with 4001.
     const again = await connect(port, member);
-    assert.equal(await new Promise<number>((resolve) => again.socket.once('close', (code) => resolve(code))), 4001);
+    const code = await new Promise<number>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('a removed device stayed connected')), 3000);
+      again.socket.once('close', (c) => { clearTimeout(timer); resolve(c); });
+    });
+    assert.equal(code, 4001);
   });
 
   it('a member cannot remove anyone, and the last admin cannot be removed', async () => {
@@ -201,9 +205,15 @@ describe('live: team invites over the WebSocket server', () => {
     const invite = await command(port, owner, '/invite');
     const member = await (await redeem(port, { token: invite.payload.data?.['token'], name: 'Asha' })).json() as { deviceId: string; secret: string };
 
-    const byMember = await command(port, member, '/team remove ' + owner.deviceId);
+    const second = await command(port, owner, '/invite');
+    const other = await (await redeem(port, { token: second.payload.data?.['token'], name: 'Ravi' })).json() as { deviceId: string; secret: string };
+
+    // A member removing another member: refused for not being an admin (a
+    // first version tried the last admin, so the last-admin rule hid this one).
+    const byMember = await command(port, member, '/team remove ' + other.deviceId);
     assert.equal(byMember.type, 'error');
-    assert.match(String(byMember.payload.message), /admin/i);
+    assert.equal(byMember.payload.message, 'Only admins can remove teammates.');
+    assert.ok(listDevices(workspace).some((d) => d.deviceId === other.deviceId));
 
     const lastAdmin = await command(port, owner, '/team remove ' + owner.deviceId);
     assert.equal(lastAdmin.type, 'error');

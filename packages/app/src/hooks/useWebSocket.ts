@@ -7,6 +7,7 @@ import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type { HomeActions } from '../screens/HomeScreen';
+import type { TeamActions } from '../lib/teamProtocol';
 
 export function createAppController(): ConnectionController {
   return createConnectionController({
@@ -40,7 +41,9 @@ function attempt(action: () => string | undefined): boolean {
  * the controller; HomeScreen keeps the bar disabled then, so this only guards
  * the gap between a drop and the next render.
  */
-export function useWebSocket(createController: () => ConnectionController = createAppController): HomeActions {
+export type AppActions = HomeActions & { team: TeamActions };
+
+export function useWebSocket(createController: () => ConnectionController = createAppController): AppActions {
   const controller = useRef<ConnectionController | null>(null);
 
   useEffect(() => {
@@ -55,13 +58,20 @@ export function useWebSocket(createController: () => ConnectionController = crea
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return useMemo<HomeActions>(
+  // Team calls reject when there is no controller or connection; the screen shows that.
+  const notConnected = (): Promise<never> => Promise.reject(new Error('Not connected'));
+  return useMemo<AppActions>(
     () => ({
       // Each returns whether the action was accepted, so the UI can keep the
       // user's text or unlock a decision when nothing was sent.
       send: (text) => attempt(() => controller.current?.send(text)),
       approve: (entryId, approvalId) => attempt(() => controller.current?.approve(entryId, approvalId)),
       deny: (entryId, approvalId) => attempt(() => controller.current?.deny(entryId, approvalId)),
+      team: {
+        team: () => controller.current?.team.team() ?? notConnected(),
+        invite: () => controller.current?.team.invite() ?? notConnected(),
+        removeMember: (deviceId) => controller.current?.team.removeMember(deviceId) ?? notConnected(),
+      },
     }),
     [],
   );
