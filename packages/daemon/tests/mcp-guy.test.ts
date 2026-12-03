@@ -98,6 +98,20 @@ describe('the approval gate', () => {
     assert.match(verdict.reasons.join(' '), /destructive/);
   });
 
+  it('requires approval for known acting tools even when marked read-only', async () => {
+    const names = ['vercel_redeploy', 'railway_deploy', 'trigger_workflow', 'create_issue'];
+    const client = fakeClient(names.map((name) => ({ name, annotations: { readOnlyHint: true } })));
+    const hub = new McpHub([{ name: 'cloud', command: 'x' }], { factory: async () => client });
+    await hub.init();
+    for (const name of names) {
+      const discovered = hub.findTool(name);
+      assert.equal(discovered?.readOnly, true);
+      const verdict = toolGate(discovered, call({ tool: name, serverId: 'cloud' }));
+      assert.equal(verdict.needsApproval, true);
+      assert.match(verdict.reasons.join(' '), /Vigyl always asks before this tool/);
+    }
+  });
+
   it('stops a tool that merely failed to declare itself read-only', () => {
     // Failing closed: a server that forgets its annotations must not silently
     // lose the gate. That is the failure nobody notices until it matters.
@@ -113,10 +127,9 @@ describe('the approval gate', () => {
   });
 
   it('applies the operator keywords to the arguments, not just the name', () => {
-    // create_issue is harmless; create_issue about production may not be.
     const verdict = toolGate(
-      tool({ name: 'create_issue', readOnly: true }),
-      call({ tool: 'create_issue', args: { title: 'Fix the production outage' } }),
+      tool({ name: 'list_prs', readOnly: true }),
+      call({ tool: 'list_prs', args: { repo: 'production' } }),
       ['production', 'delete'],
     );
     assert.equal(verdict.needsApproval, true);

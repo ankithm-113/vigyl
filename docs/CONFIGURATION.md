@@ -177,6 +177,49 @@ Do not share that directory.
 together. Keep it broad; a false approval prompt costs a button press, a missed
 one costs a production deploy.
 
+## Cloud MCP servers
+
+Install the matching version of `@vigylx/mcp-servers` and make its binaries
+available on the daemon's PATH. Add the servers you use to
+`vigyl.config.json` under `mcp_servers`:
+
+```json
+{
+  "mcp_servers": [
+    {
+      "name": "vercel",
+      "command": "vigyl-mcp-vercel",
+      "env": { "VERCEL_TOKEN": "${VERCEL_TOKEN}" }
+    },
+    {
+      "name": "railway",
+      "command": "vigyl-mcp-railway",
+      "env": { "RAILWAY_TOKEN": "${RAILWAY_TOKEN}" }
+    },
+    {
+      "name": "supabase",
+      "command": "vigyl-mcp-supabase",
+      "env": {
+        "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}",
+        "SUPABASE_PROJECT_REF": "${SUPABASE_PROJECT_REF}"
+      }
+    }
+  ]
+}
+```
+
+Set the named variables in the daemon's environment or its local `.env` file.
+For team-owned Vercel projects, also set `VERCEL_TEAM_ID` (optional); the
+server passes it on every request. Vercel environment variable reads return
+only metadata, never values. Railway requires a token accepted by its public
+GraphQL API. Supabase reads are scoped to the configured project reference.
+
+The daemon always requires approval for `vercel_redeploy`, `railway_deploy`,
+`trigger_workflow` and `create_issue`, even if a server claims they are read-only.
+Other tools that declare themselves destructive or do not declare themselves
+read-only also require approval. These integrations do not take action merely
+by being configured.
+
 ## Runtime state
 
 Everything Vigyl writes lives under `.vigyl/` beside your config:
