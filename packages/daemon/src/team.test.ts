@@ -40,6 +40,32 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(workspace, { recursive: true, force: true }));
 
 describe('team', () => {
+  // Month 4 phone test: TEAM showed a device added by `vigyl device add` under its id.
+  it('names owner-added devices by their label and renames members still named by id', () => {
+    const team = manager();
+    team.sync(['old-device']);
+    assert.equal(team.members()[0]!.name, 'old-device');
+    team.sync([
+      { deviceId: 'old-device', label: 'Ankith phone' },
+      { deviceId: 'new-device', label: '  Laptop  ' },
+      { deviceId: 'bad-label', label: 'x'.repeat(65) },
+      { deviceId: 'no-label' },
+    ]);
+    const names = Object.fromEntries(manager().members().map(member => [member.deviceId, member.name]));
+    assert.deepEqual(names, {
+      'old-device': 'Ankith phone', 'new-device': 'Laptop', 'bad-label': 'bad-label', 'no-label': 'no-label',
+    });
+  });
+
+  it('keeps a name chosen at redemption when the device label differs', async () => {
+    const team = manager();
+    team.sync(['admin']);
+    const created = invite(team);
+    assert.ok((await team.redeemInvite(created.token, 'Priya', newDevice)).ok);
+    team.sync([{ deviceId: 'admin' }, { deviceId: 'member-device', label: 'Priya phone (invited)' }]);
+    assert.equal(manager().members().find(member => member.deviceId === 'member-device')!.name, 'Priya');
+  });
+
   it('bootstraps existing and later owner-added devices as admins, reconciles revocations and persists', () => {
     const team = manager();
     team.sync(['first', 'second']);

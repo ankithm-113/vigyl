@@ -73,16 +73,37 @@ export class TeamManager {
     this.random = options.randomBytes ?? randomBytes;
   }
 
-  sync(authorizedDeviceIds: readonly string[]): void {
+  /**
+   * Bring the member list in line with the authorized devices. Pass each
+   * device's label: without it a device added by `vigyl device add` showed in
+   * TEAM under its id (Month 4 phone test). A member still named by its id is
+   * renamed once its label is known; a name chosen at redemption is kept.
+   */
+  sync(authorizedDevices: readonly (string | { deviceId: string; label?: string })[]): void {
     const team = this.load();
-    const authorized = new Set(authorizedDeviceIds);
+    const labels = new Map<string, string | undefined>();
+    for (const device of authorizedDevices) {
+      if (typeof device === 'string') {
+        if (!labels.has(device)) labels.set(device, undefined);
+      } else {
+        const label = device.label?.trim();
+        labels.set(device.deviceId, label !== undefined && validName(label) ? label : labels.get(device.deviceId));
+      }
+    }
     const previous = team.members.length;
-    team.members = team.members.filter(member => authorized.has(member.deviceId));
+    team.members = team.members.filter(member => labels.has(member.deviceId));
     let changed = previous !== team.members.length;
-    for (const deviceId of authorized) {
+    for (const member of team.members) {
+      const label = labels.get(member.deviceId);
+      if (label !== undefined && member.name === member.deviceId) {
+        member.name = label;
+        changed = true;
+      }
+    }
+    for (const [deviceId, label] of labels) {
       if (team.members.some(member => member.deviceId === deviceId)) continue;
       // Only the local machine owner can add a device outside an invite.
-      team.members.push({ deviceId, name: deviceId, role: 'admin', addedAt: this.now().toISOString() });
+      team.members.push({ deviceId, name: label ?? deviceId, role: 'admin', addedAt: this.now().toISOString() });
       changed = true;
     }
     if (changed) this.save(team);

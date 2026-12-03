@@ -56,7 +56,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       stateDir: path.join(config.workspace_root, '.vigyl'),
       seatLimit: () => daemon.seatLimit(),
     });
-    team.sync(listDevices(config.workspace_root).map((device) => device.deviceId));
+    team.sync(listDevices(config.workspace_root));
     ws = new VigylWebSocketServer(daemon, {
       port: config.ws.port,
       host: config.ws.host,

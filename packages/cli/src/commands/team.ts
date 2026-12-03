@@ -20,7 +20,7 @@ async function withTeam(options: TeamOptions, action: (team: TeamManager, billin
     });
     await billing.init();
     const team = new TeamManager({ stateDir, seatLimit: () => billing.seatLimit() });
-    team.sync(listDevices(root).map(device => device.deviceId));
+    team.sync(listDevices(root));
     return await action(team, billing, root);
   } catch (err) {
     console.error(chalk.red(err instanceof ConfigError ? err.message : 'Could not read or update team state.'));
