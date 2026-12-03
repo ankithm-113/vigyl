@@ -203,6 +203,11 @@ available on the daemon's PATH. Add the servers you use to
         "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}",
         "SUPABASE_PROJECT_REF": "${SUPABASE_PROJECT_REF}"
       }
+    },
+    {
+      "name": "aws",
+      "command": "vigyl-mcp-aws",
+      "env": { "AWS_REGION": "${AWS_REGION}" }
     }
   ]
 }
@@ -213,6 +218,38 @@ For team-owned Vercel projects, also set `VERCEL_TEAM_ID` (optional); the
 server passes it on every request. Vercel environment variable reads return
 only metadata, never values. Railway requires a token accepted by its public
 GraphQL API. Supabase reads are scoped to the configured project reference.
+
+AWS requires an explicit `AWS_REGION`; alarms, metrics and logs are read from
+that region. Credentials are resolved by the AWS SDK's default provider chain
+(for example, `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` in the environment,
+an AWS profile, or an instance role). The server does not read or return the
+credentials itself. Use a dedicated IAM user or role only for Vigyl, preferably
+a role with temporary credentials, and grant only these four actions:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:DescribeAlarms",
+        "cloudwatch:GetMetricStatistics",
+        "logs:DescribeLogGroups",
+        "logs:FilterLogEvents"
+      ],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+No other actions are needed: there are no write tools, and the server does
+not call `cloudwatch:ListMetrics`. To scope the log reads more tightly, move
+`logs:FilterLogEvents` to a separate statement with specific log group ARNs.
+`logs:DescribeLogGroups` must retain a wildcard resource because AWS does
+not support resource-level permissions for that listing action. See the
+[AWS CloudWatch Logs authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_logs.html).
 
 The daemon always requires approval for `vercel_redeploy`, `railway_deploy`,
 `trigger_workflow` and `create_issue`, even if a server claims they are read-only.

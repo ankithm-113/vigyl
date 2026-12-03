@@ -45,6 +45,7 @@ test('version constants in source match the root version', () => {
     ['packages/mcp-servers/src/vercel/index.ts', "const VERSION = '"],
     ['packages/mcp-servers/src/railway/index.ts', "const VERSION = '"],
     ['packages/mcp-servers/src/supabase/index.ts', "const VERSION = '"],
+    ['packages/mcp-servers/src/aws/index.ts', "const VERSION = '"],
     ['packages/cli/src/commands/start.ts', "version: '"],
     ['packages/cli/src/run.ts', "version: '"],
   ];
