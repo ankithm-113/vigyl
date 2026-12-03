@@ -575,3 +575,15 @@ it('a non-loopback ws.host gets a warning that names the exposure; loopback gets
   assert.ok(lanBindingWarning('::')?.includes('every network interface'));
   assert.ok(lanBindingWarning('192.168.1.20')?.includes('192.168.1.20'));
 });
+
+describe('billing reply', () => {
+  it('renders a billing refusal as an error with limit_reached status', () => {
+    const message = 'Free tier limit reached. Upgrade at vigyl.dev/pricing';
+    assert.deepEqual(toEvent('billing', { status: 'limit_reached', message }), {
+      id: 'billing',
+      type: 'error',
+      payload: { message, data: { status: 'limit_reached' } },
+    });
+  });
+
+});

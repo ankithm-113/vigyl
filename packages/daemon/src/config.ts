@@ -28,6 +28,21 @@ export function loadDotenv(): void {
 }
 
 export const CONFIG_FILENAME = 'vigyl.config.json';
+
+/**
+ * The licence key is sent to billing.url, so it must not travel in clear text:
+ * https, or plain http only to this machine (a billing server run locally for
+ * testing). Found in review of the Month 4 guide, which allowed any URL.
+ */
+function isSecureBillingUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.protocol === 'https:') return true;
+    return url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  } catch {
+    return false;
+  }
+}
 /** Default Anthropic model. */
 export const DEFAULT_MODEL = 'claude-haiku-4-5';
 /** Default OpenAI model — the default provider. */
@@ -156,6 +171,18 @@ export const VigylConfigSchema = z
       .strict()
       .prefault({}),
 
+    billing: z
+      .object({
+        url: z
+          .string()
+          .url()
+          .refine(isSecureBillingUrl, 'must use https (plain http only for localhost, for a local billing server)')
+          .default('https://billing.vigyl.dev'),
+        free_command_limit: z.number().int().min(1).default(100),
+      })
+      .strict()
+      .prefault({}),
+
     mcp_servers: z
       .array(
         z
@@ -260,6 +287,7 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'anthropic.api_key': 'ANTHROPIC_API_KEY',
   'anthropic.model': 'VIGYL_MODEL',
   'daemon.log_level': 'VIGYL_LOG_LEVEL',
+  'billing.url': 'VIGYL_BILLING_URL',
   'hitl.timeout_seconds': 'VIGYL_HITL_TIMEOUT_SECONDS',
   'monitor.interval_seconds': 'VIGYL_MONITOR_INTERVAL_SECONDS',
 };
@@ -375,6 +403,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   const anthropic = isRecord(base['anthropic']) ? { ...base['anthropic'] } : {};
   const hitl = isRecord(base['hitl']) ? { ...base['hitl'] } : {};
   const daemonSection = isRecord(base['daemon']) ? { ...base['daemon'] } : {};
+  const billing = isRecord(base['billing']) ? { ...base['billing'] } : {};
 
   const workspace = process.env['VIGYL_WORKSPACE'];
   if (workspace !== undefined && workspace !== '') merged['workspace_root'] = workspace;
@@ -411,6 +440,9 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   const logLevel = process.env['VIGYL_LOG_LEVEL'];
   if (logLevel !== undefined && logLevel !== '') daemonSection['log_level'] = logLevel;
 
+  const billingUrl = process.env['VIGYL_BILLING_URL'];
+  if (billingUrl !== undefined && billingUrl !== '') billing['url'] = billingUrl;
+
   const hitlTimeout = process.env['VIGYL_HITL_TIMEOUT_SECONDS'];
   if (hitlTimeout !== undefined && hitlTimeout !== '') {
     hitl['timeout_seconds'] = Number(hitlTimeout);
@@ -421,6 +453,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   if (Object.keys(anthropic).length > 0) merged['anthropic'] = anthropic;
   if (Object.keys(hitl).length > 0) merged['hitl'] = hitl;
   if (Object.keys(daemonSection).length > 0) merged['daemon'] = daemonSection;
+  if (Object.keys(billing).length > 0) merged['billing'] = billing;
 
   return merged;
 }
@@ -519,6 +552,7 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
       require_for: ['production', 'env', 'delete', 'migrate', 'push'],
       timeout_seconds: 300,
     },
+    billing: { url: 'https://billing.vigyl.dev', free_command_limit: 100 },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },

@@ -92,6 +92,18 @@ describe('loadConfig', () => {
     assert.equal(config.self_heal.context_lines, 80);
   });
 
+  it('billing.url must not send the licence key in clear text', () => {
+    write({ ...validConfig(), billing: { url: 'http://billing.example' } });
+    assert.throws(() => loadConfig(configPath), /must use https/);
+    for (const url of ['https://billing.example', 'http://localhost:8787', 'http://127.0.0.1:8787']) {
+      write({ ...validConfig(), billing: { url } });
+      assert.equal(loadConfig(configPath).billing.url, url);
+    }
+    write(validConfig());
+    assert.equal(loadConfig(configPath).billing.url, 'https://billing.vigyl.dev');
+    assert.equal(loadConfig(configPath).billing.free_command_limit, 100);
+  });
+
   it('canonicalizes workspace_root to a real absolute path', () => {
     write({ ...validConfig(), workspace_root: path.join(tmpDir, 'sub', '..') });
     const config = loadConfig(configPath);

@@ -47,6 +47,7 @@ import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './su
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
 import { resolveLlm, type VigylConfig } from './config';
+import { BillingManager } from './billing';
 
 export const DAEMON_VERSION = '0.3.0';
 
@@ -55,6 +56,7 @@ export type CommandStatus =
   | 'failed'
   | 'approval_required'
   | 'rejected'
+  | 'limit_reached'
   | 'busy'
   | 'error'
   | 'tool_result';
@@ -107,6 +109,11 @@ export interface RejectedResult {
   reason: string;
 }
 
+export interface LimitReachedResult {
+  status: 'limit_reached';
+  message: string;
+}
+
 export interface BusyResult {
   status: 'busy';
   reason: string;
@@ -133,6 +140,7 @@ export type CommandResult =
   | FailedResult
   | ApprovalRequiredResult
   | RejectedResult
+  | LimitReachedResult
   | BusyResult
   | ErrorResult;
 
@@ -194,6 +202,7 @@ function explainClaimFailure(failure: 'unknown' | 'expired' | 'wrong_owner'): st
 
 export class VigylDaemon {
   private readonly config: VigylConfig;
+  private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'>;
   private readonly security: SecurityLayer;
   private readonly executor: Executor;
   private readonly supervisor: Supervisor;
@@ -237,10 +246,20 @@ export class VigylDaemon {
    */
   constructor(
     config: VigylConfig,
-    parts: { supervisor?: Supervisor; executor?: Executor; stateDir?: string } = {},
+    parts: {
+      supervisor?: Supervisor;
+      executor?: Executor;
+      stateDir?: string;
+      billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'>;
+    } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
     this.config = config;
+    this.billing = parts.billing ?? new BillingManager({
+      stateDir: path.join(config.workspace_root, '.vigyl'),
+      billingUrl: config.billing.url,
+      freeLimit: config.billing.free_command_limit,
+    });
     this.security = new SecurityLayer(config.workspace_root);
     this.executor = parts.executor ?? new Executor(config);
     this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config));
@@ -287,6 +306,7 @@ export class VigylDaemon {
       throw new Error(`Workspace no longer exists: ${this.security.workspaceRoot}`);
     }
 
+    await this.billing.init();
     this.running = true;
     this.startedAt = Date.now();
     if (this.config.monitor.enabled) this.monitor.start();
@@ -354,10 +374,16 @@ export class VigylDaemon {
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
 
+    const allowance = this.billing.checkCommandAllowed();
+    if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message };
+
     if (this.executor.isRunning) {
       return { status: 'busy', reason: 'A command is already running. Wait for it to finish.' };
     }
 
+    // Charge only accepted new requests, before either the tool router or
+    // supervisor can call a model. Approval callbacks do not pass this gate.
+    this.billing.recordCommand();
     const routed = await this.tryTool(userMessage, onProgress, options);
     if (routed) return routed;
 

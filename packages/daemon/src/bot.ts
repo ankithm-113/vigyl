@@ -268,6 +268,10 @@ export function renderResult(result: CommandResult): RenderedMessage {
         ),
       };
 
+    case 'limit_reached':
+      // The message contains a literal <key>; escape it for the HTML sender.
+      return { text: clampMessage(escapeHtml(result.message)) };
+
     case 'busy':
       return { text: `⏳ <b>Busy</b>\n${escapeHtml(result.reason)}` };
 
