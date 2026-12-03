@@ -34,6 +34,14 @@ Configure Stripe to send checkout.session.completed, invoice.paid,
 customer.subscription.updated and customer.subscription.deleted.
 The health endpoint is GET /health.
 
+## Pages
+
+GET / (redirects to /pricing), GET /pricing and GET /activated are served by the
+billing server itself. Pricing uses the configured Stripe prices with a ten-minute
+cache; paid plans submit a same-origin form to POST /checkout.
+Set PUBLIC_URL to the billing server's own HTTPS URL (for example,
+https://billing.vigyl.dev) so Stripe's success and cancel URLs land on these pages.
+
 ## Deploy
 
 Use the repo root for the shared npm workspace, with the Railway config file path

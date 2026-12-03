@@ -18,6 +18,9 @@ type Reference = string | { id: string } | null | undefined;
 export interface StripeClient {
   webhooks: Pick<Stripe['webhooks'], 'constructEvent'>;
   subscriptions: { retrieve(id: string): Promise<Subscription> };
+  prices: { retrieve(id: string): Promise<Pick<Stripe.Price, 'unit_amount' | 'currency'> & {
+    recurring: Pick<NonNullable<Stripe.Price['recurring']>, 'interval'> | null;
+  }> };
   checkout: { sessions: {
     create(params: Stripe.Checkout.SessionCreateParams): Promise<{ url: string | null }>;
   } };

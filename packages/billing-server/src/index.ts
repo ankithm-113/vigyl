@@ -2,9 +2,10 @@ import { createServer as httpServer, type IncomingMessage, type ServerResponse }
 import Stripe from 'stripe';
 import nodemailer from 'nodemailer';
 import { loadConfig } from './config';
-import { byHash, openDatabase } from './db';
+import { byHash, openDatabase, type PaidPlan } from './db';
 import { hashKey, isLicenseKey } from './keys';
 import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
+import { activatedPage, checkoutFailurePage, createPriceCache, html, pricingPage } from './pages';
 
 const SIGNATURE_ERROR = { error: 'Invalid webhook signature' };
 
@@ -49,6 +50,24 @@ function parseObject(raw: Buffer): Record<string, unknown> {
 export function createServer(deps: Dependencies) {
   const handleWebhook = createWebhookHandler(deps);
   const { config, db, stripe, clock } = deps;
+  const prices = createPriceCache(deps);
+
+  async function checkoutSession(plan: PaidPlan, email: string): Promise<string> {
+    const session = await stripe.checkout.sessions.create({
+      mode: 'subscription',
+      customer_email: email,
+      line_items: [{ price: plan === 'pro' ? config.stripePricePro : config.stripePriceTeam, quantity: 1 }],
+      success_url: config.publicUrl + '/activated?session_id={CHECKOUT_SESSION_ID}',
+      cancel_url: config.publicUrl + '/pricing',
+      metadata: { plan },
+      // Without this Stripe Checkout shows no promotion-code field, so the
+      // waitlist code (WAITLIST40) could never be entered (found writing
+      // the Week 4 campaign). Which codes exist is still Stripe's to say.
+      allow_promotion_codes: true,
+    });
+    if (!session.url) throw new Error();
+    return session.url;
+  }
 
   return httpServer(async (request, response) => {
     try {
@@ -56,6 +75,27 @@ export function createServer(deps: Dependencies) {
       if (request.method === 'GET' && path === '/health') {
         json(response, 200, { ok: true });
         return;
+      }
+      if (request.method === 'GET') {
+        let pathname: string | undefined;
+        try {
+          pathname = new URL(path ?? '', 'http://x').pathname;
+        } catch {
+          // Malformed URLs fall through to the usual 404 response.
+        }
+        if (pathname === '/') {
+          response.writeHead(302, { Location: '/pricing' });
+          response.end();
+          return;
+        }
+        if (pathname === '/pricing') {
+          html(response, 200, pricingPage(await prices.get()), 'public, max-age=300');
+          return;
+        }
+        if (pathname === '/activated') {
+          html(response, 200, activatedPage());
+          return;
+        }
       }
       if (request.method !== 'POST' || !['/webhooks/stripe', '/license/validate', '/checkout'].includes(path ?? '')) {
         json(response, 404, { error: 'Not found' });
@@ -77,7 +117,11 @@ export function createServer(deps: Dependencies) {
         return;
       }
 
-      const body = parseObject(raw);
+      const form = path === '/checkout' &&
+        request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() === 'application/x-www-form-urlencoded';
+      const body = form
+        ? Object.fromEntries(new URLSearchParams(raw.toString('utf8')))
+        : parseObject(raw);
       if (path === '/license/validate') {
         if (!isLicenseKey(body.key)) {
           json(response, 400, { valid: false });
@@ -97,26 +141,29 @@ export function createServer(deps: Dependencies) {
       }
 
       if (!isPlan(body.plan) || !isEmail(body.email)) {
-        json(response, 400, { error: 'Invalid plan or email' });
+        if (form) {
+          html(response, 400, pricingPage(await prices.getCached(), 'Enter a valid email address.'));
+        } else {
+          json(response, 400, { error: 'Invalid plan or email' });
+        }
         return;
       }
       try {
-        const session = await stripe.checkout.sessions.create({
-          mode: 'subscription',
-          customer_email: body.email,
-          line_items: [{ price: body.plan === 'pro' ? config.stripePricePro : config.stripePriceTeam, quantity: 1 }],
-          success_url: config.publicUrl + '/activated?session_id={CHECKOUT_SESSION_ID}',
-          cancel_url: config.publicUrl + '/pricing',
-          metadata: { plan: body.plan },
-          // Without this Stripe Checkout shows no promotion-code field, so the
-          // waitlist code (WAITLIST40) could never be entered (found writing
-          // the Week 4 campaign). Which codes exist is still Stripe's to say.
-          allow_promotion_codes: true,
-        });
-        if (!session.url) throw new Error();
-        json(response, 200, { url: session.url });
+        const url = await checkoutSession(body.plan, body.email);
+        if (form) {
+          const target = new URL(url);
+          if (target.protocol !== 'https:' || target.username || target.password) throw new Error();
+          response.writeHead(303, { Location: target.href, 'Cache-Control': 'no-store' });
+          response.end();
+        } else {
+          json(response, 200, { url });
+        }
       } catch {
-        json(response, 502, { error: 'Could not create checkout session' });
+        if (form) {
+          html(response, 502, checkoutFailurePage());
+        } else {
+          json(response, 502, { error: 'Could not create checkout session' });
+        }
       }
     } catch (error) {
       if (error instanceof BodyTooLarge) {
