@@ -125,6 +125,18 @@ export class BillingManager {
     this.saveUsage();
   }
 
+  /**
+   * Give back a command that ran nothing because Vigyl itself said no (the
+   * model's refusal, or the security policy). Found on the Month 4 phone
+   * test: a refusal used up one of three free commands.
+   */
+  refundCommand(): void {
+    this.resetUsageIfNewMonth();
+    if (this.usage.commandCount === 0) return;
+    this.usage.commandCount--;
+    this.saveUsage();
+  }
+
   seatLimit(): number {
     switch (this.effectivePlan()) {
       case 'free': return 1;

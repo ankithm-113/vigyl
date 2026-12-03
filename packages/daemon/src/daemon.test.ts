@@ -754,6 +754,41 @@ describe('billing quota', () => {
     }
   });
 
+  // Month 4 phone test: "show the current folder" came back as the refusal
+  // no-op, which ran, showed Success exit 0, and used a free command.
+  it('runs nothing for a refusal or a policy block, and gives the command back', async (t) => {
+    const config = makeConfig({ billing: { url: 'https://billing.example', free_command_limit: 3, upgrade_url: 'https://vigyl.example/pricing' } });
+    const supervisor = new FakeSupervisor([
+      command({ action: 'status', command: REFUSAL_COMMAND, description: 'That cannot be done safely.' }),
+      command({ command: 'sudo rm -rf /var' }),
+      command(),
+    ]);
+    const billing = new BillingManager({ stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url, freeLimit: 3 });
+    const executor = new Executor(config);
+    const execute = t.mock.method(executor, 'execute', async (cmd: string) => ({
+      command: cmd, cwd: workspace, exitCode: 0, output: 'ok', cleanOutput: 'ok',
+      durationMs: 1, timedOut: false, truncated: false,
+    }));
+    const daemon = new VigylDaemon(config, {
+      supervisor: supervisor as unknown as Supervisor, executor, billing, stateDir: path.join(workspace, '.vigyl'),
+    });
+    await daemon.start();
+    try {
+      const refused = await daemon.handleCommand('show the current folder', noop);
+      assert.equal(refused.status, 'rejected');
+      if (refused.status !== 'rejected') throw new Error('narrowing');
+      assert.equal(refused.reason, 'That cannot be done safely.');
+      assert.equal(billing.getUsageSummary().used, 0, 'a refusal is not charged');
+      assert.equal((await daemon.handleCommand('wipe var', noop)).status, 'rejected');
+      assert.equal(billing.getUsageSummary().used, 0, 'a policy block is not charged');
+      assert.equal(execute.mock.callCount(), 0, 'neither ran anything');
+      assert.equal((await daemon.handleCommand('build it', noop)).status, 'completed');
+      assert.equal(billing.getUsageSummary().used, 1);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   it('does not count a busy refusal', async () => {
     const supervisor = new FakeSupervisor([]);
     const config = makeConfig();

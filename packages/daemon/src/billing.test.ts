@@ -59,6 +59,20 @@ describe('billing', () => {
     assert.equal(restarted.seatLimit(), 1);
   });
 
+  it('refunds a command, persists it, and never goes below zero', async () => {
+    const billing = manager({ freeLimit: 1 });
+    await billing.init();
+    billing.refundCommand();
+    assert.equal(billing.getUsageSummary().used, 0);
+    billing.recordCommand();
+    assert.equal(billing.checkCommandAllowed().allowed, false);
+    billing.refundCommand();
+    assert.equal(billing.checkCommandAllowed().allowed, true);
+    const restarted = manager({ freeLimit: 1 });
+    await restarted.init();
+    assert.equal(restarted.getUsageSummary().used, 0);
+  });
+
   it('starts free, enforces the limit, persists usage and reports UTC reset days', async () => {
     const billing = manager();
     await billing.init();

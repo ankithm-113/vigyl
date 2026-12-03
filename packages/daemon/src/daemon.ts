@@ -218,7 +218,7 @@ function explainClaimFailure(failure: 'unknown' | 'expired' | 'wrong_owner'): st
 export class VigylDaemon {
   private readonly config: VigylConfig;
   private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary'>>;
+    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand'>>;
   private readonly security: SecurityLayer;
   private readonly executor: Executor;
   private readonly supervisor: Supervisor;
@@ -267,7 +267,7 @@ export class VigylDaemon {
       executor?: Executor;
       stateDir?: string;
       billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary'>>;
+        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand'>>;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -445,6 +445,16 @@ export class VigylDaemon {
 
     onProgress(`📋 ${parsed.description}`);
 
+    // The model's refusal no-op used to be executed: it showed "Success, exit
+    // 0" and used up a free-tier command (Month 4 phone test). Nothing runs
+    // and nothing is charged; the command stays so it is kept out of context.
+    if (isRefusal(parsed.command)) {
+      this.billing.refundCommand?.();
+      const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason: parsed.description };
+      this.remember(options.owner, userMessage, refusal);
+      return refusal;
+    }
+
     // Refuse outright before any approval question is asked — there is no
     // point offering to approve something the executor will refuse anyway.
     try {
@@ -452,6 +462,7 @@ export class VigylDaemon {
     } catch (err) {
       const reason = err instanceof SecurityError ? err.message : String(err);
       logger.warn('Command refused by policy', { command: parsed.command, reason });
+      this.billing.refundCommand?.();
       const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason };
       this.remember(options.owner, userMessage, refusal);
       return refusal;
