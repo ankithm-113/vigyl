@@ -11,7 +11,8 @@
     "vigyl-mcp-database": "dist/database/index.js",
     "vigyl-mcp-vercel": "dist/vercel/index.js",
     "vigyl-mcp-railway": "dist/railway/index.js",
-    "vigyl-mcp-supabase": "dist/supabase/index.js"
+    "vigyl-mcp-supabase": "dist/supabase/index.js",
+    "vigyl-mcp-aws": "dist/aws/index.js"
   },
   "files": [
     "dist",
