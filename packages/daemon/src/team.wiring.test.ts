@@ -158,6 +158,59 @@ describe('live: team invites over the WebSocket server', () => {
     assert.equal(listDevices(workspace).length, before);
   });
 
+  it('/team returns the snapshot without secrets, marking this device and its role', async () => {
+    const { port, owner } = await startTeamServer(5);
+    const invite = await command(port, owner, '/invite');
+    const member = await (await redeem(port, { token: invite.payload.data?.['token'], name: 'Asha' })).json() as { deviceId: string; secret: string };
+    await command(port, owner, '/invite');
+
+    const asOwner = await command(port, owner, '/team');
+    assert.equal(asOwner.type, 'success');
+    const data = asOwner.payload.data as { status: string; seats: { used: number; limit: number }; members: Array<{ deviceId: string; role: string; you: boolean }>; pendingInvites: unknown[]; isAdmin: boolean };
+    assert.equal(data.status, 'team');
+    assert.deepEqual(data.seats, { used: 3, limit: 5 });
+    assert.equal(data.isAdmin, true);
+    assert.equal(data.pendingInvites.length, 1);
+    assert.deepEqual(data.members.map((m) => [m.role, m.you]).sort(), [['admin', true], ['member', false]]);
+    const raw = JSON.stringify(asOwner);
+    assert.ok(!raw.includes(member.secret) && !raw.includes(owner.secret) && !raw.includes('hash'));
+
+    const asMember = await command(port, member, '/team');
+    assert.equal((asMember.payload.data as { isAdmin: boolean }).isAdmin, false);
+  });
+
+  it('an admin removes a member: credentials revoked, live connection closed, cannot reconnect', async () => {
+    const { port, owner, team } = await startTeamServer(5);
+    const invite = await command(port, owner, '/invite');
+    const member = await (await redeem(port, { token: invite.payload.data?.['token'], name: 'Asha' })).json() as { deviceId: string; secret: string };
+    const live = await connect(port, member);
+    const closed = new Promise<number>((resolve) => live.socket.once('close', (code) => resolve(code)));
+
+    const removed = await command(port, owner, '/team remove ' + member.deviceId);
+    assert.equal(removed.type, 'success');
+    assert.equal(await closed, 4001);
+    assert.equal(team.isMember(member.deviceId), false);
+    assert.ok(!listDevices(workspace).some((d) => d.deviceId === member.deviceId));
+    // Authentication runs after the upgrade: a revoked device is closed with 4001.
+    const again = await connect(port, member);
+    assert.equal(await new Promise<number>((resolve) => again.socket.once('close', (code) => resolve(code))), 4001);
+  });
+
+  it('a member cannot remove anyone, and the last admin cannot be removed', async () => {
+    const { port, owner } = await startTeamServer(5);
+    const invite = await command(port, owner, '/invite');
+    const member = await (await redeem(port, { token: invite.payload.data?.['token'], name: 'Asha' })).json() as { deviceId: string; secret: string };
+
+    const byMember = await command(port, member, '/team remove ' + owner.deviceId);
+    assert.equal(byMember.type, 'error');
+    assert.match(String(byMember.payload.message), /admin/i);
+
+    const lastAdmin = await command(port, owner, '/team remove ' + owner.deviceId);
+    assert.equal(lastAdmin.type, 'error');
+    assert.match(String(lastAdmin.payload.message), /last admin/i);
+    assert.ok(listDevices(workspace).some((d) => d.deviceId === owner.deviceId));
+  });
+
   it('is off when no TeamManager is configured', async () => {
     await addDevice(workspace, 'owner');
     server = new VigylWebSocketServer(fakeDaemon as never, { workspaceRoot: workspace, port: 0 });

@@ -159,6 +159,11 @@ export class TeamManager {
     return this.load().invites.filter(invite => this.isPending(invite, now)).map(({ expiresAt }) => ({ expiresAt }));
   }
 
+  /** The limit every check uses, so what the app shows is what is enforced. */
+  seatLimit(): number {
+    return this.options.seatLimit();
+  }
+
   seatsUsed(): number {
     return this.countSeats(this.load(), this.now());
   }
