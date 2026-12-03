@@ -43,6 +43,18 @@ function isSecureBillingUrl(value: string): boolean {
     return false;
   }
 }
+/**
+ * Where the app sends someone to see plans. Only https: the app opens it in
+ * the browser, and refuses anything else (Days 19-21).
+ */
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 /** Default Anthropic model. */
 export const DEFAULT_MODEL = 'claude-haiku-4-5';
 /** Default OpenAI model — the default provider. */
@@ -179,6 +191,7 @@ export const VigylConfigSchema = z
           .refine(isSecureBillingUrl, 'must use https (plain http only for localhost, for a local billing server)')
           .default('https://billing.vigyl.dev'),
         free_command_limit: z.number().int().min(1).default(100),
+        upgrade_url: z.string().url().refine(isHttpsUrl, 'must use https').default('https://vigyl.dev/pricing'),
       })
       .strict()
       .prefault({}),

@@ -99,7 +99,12 @@ describe('loadConfig', () => {
       write({ ...validConfig(), billing: { url } });
       assert.equal(loadConfig(configPath).billing.url, url);
     }
+    write({ ...validConfig(), billing: { upgrade_url: 'http://vigyl.example/pricing' } });
+    assert.throws(() => loadConfig(configPath), /must use https/);
+    write({ ...validConfig(), billing: { upgrade_url: 'javascript:alert(1)' } });
+    assert.throws(() => loadConfig(configPath));
     write(validConfig());
+    assert.equal(loadConfig(configPath).billing.upgrade_url, 'https://vigyl.dev/pricing');
     assert.equal(loadConfig(configPath).billing.url, 'https://billing.vigyl.dev');
     assert.equal(loadConfig(configPath).billing.free_command_limit, 100);
   });
