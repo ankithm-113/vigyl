@@ -208,3 +208,19 @@ test('the secret field never offers to save the secret to a password manager', a
   expect(screen.getByLabelText('SECRET').props).toMatchObject({ textContentType: 'none', importantForAutofill: 'no' });
   expect(screen.getByLabelText('DEVICE ID').props).toMatchObject({ textContentType: 'none', importantForAutofill: 'no' });
 });
+
+test('TEAM is a Servers stack route, not a fifth bottom tab', async () => {
+  const team = {
+    team: jest.fn().mockResolvedValue({ seats: { used: 1, limit: 3 }, members: [], pendingInvites: [], isAdmin: false }),
+    invite: jest.fn(),
+    removeMember: jest.fn(),
+  };
+  await render(<Navigation actions={{ send: jest.fn(), approve: jest.fn(), deny: jest.fn() }} team={team} />);
+  expect(screen.getAllByTestId(/^tab-/).map(tab => tab.props.testID)).toEqual(['tab-cmd', 'tab-agents', 'tab-history', 'tab-servers']);
+  await fireEvent.press(screen.getByTestId('tab-servers'));
+  await fireEvent.press(await screen.findByRole('button', { name: 'TEAM' }));
+  expect(await screen.findByRole('header', { name: 'TEAM' })).toBeTruthy();
+  expect(await screen.findByText('1 / 3')).toBeTruthy();
+  expect(team.team).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByTestId(/^tab-/).map(tab => tab.props.testID)).toEqual(['tab-cmd', 'tab-agents', 'tab-history', 'tab-servers']);
+});

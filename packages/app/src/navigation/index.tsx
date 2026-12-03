@@ -7,6 +7,9 @@ import { HistoryScreen } from '../screens/HistoryScreen';
 import { WorkspacesScreen } from '../screens/WorkspacesScreen';
 import { AddWorkspaceScreen } from '../screens/AddWorkspaceScreen';
 
+import { TeamScreen } from '../screens/TeamScreen';
+import type { TeamActions } from '../lib/teamProtocol';
+
 type TabParamList = {
   Home: undefined;
   Pipeline: undefined;
@@ -17,6 +20,7 @@ type TabParamList = {
 export type WorkspacesStackParamList = {
   WorkspacesList: undefined;
   AddWorkspace: undefined;
+  Team: undefined;
 };
 
 const Tab = createBottomTabNavigator<TabParamList>();
@@ -40,7 +44,7 @@ const theme: Theme = {
   },
 };
 
-function WorkspacesStack() {
+function WorkspacesStack({ team }: { team?: TeamActions }) {
   return (
     <Stack.Navigator
       screenOptions={{
@@ -51,11 +55,14 @@ function WorkspacesStack() {
     >
       <Stack.Screen name="WorkspacesList" component={WorkspacesScreen} options={{ title: 'Workspaces' }} />
       <Stack.Screen name="AddWorkspace" component={AddWorkspaceScreen} options={{ title: 'Add Server' }} />
+      <Stack.Screen name="Team" options={{ title: 'Team' }}>
+        {() => <TeamScreen team={team} />}
+      </Stack.Screen>
     </Stack.Navigator>
   );
 }
 
-export function Navigation({ actions }: { actions: HomeActions }) {
+export function Navigation({ actions, team }: { actions: HomeActions; team?: TeamActions }) {
   return (
     <NavigationContainer theme={theme}>
       <Tab.Navigator
@@ -74,7 +81,9 @@ export function Navigation({ actions }: { actions: HomeActions }) {
         </Tab.Screen>
         <Tab.Screen name="Pipeline" component={PipelineScreen} options={{ tabBarLabel: 'AGENTS', tabBarButtonTestID: 'tab-agents' }} />
         <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarLabel: 'HISTORY', tabBarButtonTestID: 'tab-history' }} />
-        <Tab.Screen name="Workspaces" component={WorkspacesStack} options={{ tabBarLabel: 'SERVERS', tabBarButtonTestID: 'tab-servers' }} />
+        <Tab.Screen name="Workspaces" options={{ tabBarLabel: 'SERVERS', tabBarButtonTestID: 'tab-servers' }}>
+          {() => <WorkspacesStack team={team} />}
+        </Tab.Screen>
       </Tab.Navigator>
     </NavigationContainer>
   );
