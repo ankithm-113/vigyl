@@ -2,6 +2,9 @@ import type { ServerResponse } from 'node:http';
 import type { Dependencies } from './webhook';
 
 const PRICE_TTL_MS = 10 * 60 * 1000;
+// A failed Stripe read is retried sooner: one blip should not hide the
+// prices for the full ten minutes (found in review).
+const FALLBACK_TTL_MS = 60 * 1000;
 const FALLBACK = 'Price shown at checkout';
 
 type Prices = { pro: string; team: string };
@@ -34,9 +37,13 @@ export function createPriceCache({ stripe, config, clock }: Dependencies) {
     get(): Promise<Prices> {
       const now = clock().getTime();
       if (!cached || now >= cached.expiresAt) {
-        const prices = Promise.all([retrieve(config.stripePricePro), retrieve(config.stripePriceTeam)])
-          .then(([pro, team]) => ({ pro, team }));
-        cached = { expiresAt: now + PRICE_TTL_MS, prices };
+        const entry: { expiresAt: number; prices: Promise<Prices> } = { expiresAt: now + PRICE_TTL_MS, prices: Promise.resolve(fallbackPrices) };
+        entry.prices = Promise.all([retrieve(config.stripePricePro), retrieve(config.stripePriceTeam)])
+          .then(([pro, team]) => {
+            if (pro === FALLBACK || team === FALLBACK) entry.expiresAt = Math.min(entry.expiresAt, now + FALLBACK_TTL_MS);
+            return { pro, team };
+          });
+        cached = entry;
       }
       return cached.prices;
     },

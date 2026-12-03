@@ -381,6 +381,9 @@ test('pricing remains available when Stripe price retrieval fails or fields are 
   assertHtml(response, 200, 'public, max-age=300');
   assert.equal((await response.text()).split('Price shown at checkout').length, 3);
   h.flags.failPrices = false;
+  // A failure is retried after one minute, not ten.
+  h.advanceClock(60 * 1000);
+  assert.ok((await (await fetch(h.url + '/pricing')).text()).includes('USD 29.00 / month'));
   h.priceValues.price_pro!.unit_amount = null;
   h.advanceClock(10 * 60 * 1000);
   const missing = await fetch(h.url + '/pricing');
