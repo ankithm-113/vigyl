@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { Linking } from 'react-native';
 import { LICENSE_HINT, type BillingStatus } from '../lib/billing';
 import { PaywallScreen } from './PaywallScreen';
 
@@ -155,4 +156,22 @@ test('unmount discards pending checkout results and clears the email and message
   await render(<PaywallScreen status={refusal} openUrl={openUrl} />);
   expect(screen.getByLabelText('EMAIL')).toHaveProp('value', '');
   expect(screen.queryByText('Enter a valid email address.')).toBeNull();
+});
+
+test('without openUrl the real Linking.openURL is called as a method (it uses this)', async () => {
+  const seen: unknown[] = [];
+  const spy = jest.spyOn(Linking, 'openURL').mockImplementation(function (this: unknown, url: string) {
+    // React Native's openURL starts with this._validateURL(url).
+    if (this !== Linking) return Promise.reject(new TypeError('unbound'));
+    seen.push(url);
+    return Promise.resolve();
+  });
+  try {
+    await render(<PaywallScreen status={refusal} />);
+    await fireEvent.press(screen.getByRole('button', { name: 'SEE PRICES' }));
+    await waitFor(() => expect(seen).toEqual([refusal.upgradeUrl]));
+    expect(screen.queryByText('Could not open the pricing page.')).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
 });

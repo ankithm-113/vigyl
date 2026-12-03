@@ -12,7 +12,11 @@ interface Props {
   openUrl?: (url: string) => Promise<unknown>;
 }
 
-export function PaywallScreen({ status, billing, onDismiss, openUrl = Linking.openURL }: Props) {
+// Bound on purpose: Linking.openURL uses `this`, so passing it bare threw on
+// the phone and every link reported 'Could not open' (found in review).
+const openWithLinking = (url: string): Promise<unknown> => Linking.openURL(url);
+
+export function PaywallScreen({ status, billing, onDismiss, openUrl = openWithLinking }: Props) {
   const [loadedStatus, setLoadedStatus] = useState<BillingStatus | null>(null);
   const [loading, setLoading] = useState(!status && !!billing);
   const [email, setEmail] = useState('');
