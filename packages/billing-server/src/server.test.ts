@@ -37,7 +37,15 @@ async function setup(t: TestContext) {
   const mails: Parameters<Mailer['sendMail']>[0][] = [];
   const attempts: Parameters<Mailer['sendMail']>[0][] = [];
   const checkouts: Stripe.Checkout.SessionCreateParams[] = [];
-  const flags = { failMail: false, failCheckout: false, failRetrieve: false };
+  const flags = { failMail: false, failCheckout: false, failRetrieve: false, failPrices: false };
+  type Price = Awaited<ReturnType<StripeClient['prices']['retrieve']>>;
+  const priceValues: Record<string, Price & { nickname?: string }> = {
+    price_pro: { unit_amount: 2900, currency: 'usd', recurring: { interval: 'month' } },
+    price_team: { unit_amount: 7900, currency: 'usd', recurring: { interval: 'month' } },
+  };
+  const priceRetrievals: string[] = [];
+  let checkoutUrl: string | null = 'https://checkout.example.test/session';
+  let clockNow = now;
   let retrieved: Awaited<ReturnType<StripeClient['subscriptions']['retrieve']>> = subscription();
   let retrievals = 0;
   const stripe: StripeClient = {
@@ -47,10 +55,15 @@ async function setup(t: TestContext) {
       if (flags.failRetrieve) throw new Error('fixture failure');
       return retrieved;
     } },
+    prices: { retrieve: async id => {
+      priceRetrievals.push(id);
+      if (flags.failPrices) throw new Error('fixture price failure');
+      return priceValues[id]!;
+    } },
     checkout: { sessions: { create: async params => {
       checkouts.push(params);
       if (flags.failCheckout) throw new Error('fixture failure');
-      return { url: 'https://checkout.example.test/session' };
+      return { url: checkoutUrl };
     } } },
   };
   const mailer: Mailer = { sendMail: async message => {
@@ -58,7 +71,7 @@ async function setup(t: TestContext) {
     if (flags.failMail) throw new Error('fixture failure');
     mails.push(message);
   } };
-  const server = createServer({ config, db, stripe, mailer, clock: () => now });
+  const server = createServer({ config, db, stripe, mailer, clock: () => clockNow });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -85,6 +98,9 @@ async function setup(t: TestContext) {
   const row = () => bySubscription(db, 'sub_one');
   const count = (table: 'licenses' | 'stripe_events') => db.prepare('SELECT count(*) AS n FROM ' + table).get()?.n;
   return { db, mails, attempts, checkouts, flags, request, deliver, issue, validate, row, count, url,
+    priceRetrievals, priceValues,
+    setCheckoutUrl: (value: string | null) => { checkoutUrl = value; },
+    advanceClock: (ms: number) => { clockNow = new Date(clockNow.getTime() + ms); },
     setSubscription: (value: typeof retrieved) => { retrieved = value; },
     retrievals: () => retrievals };
 }
@@ -309,4 +325,198 @@ test('live round trip: real daemon activates mailed key and rejects revoked key 
   // An explicit invalidation should remove cached credentials, not be mistaken for malformed JSON.
   assert.equal(existsSync(join(stateDir, 'license.key')), false);
   assert.deepEqual(await fresh.activateLicense(delivered), { success: false, message: 'Invalid or expired license key.' });
+});
+
+
+function assertHtml(response: Response, status: number, cacheControl = 'no-store'): void {
+  assert.equal(response.status, status);
+  assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+  assert.equal(response.headers.get('content-security-policy'),
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self' https://checkout.stripe.com; base-uri 'none'; frame-ancestors 'none'");
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  assert.equal(response.headers.get('cache-control'), cacheControl);
+}
+
+function postForm(url: string, plan: string, email: string): Promise<Response> {
+  return fetch(url + '/checkout', {
+    method: 'POST', redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8' },
+    body: new URLSearchParams({ plan, email }),
+  });
+}
+
+test('pricing renders Stripe prices and plain forms, with a ten-minute cache', async t => {
+  const h = await setup(t);
+  const response = await fetch(h.url + '/pricing?x=1');
+  assertHtml(response, 200, 'public, max-age=300');
+  const body = await response.text();
+  for (const text of [
+    'USD 29.00 / month', 'USD 79.00 / month', '100 commands a month', '1 device seat',
+    'All seven integrations', 'Self-hosted', 'npm install -g @vigylx/cli',
+    'Unlimited commands', 'Licence seats (default 1)', 'Team invites', 'Default 10 seats',
+    'Have a promotion code? Enter it on the checkout page.', 'vigyl license activate &lt;key&gt;',
+    'AGPL-3.0', 'https://github.com/ankithm-113/vigyl',
+    'name="plan" value="pro"', 'name="plan" value="team"',
+  ]) assert.ok(body.includes(text), text);
+  assert.equal(body.split('<form method="POST" action="/checkout" enctype="application/x-www-form-urlencoded">').length, 3);
+  assert.equal(body.split('name="email" type="email" required maxlength="254" autocomplete="email"').length, 3);
+  assert.ok(!body.includes('<script'));
+  assert.deepEqual(h.priceRetrievals, ['price_pro', 'price_team']);
+  h.priceValues.price_pro!.unit_amount = 3500;
+  h.advanceClock(9 * 60 * 1000);
+  assert.equal(await (await fetch(h.url + '/pricing')).text(), body);
+  assert.deepEqual(h.priceRetrievals, ['price_pro', 'price_team']);
+  h.advanceClock(60 * 1000 + 1);
+  const refreshed = await (await fetch(h.url + '/pricing')).text();
+  assert.ok(refreshed.includes('USD 35.00 / month'));
+  assert.deepEqual(h.priceRetrievals, ['price_pro', 'price_team', 'price_pro', 'price_team']);
+});
+
+test('pricing remains available when Stripe price retrieval fails or fields are missing', async t => {
+  const h = await setup(t);
+  h.flags.failPrices = true;
+  const response = await fetch(h.url + '/pricing');
+  assertHtml(response, 200, 'public, max-age=300');
+  assert.equal((await response.text()).split('Price shown at checkout').length, 3);
+  h.flags.failPrices = false;
+  h.priceValues.price_pro!.unit_amount = null;
+  h.advanceClock(10 * 60 * 1000);
+  const missing = await fetch(h.url + '/pricing');
+  assertHtml(missing, 200, 'public, max-age=300');
+  const body = await missing.text();
+  assert.ok(body.includes('Price shown at checkout'));
+  assert.ok(body.includes('USD 79.00 / month'));
+  h.priceValues.price_pro = { unit_amount: 2900, currency: '', recurring: null };
+  h.advanceClock(10 * 60 * 1000);
+  assert.ok((await (await fetch(h.url + '/pricing')).text()).includes('Price shown at checkout'));
+});
+
+test('pricing escapes Stripe currency and never displays the nickname', async t => {
+  const h = await setup(t);
+  h.priceValues.price_pro!.currency = '<script>&';
+  h.priceValues.price_pro!.nickname = '<script>nickname</script>';
+  const response = await fetch(h.url + '/pricing');
+  assertHtml(response, 200, 'public, max-age=300');
+  const body = await response.text();
+  assert.ok(body.includes('&lt;SCRIPT&gt;&amp; 29.00 / month'));
+  assert.ok(!body.toLowerCase().includes('<script'));
+  assert.ok(!body.includes('nickname'));
+});
+
+test('activated page ignores session IDs and is never cached', async t => {
+  const h = await setup(t);
+  const response = await fetch(h.url + '/activated?session_id=' + encodeURIComponent('<script>unique-session</script>'));
+  assertHtml(response, 200);
+  const body = await response.text();
+  for (const text of ['Payment received', 'address used at checkout', 'within a minute', 'spam',
+    'vigyl license activate &lt;key&gt;', 'vigyl license status', 'href="/pricing"']) {
+    assert.ok(body.includes(text), text);
+  }
+  assert.ok(!body.includes('unique-session'));
+  assert.ok(!body.includes('session_id'));
+  assert.ok(!body.includes('<script'));
+  assert.equal(h.priceRetrievals.length, 0);
+  assert.equal(h.retrievals(), 0);
+  assert.equal(h.checkouts.length, 0);
+});
+
+test('root redirects to pricing; other methods and existing exact paths stay restricted', async t => {
+  const h = await setup(t);
+  const response = await fetch(h.url + '/?x=1', { redirect: 'manual' });
+  assert.equal(response.status, 302);
+  assert.equal(response.headers.get('location'), '/pricing');
+  for (const path of ['/pricing', '/activated']) {
+    const head = await fetch(h.url + path, { method: 'HEAD' });
+    assert.equal(head.status, 404);
+    assert.equal(await head.text(), '');
+    assert.deepEqual(await h.request(path, 'POST'), { status: 404, body: { error: 'Not found' } });
+    assert.deepEqual(await h.request(path, 'PUT'), { status: 404, body: { error: 'Not found' } });
+  }
+  assert.deepEqual(await h.request('/health?x=1'), { status: 404, body: { error: 'Not found' } });
+  assert.deepEqual(await h.request('/checkout?x=1', 'POST', '{}'), { status: 404, body: { error: 'Not found' } });
+});
+
+test('form checkout uses the same Stripe parameters as JSON and redirects with 303', async t => {
+  const h = await setup(t);
+  for (const plan of ['pro', 'team']) {
+    const email = 'owner+test@example.test';
+    const response = await postForm(h.url, plan, email);
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), 'https://checkout.example.test/session');
+    assert.equal(await response.text(), '');
+    const formParams = h.checkouts.at(-1);
+    assert.deepEqual(await h.request('/checkout', 'POST', JSON.stringify({ plan, email })),
+      { status: 200, body: { url: 'https://checkout.example.test/session' } });
+    assert.deepEqual(formParams, h.checkouts.at(-1));
+    assert.deepEqual(formParams, {
+      mode: 'subscription', line_items: [{ price: 'price_' + plan, quantity: 1 }],
+      customer_email: email, metadata: { plan },
+      success_url: 'https://example.test/activated?session_id={CHECKOUT_SESSION_ID}',
+      cancel_url: 'https://example.test/pricing', allow_promotion_codes: true,
+    });
+  }
+  assert.equal(h.priceRetrievals.length, 0);
+});
+
+test('invalid form checkout shows pricing without reflecting input or calling Stripe', async t => {
+  const h = await setup(t);
+  for (const [plan, email] of [['pro', 'invalid-unique-email'], ['free', 'unique@example.test']]) {
+    const response = await postForm(h.url, plan!, email!);
+    assertHtml(response, 400);
+    const body = await response.text();
+    assert.ok(body.includes('Enter a valid email address.'));
+    assert.ok(body.includes('Vigyl / Pricing'));
+    assert.ok(body.includes('Price shown at checkout'));
+    assert.ok(!body.includes(email!));
+  }
+  assert.equal(h.checkouts.length, 0);
+  assert.equal(h.priceRetrievals.length, 0);
+  await (await fetch(h.url + '/pricing')).text();
+  const cached = await postForm(h.url, 'pro', 'bad');
+  assertHtml(cached, 400);
+  assert.ok((await cached.text()).includes('USD 29.00 / month'));
+  assert.deepEqual(h.priceRetrievals, ['price_pro', 'price_team']);
+  assert.equal(h.checkouts.length, 0);
+});
+
+test('form checkout rejects non-HTTPS, malformed and credentialed URLs and Stripe failures', async t => {
+  const h = await setup(t);
+  for (const url of ['http://checkout.example.test/session', 'javascript:void(0)',
+    'https://user:password@checkout.example.test/session', 'not a URL', null]) {
+    h.setCheckoutUrl(url);
+    const response = await postForm(h.url, 'pro', 'owner@example.test');
+    assertHtml(response, 502);
+    assert.equal(response.headers.get('location'), null);
+    const body = await response.text();
+    assert.ok(body.includes('Checkout is not available right now. Nothing was charged.'));
+    assert.ok(body.includes('href="/pricing"'));
+  }
+  h.flags.failCheckout = true;
+  const failure = await postForm(h.url, 'team', 'owner@example.test');
+  assertHtml(failure, 502);
+  assert.ok((await failure.text()).includes('Checkout is not available right now. Nothing was charged.'));
+});
+
+test('oversized form checkout returns the existing 413 JSON response', async t => {
+  const h = await setup(t);
+  const response = await postForm(h.url, 'pro', 'x'.repeat(4096));
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: 'Request body too large' });
+  assert.equal(h.checkouts.length, 0);
+  assert.equal(h.priceRetrievals.length, 0);
+});
+
+test('non-form content types retain the original JSON checkout behavior', async t => {
+  const h = await setup(t);
+  h.setCheckoutUrl('http://checkout.example.test/session');
+  const response = await fetch(h.url + '/checkout', {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain' },
+    body: JSON.stringify({ plan: 'pro', email: 'owner@example.test' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'application/json');
+  assert.equal(await response.text(), '{"url":"http://checkout.example.test/session"}');
 });
