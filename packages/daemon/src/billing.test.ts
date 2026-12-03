@@ -30,6 +30,35 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(path.dirname(stateDir), { recursive: true, force: true }));
 
 describe('billing', () => {
+  it('uses effective-plan seat defaults and explicit paid seat counts', async () => {
+    const free = manager();
+    await free.init();
+    assert.equal(free.seatLimit(), 1);
+    for (const [plan, seats, expected] of [
+      ['free', 99, 1], ['pro', undefined, 1], ['pro', 3, 3],
+      ['team', undefined, 10], ['team', 20, 20],
+    ] as const) {
+      const billing = manager({ fetch: response({ ...GOOD, plan, seats }) });
+      await billing.init();
+      assert.equal((await billing.activateLicense(KEY)).success, true);
+      assert.equal(billing.seatLimit(), expected);
+    }
+  });
+
+  it('reduces the seat limit to one as soon as a paid license expires', async () => {
+    const billing = manager({ fetch: response({
+      ...GOOD, plan: 'team', seats: 20, validUntil: '2026-12-15T13:00:00Z',
+    }) });
+    await billing.init();
+    assert.equal((await billing.activateLicense(KEY)).success, true);
+    assert.equal(billing.seatLimit(), 20);
+    date = new Date('2026-12-15T13:00:00Z');
+    assert.equal(billing.seatLimit(), 1);
+    const restarted = manager({ fetch: async () => { throw new Error('unexpected fetch'); } });
+    await restarted.init();
+    assert.equal(restarted.seatLimit(), 1);
+  });
+
   it('starts free, enforces the limit, persists usage and reports UTC reset days', async () => {
     const billing = manager();
     await billing.init();

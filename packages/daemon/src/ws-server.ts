@@ -32,11 +32,12 @@
  *     listening on every interface by default.
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { createServer, type Server as HttpServer, type IncomingMessage } from 'node:http';
+import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { promises as fsp, readFileSync } from 'node:fs';
 import * as path from 'node:path';
 
 import { logger } from './logger';
+import type { TeamManager } from './team';
 import type { AgentState, AgentStateSource } from './agent-state';
 
 const NL = String.fromCharCode(10);
@@ -474,6 +475,33 @@ export interface WsServerOptions {
   keepaliveMs?: number;
   /** Test seam: supply devices instead of reading the file. */
   devices?: Map<string, AuthorizedDevice>;
+  /** Team invites (Month 4 Days 15-16). Without it, /invite and redemption are off. */
+  team?: TeamManager;
+}
+
+/** The one plain-HTTP route: a teammate trading an invite for device credentials. */
+export const REDEEM_PATH = '/invite/redeem';
+const MAX_REDEEM_BYTES = 2048;
+const REDEEM_WINDOW_MS = 10 * 60 * 1000;
+const MAX_REDEEMS_PER_WINDOW = 5;
+
+/** A request body up to `limit` bytes, or a rejection. */
+function readBody(request: IncomingMessage, limit: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    request.on('data', (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) {
+        reject(new Error('too large'));
+        request.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    request.on('error', reject);
+  });
 }
 
 interface Connected {
@@ -487,6 +515,7 @@ export class VigylWebSocketServer {
   private readonly devices: Map<string, AuthorizedDevice>;
   private readonly nonces = new NonceCache();
   private readonly clients = new Map<string, Connected>();
+  private readonly redeemAttempts = new Map<string, number[]>();
   private readonly keepaliveMs: number;
   private http?: HttpServer;
   private wss?: import('ws').WebSocketServer;
@@ -514,10 +543,8 @@ export class VigylWebSocketServer {
     if (this.http) throw new Error('WebSocket server already started');
     const { WebSocketServer } = await import('ws');
 
-    this.http = createServer((_request, response) => {
-      // Nothing is served over plain HTTP; this is a WebSocket endpoint.
-      response.writeHead(426, { 'content-type': 'text/plain' });
-      response.end('Upgrade required');
+    this.http = createServer((request, response) => {
+      void this.onHttp(request, response);
     });
 
     this.wss = new WebSocketServer({ server: this.http, maxPayload: MAX_MESSAGE_BYTES });
@@ -552,6 +579,96 @@ export class VigylWebSocketServer {
     const lan = lanBindingWarning(host);
     if (lan) logger.warn(lan, { host, port: actual });
     return actual;
+  }
+
+  /**
+   * /invite from an admin's device. The guide answered it only over a connection
+   * a new teammate can never open, and never created a device for them; here the
+   * token is redeemed at REDEEM_PATH, before authentication.
+   */
+  private sendInvite(socket: import('ws').WebSocket, id: string, deviceId: string): void {
+    const team = this.options.team;
+    if (!team) {
+      this.send(socket, { id, type: 'error', payload: { message: 'Team invites are not enabled on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    const result = team.createInvite(deviceId);
+    if (!result.ok) {
+      this.send(socket, { id, type: 'error', payload: { message: result.reason, data: { status: 'refused' } } });
+      return;
+    }
+    const message = [
+      'Invite created. It works once and expires ' + result.expiresAt + '.',
+      'Your teammate adds this server in the Vigyl app and pastes the token.',
+    ].join(String.fromCharCode(10));
+    this.send(socket, { id, type: 'success', payload: { message, data: { status: 'invite', token: result.token, expiresAt: result.expiresAt } } });
+  }
+
+  /** Five redemption attempts per address per ten minutes. */
+  private allowRedeemAttempt(address: string): boolean {
+    const now = Date.now();
+    const recent = (this.redeemAttempts.get(address) ?? []).filter((t) => now - t < REDEEM_WINDOW_MS);
+    if (recent.length >= MAX_REDEEMS_PER_WINDOW) {
+      this.redeemAttempts.set(address, recent);
+      return false;
+    }
+    recent.push(now);
+    this.redeemAttempts.set(address, recent);
+    return true;
+  }
+
+  /**
+   * Plain HTTP. Only POST REDEEM_PATH is served: it must work before a device
+   * has credentials. Single use and the 24 h expiry are TeamManager's; success
+   * creates real HMAC credentials with addDevice and adds them to the live
+   * device map, so the teammate can connect without a daemon restart. The
+   * secret is returned once, never cached, never logged.
+   */
+  private async onHttp(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const reply = (status: number, body: unknown): void => {
+      response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+      response.end(JSON.stringify(body));
+    };
+    const route = (request.url ?? '').split('?')[0];
+    if (route !== REDEEM_PATH) {
+      // Nothing else is served over plain HTTP; this is a WebSocket endpoint.
+      response.writeHead(426, { 'content-type': 'text/plain' });
+      response.end('Upgrade required');
+      return;
+    }
+    if (request.method !== 'POST') return reply(405, { error: 'Use POST.' });
+    const team = this.options.team;
+    if (!team) return reply(404, { error: 'Team invites are not enabled on this server.' });
+    if (!this.allowRedeemAttempt(request.socket.remoteAddress ?? 'unknown')) {
+      return reply(429, { error: 'Too many attempts. Wait a few minutes.' });
+    }
+
+    let body: { token?: unknown; name?: unknown };
+    try {
+      body = JSON.parse(await readBody(request, MAX_REDEEM_BYTES)) as { token?: unknown; name?: unknown };
+    } catch {
+      return reply(400, { error: 'Send JSON: { token, name }.' });
+    }
+    if (typeof body !== 'object' || body === null || typeof body.token !== 'string' || typeof body.name !== 'string') {
+      return reply(400, { error: 'Send JSON: { token, name }.' });
+    }
+
+    let created: AuthorizedDevice | undefined;
+    try {
+      const name = body.name;
+      const result = await team.redeemInvite(body.token, name, async () => {
+        created = await addDevice(this.options.workspaceRoot, name.trim());
+        this.devices.set(created.deviceId, created);
+        return { deviceId: created.deviceId };
+      });
+      if (!result.ok) return reply(400, { error: result.reason });
+      if (!created) return reply(500, { error: 'Could not redeem the invite.' });
+      logger.info('Invite redeemed', { deviceId: created.deviceId });
+      return reply(200, { deviceId: created.deviceId, secret: created.secret });
+    } catch {
+      logger.warn('Invite redemption failed');
+      return reply(500, { error: 'Could not redeem the invite.' });
+    }
   }
 
   async stop(): Promise<void> {
@@ -598,6 +715,7 @@ export class VigylWebSocketServer {
     this.clients.set(key, client);
 
     logger.info('Device connected', { deviceId: auth.device.deviceId, label: auth.device.label });
+    this.options.team?.touch(auth.device.deviceId);
     this.send(socket, {
       id: 'system',
       type: 'hello',
@@ -646,6 +764,11 @@ export class VigylWebSocketServer {
     const owner = { owner: client.deviceId };
 
     try {
+      if (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/invite') {
+        this.sendInvite(client.socket, message.id, client.deviceId);
+        return;
+      }
+
       if (message.type === 'command') {
         const result = await this.daemon.handleCommand(message.payload.text ?? '', onProgress, owner);
         this.send(client.socket, toEvent(message.id, result));

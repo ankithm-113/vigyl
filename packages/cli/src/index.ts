@@ -150,6 +150,36 @@ license
     finish(await licenseActivate(key));
   });
 
+// Manage the team for the configured workspace.
+const team = program
+  .command('team')
+  .description('Manage team members and invites');
+
+team
+  .command('status')
+  .description('Show the current plan, seats, members and pending invites')
+  .action(async () => {
+    const { teamStatus } = await import('./commands/team');
+    finish(await teamStatus());
+  });
+
+team
+  .command('invite')
+  .description('Create a single-use invite (shown once)')
+  .action(async () => {
+    const { teamInvite } = await import('./commands/team');
+    finish(await teamInvite());
+  });
+
+team
+  .command('remove')
+  .description('Revoke a device and remove its team membership')
+  .argument('<deviceId>', 'the id from vigyl team status')
+  .action(async (deviceId: string) => {
+    const { teamRemove } = await import('./commands/team');
+    finish(await teamRemove(deviceId));
+  });
+
 // `vigyl slm ...` — the local model that classifies failures without a cloud
 // call. Month 2 week 1; nothing depends on it yet.
 const slm = program

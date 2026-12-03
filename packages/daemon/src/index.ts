@@ -272,3 +272,13 @@ export {
   type UsageRecord,
   type UsageSummary,
 } from './billing';
+
+export {
+  TeamManager,
+  type InviteCreated,
+  type InviteResult,
+  type RedeemResult,
+  type TeamManagerOptions,
+  type TeamMember,
+  type TeamRole,
+} from './team';
