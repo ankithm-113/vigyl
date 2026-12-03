@@ -81,7 +81,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       pid: process.pid,
       startedAt: Date.now(),
       workspaceRoot: config.workspace_root,
-      version: '0.3.0',
+      version: '0.4.0',
     },
     cwd,
   );

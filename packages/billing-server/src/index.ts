@@ -108,6 +108,10 @@ export function createServer(deps: Dependencies) {
           success_url: config.publicUrl + '/activated?session_id={CHECKOUT_SESSION_ID}',
           cancel_url: config.publicUrl + '/pricing',
           metadata: { plan: body.plan },
+          // Without this Stripe Checkout shows no promotion-code field, so the
+          // waitlist code (WAITLIST40) could never be entered (found writing
+          // the Week 4 campaign). Which codes exist is still Stripe's to say.
+          allow_promotion_codes: true,
         });
         if (!session.url) throw new Error();
         json(response, 200, { url: session.url });

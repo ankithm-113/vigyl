@@ -829,3 +829,256 @@ TestFlight and Google Play distribution are separate from building.
 Update this last answer if distribution actually goes live; use the verified
 link and say whether it is a testing track or a public store release.
 
+# v0.4.0 launch copy
+
+**Post only when all four v0.4.0 npm packages and the GitHub release are live, the billing server is deployed and checkout has passed test-mode and live checks, the Pro/Team prices and pricing page are live, and a tested Android build has a working download link.**
+
+Keep the early-beta caveats. The four new integrations were tested against
+the documented APIs offline; do not describe them as live-tested until the
+real-token checks pass. Start with X, then the Hacker News follow-up, then
+Reddit. Replace placeholders with working links; remove any unavailable store
+line and identify a Play testing track as such. Keep the waitlist offer in
+[docs/WAITLIST_CAMPAIGN.md](docs/WAITLIST_CAMPAIGN.md), with its separate
+sending prerequisites and consent checks.
+
+**Links:**
+
+- repo: https://github.com/ankithm-113/vigyl
+- release notes: [release URL]
+- pricing: [pricing page URL]
+- build guide: https://github.com/ankithm-113/vigyl/blob/main/docs/BUILDING-THE-APP.md
+- demo: [demo link]
+- Android sideload: [APK link]
+- Google Play testing (if available): [Play Store link]
+
+---
+
+## 1. X / Twitter - thread of 5
+
+Post 1 - attach a screen recording of the new features:
+
+```
+Vigyl v0.4.0: billing, four new cloud integrations and team invites.
+
+Four months of building, four public npm packages, one self-hosted product.
+
+Still early beta. AGPL-3.0.
+```
+
+Post 2:
+
+```
+Free: 100 commands/month by default, one device seat. The daemon enforces it.
+
+Pro and Team unlock unlimited commands with a licence key. Default seats: Pro 1, Team 10.
+
+Plans: [pricing page URL]
+```
+
+Post 3:
+
+```
+Seven MCP integrations now: Firebase, GitHub, Postgres, Vercel, Railway, Supabase and AWS CloudWatch.
+
+Writes need approval. Supabase SQL and CloudWatch are read-only. The four new integrations were tested offline; live-token checks are pending.
+```
+
+Post 4:
+
+```
+Invite a teammate with a one-time token (24h expiry). Removing a device revokes its credentials. The app shows last seen, not live online status.
+
+Device auth is signed with HMAC; the LAN connection is not TLS. Use trusted Wi-Fi or a VPN.
+```
+
+Post 5:
+
+```
+npm install -g @vigylx/cli
+vigyl init
+vigyl start
+
+Try the Android app:
+[APK link]
+[Play Store link]
+
+Code: https://github.com/ankithm-113/vigyl
+```
+
+---
+
+## 2. Hacker News - follow-up
+
+Default: post a follow-up in the original launch discussion rather than a
+second Show HN. Only make another Show HN if Ankith decides otherwise.
+Check the current submission rules before posting.
+
+**Title (if a separate follow-up is appropriate):**
+
+```
+Vigyl v0.4.0: billing, seven MCP integrations and team invites
+```
+
+**Body / follow-up comment:**
+
+```
+Four months into building Vigyl, I've added the first billing limits and a
+way for teammates to connect to the same self-hosted daemon.
+
+The original idea is unchanged: a phone interface for commands in plain
+English, with the daemon running on your own machine.
+
+Free now has a monthly command limit (100 by default) and one device seat.
+Pro and Team unlock unlimited commands with a validated licence key. There
+is no server-count limit or paid-only MCP integration. The Android app has
+a dismissible paywall when the free limit is reached.
+
+Vercel, Railway, Supabase and AWS CloudWatch join Firebase, GitHub and
+Postgres. The new four were tested against the documented APIs offline;
+real-token checks are still pending. Writes need approval, environment
+variable values are not returned by Vercel, and Supabase SQL and CloudWatch
+are read-only.
+
+Team invitations are one-time tokens that expire after 24 hours. The team
+screen shows last seen rather than pretending to know who is online.
+Removing a device revokes its credentials and disconnects it.
+
+The daemon classifies failures with its own precise fast-path rules (nine
+failure types plus unknown). The optional local model package is not the
+default: our benchmark measured the small models at about 36% accuracy
+and 10-50 seconds per call.
+
+This is still an early beta: HMAC authenticates devices, but the app's LAN
+connection is not encrypted. Use a trusted network or VPN.
+
+Repo (AGPL-3.0): https://github.com/ankithm-113/vigyl
+Release: [release URL]
+Plans: [pricing page URL]
+Android: [APK link]
+Google Play testing: [Play Store link]
+
+I'd like to hear whether the command and seat limits make sense for small
+teams, and what you would want verified before using the new integrations.
+
+- Ankith
+```
+
+---
+
+## 3. Reddit - r/selfhosted
+
+Check the current posting rules, including early-beta and self-promotion
+rules. Hold the draft if it does not fit.
+
+**Title:**
+
+```
+Vigyl v0.4.0: team invites and seven integrations for a self-hosted daemon
+```
+
+**Body:**
+
+```
+I've been building Vigyl, a self-hosted daemon for commands from a phone.
+This release adds teams, four cloud integrations and the first paid plans.
+
+The daemon enforces a free allowance of 100 commands a month by default,
+with one device seat. Pro and Team unlock unlimited commands; other
+features, including the integrations, are not gated by plan. The daemon
+runs on your machine, and licence activation uses a separate billing
+server over HTTPS.
+
+Vercel can list deployments and environment variable names (not values),
+Railway can show services and deployments, Supabase can run read-only SQL,
+and CloudWatch can show alarms, metrics and logs. Firebase, GitHub and
+Postgres were already there. Writes need approval. The four new servers
+have offline tests against the documented APIs; live checks are pending.
+
+For teams, a one-time invite expires after 24 hours. There are admin and
+member roles. Removing a device revokes its credentials and ends its
+connection. The team view shows last seen, not online status.
+
+The code is AGPL-3.0. It's early beta, and the app-to-daemon connection
+still uses plain WebSocket with HMAC device authentication. There is no
+TLS yet, so it's for trusted networks or a VPN.
+
+Repo: https://github.com/ankithm-113/vigyl
+Release: [release URL]
+Android APK: [APK link]
+Google Play testing: [Play Store link]
+Plans: [pricing page URL]
+
+For those of you running services at home: what would you need to see
+before letting a teammate connect to your daemon?
+```
+
+---
+
+## 4. Answers to have ready
+
+**"What exactly is limited on Free?"**
+
+```
+100 commands per month by default (configurable in billing.free_command_limit)
+and one device seat. The allowance resets monthly; an approval for an
+already-counted command and a busy refusal do not consume another command.
+Pro/Team unlock unlimited commands. Pro defaults to one seat, Team to ten,
+but the licence determines the number. Pending invites count against seats.
+There is no server-count limit, MCP gating or plan-specific dashboard.
+```
+
+**"How do I pay or activate a licence?"**
+
+```
+See [pricing page URL] for current prices. The app has a dismissible plans
+screen; Servers -> PLANS opens it even if you haven't hit the free limit.
+Use vigyl license status and vigyl license activate <key>. The daemon
+validates the key against the billing server over HTTPS only.
+```
+
+**"Are the new integrations live-tested?"**
+
+```
+They were tested against the documented APIs offline. Live checks with
+real tokens are still pending. All tool results are fenced as untrusted
+data. Vercel redeploy, Railway deploy, GitHub workflow triggers and issue
+creation need approval. Supabase SQL and CloudWatch are read-only; the
+CloudWatch least-privilege IAM policy is in docs/CONFIGURATION.md.
+```
+
+**"Is team access secure?"**
+
+```
+Invites are one-time, expire after 24 hours and are stored only as hashes.
+Redeeming one issues HMAC device credentials. Members cannot invite or
+remove other devices, the last admin cannot be removed, and removal revokes
+the credentials and drops the connection. This is authentication, not
+transport encryption. There is no TLS on the LAN connection; the app asks
+for consent per host and before sending an invite over plain HTTP. Use a
+trusted network or VPN, not the public internet.
+```
+
+**"Does a local model classify failures?"**
+
+```
+Not by default. Classification uses the daemon's fast-path rules matching
+specific error strings: nine failure types plus unknown. Our benchmark
+measured the small local models at about 36% accuracy, taking 10-50 seconds
+per call. @vigylx/slm is optional. See docs/SLM-BENCHMARK.md.
+```
+
+**"Which package do I install, and where is the app?"**
+
+```
+Run npm install -g @vigylx/cli, then vigyl init and vigyl start.
+@vigylx/daemon is a library; @vigylx/slm and @vigylx/mcp-servers are also
+public npm packages. @vigylx/billing-server is private, not on npm.
+
+Android is the store path: use [APK link] or [Play Store link] if available.
+The Play link is for testing unless a public release has actually gone live.
+iPhone testing is via Expo Go from source only. There is no native iPhone
+distribution build.
+```
+
+Update download answers only after the build and its distribution link are
+verified. The APK and Play internal testing are pending at drafting time.

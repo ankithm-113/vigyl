@@ -27,7 +27,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-aws';
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 interface Client<Command> {
   send(command: Command): Promise<unknown>;

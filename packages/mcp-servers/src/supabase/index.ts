@@ -22,7 +22,7 @@ export type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-supabase';
-const VERSION = '0.3.0';
+const VERSION = '0.4.0';
 
 export interface SupabaseConfig {
   token: string;

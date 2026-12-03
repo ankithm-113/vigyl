@@ -457,7 +457,7 @@ async function defaultClientFactory(config: McpServerConfig): Promise<McpClientL
     stderr: 'pipe',
   });
 
-  const client = new Client({ name: 'vigyl-daemon', version: '0.3.0' }, { capabilities: {} });
+  const client = new Client({ name: 'vigyl-daemon', version: '0.4.0' }, { capabilities: {} });
   await client.connect(transport);
   return client;
 }
