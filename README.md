@@ -1,10 +1,12 @@
 # Vigyl
 
-**Control your server from Telegram, in plain English.**
+**A mobile-first AI SRE. Your infrastructure, in your pocket.**
 
-Send your bot "run the test suite" and it runs. Send "deploy to staging" and it
-deploys. If a build fails, Vigyl reads the error, tries to fix it, and runs it
-again — and asks you first before anything destructive.
+Four agents run on your own server, and you command them in plain English from
+the Vigyl app on your phone. Type "run the test suite" and it runs. Type "deploy
+to staging" and it deploys. If a build fails, Vigyl reads the error, tries to
+fix it, and runs it again — and anything destructive waits for your approval,
+behind your fingerprint or Face ID. (Telegram also works, as a second way in.)
 
 ![Vigyl healing a failing test suite from Telegram](https://raw.githubusercontent.com/ankithm-113/vigyl/main/docs/demo.gif)
 
