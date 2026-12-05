@@ -2,34 +2,45 @@
 
 **A mobile-first AI SRE. Your infrastructure, in your pocket.**
 
-Four agents run on your own server, and you command them in plain English from
-the Vigyl app on your phone. Type "run the test suite" and it runs. Type "deploy
-to staging" and it deploys. If a build fails, Vigyl reads the error, tries to
-fix it, and runs it again — and anything destructive waits for your approval,
-behind your fingerprint or Face ID. (Telegram also works, as a second way in.)
-
-![Vigyl healing a failing test suite from Telegram](https://raw.githubusercontent.com/ankithm-113/vigyl/main/docs/demo.gif)
-
-*A real run: the test fails, Vigyl patches `sum.js`, the re-run passes — six seconds, unedited.*
+Four AI agents run on your own server, and you command them in plain English
+from the Vigyl app on your phone. Type "run the test suite" and it runs. Type
+"deploy to staging" and it deploys. If a build fails, Vigyl reads the error,
+fixes the file and runs it again. Anything destructive waits for your approval,
+behind your fingerprint or Face ID.
 
 ```
-you  ▸ run the build
-bot  ▸ 🧠 Working out what to run...
-     ▸ ▶ Running (attempt 1/4): npm run build
-     ▸ ✗ Failed (exit 1) — build_error: src/app.ts(12,5): error TS2304
-     ▸ 🔧 Asking the model for a fix...
-     ▸ ✍ Patched src/app.ts: added the missing import
-     ▸ ▶ Running (attempt 2/4): npm run build
-     ▸ ✅ Done — succeeded on attempt 2 after self-healing.
+you    ▸ run the build
+vigyl  ▸ ▶ Running (attempt 1/4): npm run build
+       ▸ ✗ Failed (exit 1) — build_error: src/app.ts(12,5): error TS2304
+       ▸ 🔧 Asking the model for a fix...
+       ▸ ✍ Patched src/app.ts: added the missing import
+       ▸ ▶ Running (attempt 2/4): npm run build
+       ▸ ✅ Done — succeeded on attempt 2 after self-healing.
 ```
 
 ---
 
 ## Status
 
-**v0.1.0 — early beta.** Built and tested, but young. Read
-[What is not proven yet](#what-is-not-proven-yet) before pointing it at
-anything you care about.
+**v0.4.0, early beta, in active development (build month 5).** Built and
+tested, but young. Read [What is not proven yet](#what-is-not-proven-yet)
+before pointing it at anything you care about.
+
+What works today:
+
+- **The app (Android, iPhone via Expo Go):** a command bar with live output,
+  approvals on the phone, your command history, several servers in one app,
+  and a live view of what each agent is doing.
+- **Four agents** on your server: Supervisor (works out what to run), Machine
+  Peer (runs it in a real terminal), Monitor (classifies failures) and MCP Guy
+  (talks to your cloud services).
+- **Self-healing builds:** up to 3 fix-and-retry attempts on a failure.
+- **Seven cloud integrations:** GitHub, Firebase, Postgres, Vercel, Railway,
+  Supabase and AWS CloudWatch. Write actions need approval.
+- **Plans:** Free (100 commands a month), Pro and Team.
+
+*Vigyl started as a Telegram bot to prove the loop worked. The app is the
+product; the bot is still there for testing.*
 
 ---
 
@@ -53,112 +64,76 @@ irm https://raw.githubusercontent.com/ankithm-113/vigyl/main/scripts/install.ps1
 
 Requires **Node 20 or newer**. Works on Linux, macOS and Windows.
 
-## Set up (about five minutes)
+## Set up
 
-**1. Make a Telegram bot.** Message [@BotFather](https://t.me/BotFather), send
-`/newbot`, follow the prompts, copy the token it gives you.
-
-**2. Get an OpenAI API key** from
-[platform.openai.com/api-keys](https://platform.openai.com/api-keys). Vigyl uses
-`gpt-4o-mini` by default; a typical command costs well under a cent.
-(Anthropic is also supported — see [Choosing a model](#choosing-a-model).)
-
-**3. Run the wizard** in the project you want to control:
+**1. Run the wizard** in the project you want to control:
 
 ```bash
 cd ~/my-project
 vigyl init
 ```
 
-It validates both credentials against the live services before writing
-anything, then waits for you to message your bot so it can learn which chat to
-trust.
+It asks for an OpenAI API key (Anthropic also works; see
+[Choosing a model](#choosing-a-model)) and checks it against the live service
+before writing anything. Today it also asks for a test bot token; see
+[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
-**4. Start it:**
+**2. Turn on the app connection** in `vigyl.config.json` (`"ws": { "enabled":
+true }`) and add your phone:
+
+```bash
+vigyl device add "my phone"
+```
+
+It prints a device ID and a secret, shown once. Anyone holding the secret can
+run commands on this machine, so keep it to yourself.
+
+**3. Start it:**
 
 ```bash
 vigyl start
 ```
 
-Now message your bot.
-
-### No terminal? (CI, containers, agents)
-
-```bash
-export OPENAI_API_KEY=sk-...
-export TELEGRAM_BOT_TOKEN=123456:ABC...
-vigyl init --non-interactive
-```
+**4. Open the app**, tap **SERVERS → ADD SERVER**, and enter the host, port
+`8472`, the device ID and the secret. Full walkthrough:
+[docs/PHONE-TEST.md](docs/PHONE-TEST.md).
 
 ## Commands
-
-### Terminal
 
 | Command | What it does |
 |---|---|
 | `vigyl init` | Setup wizard with live credential checks |
 | `vigyl doctor` | Check everything, including live credentials |
-| `vigyl start` | Start the daemon in the background |
-| `vigyl start -f` | Run in the foreground |
-| `vigyl stop` | Stop the daemon |
-| `vigyl status` | Is it running? |
-| `vigyl logs -n 100` | Recent daemon log lines |
-| `vigyl logs -f` | Follow the log until Ctrl+C |
+| `vigyl device add\|list\|revoke` | Manage the phones allowed to connect |
+| `vigyl start` / `stop` / `status` | Run, stop or check the daemon |
+| `vigyl logs -f` | Follow the daemon log |
+| `vigyl license status\|activate` | Plan, usage and licence keys |
 
-`vigyl doctor` is the fastest way to find out why something is not working:
-
-```
-Vigyl doctor
-
-  ✓ Node version               Node 24.13.1
-  ✓ Shell                      Commands will run through bash
-  ✓ PTY support                node-pty is loadable
-  ✓ Config file                Loaded and valid
-  ✓ Workspace writable         /home/you/my-project
-  ✓ Authorized chats           1 chat(s) authorized
-  ✓ OpenAI key                 Key valid; gpt-4o-mini is available.
-  ✓ Telegram token             Connected to @your_bot.
-  ✓ Command parsing            Parsed a test request into: tail -n 20 logs/app.log
-
-  Everything checks out. Vigyl is ready.
-```
-
-### Telegram
-
-| Command | What it does |
-|---|---|
-| *(plain English)* | Run a command |
-| `/status` | Daemon status |
-| `/history` | Recent commands |
-| `/repeat` | Run the last command again |
-| `/logs` | Full output of your last command |
-| `/logs <id>` | Full output of a specific command |
-| `/monitor on\|off\|status` | Health alerts for this chat |
-| `/help` | Command reference |
+`vigyl doctor` is the fastest way to find out why something is not working.
 
 ## How it works
 
 ```
-Telegram ──▶ bot.ts ──▶ daemon.ts ──▶ supervisor.ts ──▶ llm.ts (OpenAI / Anthropic)
-                          │                              (what should run?)
-                          ├──▶ hitl.ts       approval gate
-                          ├──▶ security.ts   path sandbox + command policy
-                          └──▶ self-heal.ts ──▶ executor.ts ──▶ your shell
-                                     │              │
-                                     │              └──▶ monitor.ts (classify failure)
-                                     └──▶ supervisor.ts (propose a patch)
+Vigyl app ──▶ daemon ──▶ Supervisor ──▶ model (OpenAI / Anthropic)
+                │                       (what should run?)
+                ├──▶ approval gate      (your fingerprint for anything destructive)
+                ├──▶ security           path sandbox + command policy
+                ├──▶ MCP Guy            your cloud services
+                └──▶ self-heal ──▶ Machine Peer ──▶ your shell
+                         │                │
+                         │                └──▶ Monitor (classify the failure)
+                         └──▶ Supervisor (propose a patch)
 ```
 
-1. Your message goes to the model (gpt-4o-mini by default), which turns it into
-   one shell command, returned as schema-validated structured output.
+1. Your message goes to the model, which turns it into one shell command,
+   returned as schema-validated structured output.
 2. The command is checked against the security policy and the approval rules.
-3. Anything destructive comes back to you with Approve / Deny buttons.
-4. Otherwise it runs in a real PTY, confined to your workspace.
-5. On failure, the output is classified and — when it is the kind of failure a
-   file edit can fix — the model is shown the failing file plus the local files
-   it imports (up to 3 hops) and proposes a patch. The patch may only target a
-   file it was shown in full, and is validated against the sandbox before it is
-   written. Then the command runs again, up to 3 retries.
+3. Anything destructive comes to your phone for approval.
+4. Otherwise it runs in a real terminal session, confined to your workspace.
+5. On failure, the output is classified and, when a file edit can fix it, the
+   model sees the failing file plus the local files it imports and proposes a
+   patch. The patch is validated against the sandbox before it is written, and
+   the command runs again, up to 3 retries.
 
 ## Safety
 
@@ -187,7 +162,7 @@ full reference in **[docs/CONFIGURATION.md](docs/CONFIGURATION.md)**.
 ```jsonc
 {
   "workspace_root": "/home/you/my-project",
-  "telegram": { "bot_token": "…", "allowed_chat_ids": [12345678] },
+  "ws": { "enabled": true, "port": 8472, "host": "127.0.0.1" },
   "provider": "openai",
   "openai": { "api_key": "…", "model": "gpt-4o-mini" },
   "hitl": {
@@ -212,24 +187,21 @@ model for whichever provider is active. Details in
 
 ## What is not proven yet
 
-Being straight with you, because this is v0.1.0 and it runs commands on your
-server:
+Being straight with you, because it runs commands on your server:
 
-- **Live testing so far is one developer's sandbox.** The full Telegram →
-  model → command → self-heal loop has been run end to end against
-  `gpt-4o-mini`: it healed a TypeScript error, a failing test and a bug two
-  imports deep, refused to patch a missing dependency, and held a production
-  deploy for approval. That is a handful of scenarios, not real-world mileage.
-- **Anthropic is supported but has never been run against a live key.** It
-  shares the provider interface and has unit tests; only OpenAI has been live.
+- **Real-world mileage is small.** The self-heal loop has been run end to end
+  against `gpt-4o-mini` on real failures (a TypeScript error, a failing test, a
+  bug two imports deep) and the app has passed a full phone test, but this is
+  early software used by a handful of people.
+- **The app connects over your own network.** The connection is plain `ws://`
+  on a trusted LAN or a VPN such as Tailscale; it is not encrypted. See
+  [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+- **The app is not in the stores yet.** Install the Android build from source
+  ([docs/BUILDING-THE-APP.md](docs/BUILDING-THE-APP.md)); iPhone works through
+  Expo Go.
 - **Self-heal edits one file per attempt**, and only files under 60 KB that it
-  was shown in full. Bugs that need coordinated edits across files will stop
-  after a few attempts rather than be fixed.
-- **pwsh and POSIX shell paths are written but lightly exercised.** Development
-  was on Windows with cmd.exe.
-
-Known limitations: one workspace per daemon, Telegram only, and no persistent
-conversation memory beyond the last few turns.
+  was shown in full.
+- **Anthropic is supported but only OpenAI has been run live.**
 
 ## Troubleshooting
 
