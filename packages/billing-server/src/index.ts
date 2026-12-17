@@ -4,6 +4,7 @@ import nodemailer from 'nodemailer';
 import { annualPrice, loadConfig, type Billing } from './config';
 import { byHash, openDatabase, type PaidPlan } from './db';
 import { hashKey, isLicenseKey } from './keys';
+import { createAdminHandler } from './admin';
 import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
 import { activatedPage, checkoutFailurePage, createPriceCache, html, pricingPage } from './pages';
 
@@ -58,6 +59,7 @@ export function createServer(deps: Dependencies) {
   const handleWebhook = createWebhookHandler(deps);
   const { config, db, stripe, clock } = deps;
   const prices = createPriceCache(deps);
+  const handleAdmin = createAdminHandler(deps, json);
 
   async function checkoutSession(plan: PaidPlan, email: string, price: string, billing: Billing): Promise<string> {
     const session = await stripe.checkout.sessions.create({
@@ -106,6 +108,10 @@ export function createServer(deps: Dependencies) {
         return;
       }
       if (request.method === 'GET') {
+        if (handleAdmin && path?.split('?', 1)[0] === '/admin/metrics') {
+          handleAdmin(request, response);
+          return;
+        }
         let pathname: string | undefined;
         try {
           pathname = new URL(path ?? '', 'http://x').pathname;

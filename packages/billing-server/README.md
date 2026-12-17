@@ -10,7 +10,7 @@ Required: STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_PRO, STRIPE_PRI
 LICENSE_KEY_SECRET, SMTP_HOST, SMTP_USER, SMTP_PASS.
 
 Optional: SMTP_PORT, MAIL_FROM, PUBLIC_URL, DB_PATH, PORT, STRIPE_PRICE_PRO_ANNUAL,
-STRIPE_PRICE_TEAM_ANNUAL, WEB_ORIGINS.
+STRIPE_PRICE_TEAM_ANNUAL, WEB_ORIGINS, ADMIN_KEY.
 
 Prices are never in this code. Every STRIPE_PRICE_* value is a Stripe price id
 (price_...); the amount, currency and interval shown on /pricing are read from
@@ -61,6 +61,27 @@ allowed.
 
 Keep LICENSE_KEY_SECRET stable and securely backed up; changing it prevents re-deriving existing licence keys.
 SQLite stores only the hashes, not usable keys. Back up the database separately.
+
+## Admin metrics
+
+Set `ADMIN_KEY` in the server's secret store to at least 32 random characters
+(generated with `openssl rand -base64 48`, for example) and restart the server.
+A missing or short key leaves the route disabled (404). With the same key in
+your shell, pass the header over HTTPS via standard input to keep it out of curl's
+command-line arguments.
+
+```sh
+echo "Authorization: Bearer $ADMIN_KEY" | curl -fsS -H @- https://billing.vigyl.dev/admin/metrics
+```
+
+The JSON contains a UTC timestamp and aggregate counts only, with no customer data.
+It covers active and inactive licences, active licences and seats per plan, expiries
+in the next seven days, new licences in the last 30 days and Stripe events in the
+last 24 hours. Check `email_not_sent` for active licences that need email follow-up.
+Revenue is in the Stripe dashboard.
+
+Ten failed attempts within a minute block all clients for one minute. A 429
+response gives the remaining wait in seconds in `Retry-After`.
 
 ## Local run
 

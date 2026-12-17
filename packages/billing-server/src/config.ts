@@ -7,6 +7,7 @@ export interface Config {
   stripePriceProAnnual?: string;
   stripePriceTeamAnnual?: string;
   licenseKeySecret: string;
+  adminKey?: string;
   smtpHost: string;
   smtpPort: number;
   smtpUser: string;
@@ -60,6 +61,10 @@ export function parseWebOrigins(value: string | undefined): { origins: string[];
   return { origins, ignored };
 }
 
+export function isValidAdminKey(key: string | undefined): key is string {
+  return key !== undefined && key.trim().length >= 32;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   function required(name: string, fallback?: string): string {
     const value = env[name] ?? fallback;
@@ -105,6 +110,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('Invalid Stripe prices: each STRIPE_PRICE_* must be a different price id');
   }
 
+  let adminKey = optional('ADMIN_KEY');
+  if (env.ADMIN_KEY !== undefined && !isValidAdminKey(adminKey)) {
+    console.warn('Admin metrics disabled: ADMIN_KEY must be at least 32 characters');
+    adminKey = undefined;
+  }
+
   const web = parseWebOrigins(env.WEB_ORIGINS);
   if (web.ignored) {
     console.warn('Ignoring ' + web.ignored + ' invalid WEB_ORIGINS entr' + (web.ignored === 1 ? 'y' : 'ies') +
@@ -119,6 +130,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(prices[2] ? { stripePriceProAnnual: prices[2] } : {}),
     ...(prices[3] ? { stripePriceTeamAnnual: prices[3] } : {}),
     licenseKeySecret,
+    ...(adminKey ? { adminKey } : {}),
     smtpHost: required('SMTP_HOST'),
     smtpPort: port('SMTP_PORT', '587'),
     smtpUser: required('SMTP_USER'),
