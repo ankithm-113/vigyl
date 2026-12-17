@@ -20,7 +20,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-datadog';
-const VERSION = '0.4.0';
+const VERSION = '0.5.0';
 const NL = String.fromCharCode(10);
 
 /**

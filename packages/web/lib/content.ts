@@ -9,7 +9,7 @@
 
 export const REPO_URL = 'https://github.com/ankithm-113/vigyl';
 export const NPM_URL = 'https://www.npmjs.com/package/@vigylx/cli';
-export const VERSION = '0.4.0';
+export const VERSION = '0.5.0';
 
 export interface Link {
   label: string;
