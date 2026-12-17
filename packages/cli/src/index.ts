@@ -189,6 +189,38 @@ team
     finish(await teamRemove(deviceId));
   });
 
+// `vigyl slack ...` — settings for the Slack interface. Tokens go to .env;
+// only the members in slack.allowed_user_ids can command.
+const slack = program
+  .command('slack')
+  .description('Set up, check or turn off the Slack interface');
+
+slack
+  .command('status')
+  .description('Show the Slack settings (tokens masked)')
+  .option('--check', "check both tokens live with Slack's API")
+  .action(async (options: { check?: boolean }) => {
+    const { slackStatus } = await import('./commands/slack');
+    finish(await slackStatus(options));
+  });
+
+slack
+  .command('connect')
+  .description('Guided setup: checks the tokens, saves them to .env and the allow-list to vigyl.config.json')
+  .action(async () => {
+    const { slackConnect } = await import('./commands/slack');
+    finish(await slackConnect());
+  });
+
+slack
+  .command('disconnect')
+  .description('Turn Slack off in vigyl.config.json; optionally remove the tokens from .env')
+  .option('--remove-tokens', 'remove SLACK_BOT_TOKEN and SLACK_APP_TOKEN from .env without asking')
+  .action(async (options: { removeTokens?: boolean }) => {
+    const { slackDisconnect } = await import('./commands/slack');
+    finish(await slackDisconnect(options));
+  });
+
 // `vigyl slm ...` — the local model that classifies failures without a cloud
 // call. Month 2 week 1; nothing depends on it yet.
 const slm = program

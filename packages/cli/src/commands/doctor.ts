@@ -27,6 +27,7 @@ import {
   type VigylConfig,
 } from '@vigylx/daemon';
 import { serviceState } from '../service';
+import { slackDoctorOutcome } from './slack';
 
 export type Verdict = 'pass' | 'warn' | 'fail';
 
@@ -169,8 +170,10 @@ export async function doctor(options: DoctorOptions = {}): Promise<number> {
     add('Daemon', daemonState());
 
     if (options.offline === true) {
+      add('Slack', await slackDoctorOutcome(config.slack, { offline: true }));
       console.log(chalk.gray('\n  Skipping live credential checks (--offline).'));
     } else {
+      add('Slack', await slackDoctorOutcome(config.slack));
       const llm = resolveLlm(config);
       const label = llm.provider === 'openai' ? 'OpenAI key' : 'Anthropic key';
       add(label, fromCheck(await checkLlmKey(llm)));
