@@ -65,7 +65,7 @@ const ALLOWED_HOSTS = new Set(['github.com', 'billing.vigyl.dev', 'www.npmjs.com
 
 test('every external link is https and on the allowlist', () => {
   const external = strings(content).filter((s) => s.includes('://'));
-  external.push(...hrefs(content).filter((h) => !h.startsWith('#')));
+  external.push(...hrefs(content).filter((h) => !h.startsWith('#') && !isInternal(h)));
   external.push(billingUrl(content.plans.pricingPath));
   assert.ok(external.length >= 3);
   for (const link of external) {
@@ -76,17 +76,46 @@ test('every external link is https and on the allowlist', () => {
   assert.equal(billingUrl(content.plans.pricingPath), `${DEFAULT_BILLING_URL}/pricing`);
 });
 
-test('internal links are in-page anchors only (no /docs, /privacy and friends)', () => {
+/** Root-relative links to pages this site actually has. */
+const ROUTES = ['/', '/activate'];
+
+function isInternal(href: string): boolean {
+  return href.startsWith('/') && !href.startsWith('//');
+}
+
+test('internal links point only at pages that exist (no /docs, /privacy and friends)', () => {
   for (const href of hrefs(content)) {
     if (href.startsWith('#')) continue;
-    assert.ok(href.startsWith('https://'), `${href} is neither an anchor nor an https link`);
+    if (isInternal(href)) {
+      const path = href.split('#')[0] ?? '';
+      assert.ok(ROUTES.includes(path), `${href} is not a page on this site`);
+      continue;
+    }
+    assert.ok(href.startsWith('https://'), `${href} is neither internal nor an https link`);
   }
-  for (const missing of ['/docs', '/changelog', '/privacy', '/terms', '/dashboard', '/activate']) {
+  for (const missing of ['/docs', '/changelog', '/privacy', '/terms', '/dashboard']) {
     assert.ok(!hrefs(content).some((h) => h.startsWith(missing)), `links to ${missing}`);
   }
   for (const missing of ['twitter.com', 'x.com/', 'discord']) {
     assert.ok(!serialised.toLowerCase().includes(missing), `mentions ${missing}`);
   }
+});
+
+test('the nav links the licence check', () => {
+  assert.ok(content.nav.anchors.some((a) => a.label === 'licence' && a.href === '/activate'));
+});
+
+test('the licence page shows no usage counts: the billing server does not know them', () => {
+  const page = JSON.stringify(content.activate).toLowerCase();
+  for (const phrase of ['commands used', 'used this month', 'remaining', 'quota']) {
+    assert.ok(!page.includes(phrase), `licence page mentions ${phrase}`);
+  }
+  assert.equal(content.activate.result.usageCommand, 'vigyl license status');
+});
+
+test('the licence errors do not guess why a key is not valid', () => {
+  assert.ok(content.activate.errors.invalid.includes('may be'));
+  assert.equal(content.activate.errors.network.startsWith('Could not reach the billing server'), true);
 });
 
 test('the integrations list is exactly the seven that ship', () => {

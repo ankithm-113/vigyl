@@ -1,0 +1,46 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { buildCsp } from './csp';
+
+function directives(csp: string): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  for (const part of csp.split(';')) {
+    const words = part.trim().split(' ').filter((w) => w !== '');
+    const [name, ...values] = words;
+    if (name) map.set(name, values);
+  }
+  return map;
+}
+
+const ORIGIN = 'https://billing.example.com';
+
+test("connect-src and form-action are exactly 'self' plus the billing origin", () => {
+  const d = directives(buildCsp({ billingOrigin: ORIGIN, dev: false }));
+  assert.deepEqual(d.get('connect-src'), ["'self'", ORIGIN]);
+  assert.deepEqual(d.get('form-action'), ["'self'", ORIGIN]);
+});
+
+test('nothing else names the billing origin or loosens', () => {
+  const d = directives(buildCsp({ billingOrigin: ORIGIN, dev: false }));
+  assert.deepEqual(d.get('default-src'), ["'self'"]);
+  assert.deepEqual(d.get('script-src'), ["'self'", "'unsafe-inline'"]);
+  assert.deepEqual(d.get('img-src'), ["'self'", 'data:']);
+  assert.deepEqual(d.get('object-src'), ["'none'"]);
+  assert.deepEqual(d.get('base-uri'), ["'self'"]);
+  assert.deepEqual(d.get('frame-ancestors'), ["'none'"]);
+  for (const [name, values] of d) {
+    if (name === 'connect-src' || name === 'form-action') continue;
+    assert.ok(!values.includes(ORIGIN), `${name} names the billing origin`);
+    assert.ok(!values.includes('*'), `${name} allows *`);
+    assert.ok(!values.includes('https:'), `${name} allows any https host`);
+  }
+});
+
+test("'unsafe-eval' only under next dev", () => {
+  assert.ok(!buildCsp({ billingOrigin: ORIGIN, dev: false }).includes('unsafe-eval'));
+  assert.deepEqual(directives(buildCsp({ billingOrigin: ORIGIN, dev: true })).get('script-src'), [
+    "'self'",
+    "'unsafe-inline'",
+    "'unsafe-eval'",
+  ]);
+});

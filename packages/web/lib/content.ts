@@ -77,8 +77,39 @@ export interface SiteContent {
     pricingLinkLabel: string;
     pricingNote: string;
   };
+  activate: {
+    meta: { title: string; description: string };
+    heading: string;
+    intro: string;
+    keyLabel: string;
+    show: string;
+    hide: string;
+    submit: string;
+    checking: string;
+    privacy: string;
+    noscript: string;
+    result: {
+      heading: string;
+      plan: string;
+      seats: string;
+      validUntil: string;
+      commandLabel: string;
+      usage: string;
+      usageCommand: string;
+    };
+    errors: {
+      badShape: string;
+      invalid: string;
+      network: string;
+      timeout: string;
+      unexpected: string;
+    };
+  };
   footer: { links: Link[]; licence: string; version: string };
 }
+
+/** Display names for the plan ids the billing server returns. */
+export const PLAN_NAMES = { pro: 'Pro', team: 'Team' } as const;
 
 export const INTEGRATIONS = [
   'GitHub',
@@ -100,9 +131,11 @@ export const content: SiteContent = {
   nav: {
     logo: 'vigyl',
     cursor: '_',
+    // Root-relative, so the same nav works on /activate and /checkout.
     anchors: [
-      { label: 'how it works', href: '#how-it-works' },
-      { label: 'plans', href: '#plans' },
+      { label: 'how it works', href: '/#how-it-works' },
+      { label: 'plans', href: '/#plans' },
+      { label: 'licence', href: '/activate' },
     ],
     github: { label: 'GitHub', href: REPO_URL },
   },
@@ -229,6 +262,41 @@ export const content: SiteContent = {
     pricingPath: '/pricing',
     pricingLinkLabel: 'See prices',
     pricingNote: 'Prices are shown on the pricing page.',
+  },
+
+  activate: {
+    meta: {
+      title: 'Check a licence key: Vigyl',
+      description: 'Paste a Vigyl licence key to see its plan, seats and expiry, and the command that activates it.',
+    },
+    heading: 'Check a licence key',
+    intro:
+      'Paste the key from your licence email to see whether it is valid, and get the command that activates it on your server.',
+    keyLabel: 'Licence key',
+    show: 'Show',
+    hide: 'Hide',
+    submit: 'Check key',
+    checking: 'Checking…',
+    privacy:
+      'The key is sent only to the billing server, in the body of one request. This page does not store it or put it in the address bar.',
+    noscript: 'This check runs in your browser and needs JavaScript. You can also run the activate command on your server directly.',
+    result: {
+      heading: 'This key is valid',
+      plan: 'Plan',
+      seats: 'Seats',
+      validUntil: 'Valid until',
+      commandLabel: 'Run this on your server',
+      usage: 'For this month’s usage, run this on the server:',
+      usageCommand: 'vigyl license status',
+    },
+    errors: {
+      badShape:
+        'That does not look like a licence key. Keys are 8 to 200 characters: letters, digits, "_" and "-", with no spaces.',
+      invalid: 'This key is not valid. It may be unknown, revoked or expired.',
+      network: 'Could not reach the billing server. Check your connection and try again.',
+      timeout: 'The billing server did not answer within 10 seconds. Try again in a moment.',
+      unexpected: 'The billing server sent an unexpected reply. Try again later.',
+    },
   },
 
   footer: {

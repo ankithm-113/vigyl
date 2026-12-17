@@ -9,7 +9,7 @@ export function Nav() {
         aria-label="Main"
         className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-4 sm:px-6"
       >
-        <a href="#top" className="font-mono text-lg font-semibold tracking-tight">
+        <a href="/" className="font-mono text-lg font-semibold tracking-tight">
           {nav.logo}
           <span aria-hidden="true" className="animate-blink text-live">
             {nav.cursor}
