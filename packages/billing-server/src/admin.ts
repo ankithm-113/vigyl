@@ -1,0 +1,87 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { DatabaseSync } from 'node:sqlite';
+import { isValidAdminKey } from './config';
+import type { Dependencies } from './webhook';
+
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+const FAILURE_LIMIT = 10;
+
+function digest(key: string): Buffer {
+  return createHash('sha256').update(key).digest();
+}
+
+type SendJson = (response: ServerResponse, status: number, body: object) => void;
+
+export function createAdminHandler({ config, db, clock }: Dependencies, json: SendJson) {
+  if (!isValidAdminKey(config.adminKey)) return;
+  const expected = digest(config.adminKey);
+  // One rolling window for all clients. Keep at most ten timestamps.
+  let failures: number[] = [];
+  let blockedUntil = 0;
+
+  return (request: IncomingMessage, response: ServerResponse): void => {
+    response.setHeader('X-Content-Type-Options', 'nosniff');
+    const now = clock();
+    const time = now.getTime();
+    if (time < blockedUntil) {
+      response.setHeader('Retry-After', Math.ceil((blockedUntil - time) / 1000));
+      json(response, 429, { error: 'Too many requests' });
+      return;
+    }
+
+    const header = request.headers.authorization;
+    const key = header?.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!timingSafeEqual(digest(key), expected)) {
+      failures = failures.filter(at => at > time - MINUTE);
+      failures.push(time);
+      if (failures.length === FAILURE_LIMIT) {
+        blockedUntil = time + MINUTE;
+        failures = [];
+      }
+      response.setHeader('WWW-Authenticate', 'Bearer');
+      json(response, 401, { error: 'unauthorized' });
+      return;
+    }
+    json(response, 200, metrics(db, now));
+  };
+}
+
+function metrics(db: DatabaseSync, now: Date) {
+  // Webhooks store UTC ISO strings with milliseconds, so text ordering is chronological.
+  const generated = now.toISOString();
+  const offset = (days: number) => new Date(now.getTime() + days * DAY).toISOString();
+  const counts = db.prepare(`
+    WITH licences AS (
+      SELECT plan, seats, valid_until, email_sent, created_at,
+             active = 1 AND valid_until > $now AS current
+      FROM licenses
+    )
+    SELECT count(*) FILTER (WHERE current) AS active,
+           count(*) FILTER (WHERE NOT current) AS inactive,
+           count(*) FILTER (WHERE current AND plan = 'pro') AS pro_active,
+           coalesce(sum(seats) FILTER (WHERE current AND plan = 'pro'), 0) AS pro_seats,
+           count(*) FILTER (WHERE current AND plan = 'team') AS team_active,
+           coalesce(sum(seats) FILTER (WHERE current AND plan = 'team'), 0) AS team_seats,
+           count(*) FILTER (WHERE current AND valid_until <= $week) AS expiring,
+           count(*) FILTER (WHERE current AND email_sent = 0) AS unsent,
+           count(*) FILTER (WHERE created_at BETWEEN $monthAgo AND $now) AS new_licences,
+           (SELECT count(*) FROM stripe_events WHERE processed_at BETWEEN $dayAgo AND $now) AS events
+    FROM licences
+  `).get({ $now: generated, $week: offset(7), $monthAgo: offset(-30), $dayAgo: offset(-1) })!;
+
+  return {
+    licences: { active: counts.active, inactive: counts.inactive },
+    by_plan: {
+      pro: { active: counts.pro_active, seats: counts.pro_seats },
+      team: { active: counts.team_active, seats: counts.team_seats },
+    },
+    expiring_within_7_days: counts.expiring,
+    email_not_sent: counts.unsent,
+    new_last_30_days: counts.new_licences,
+    stripe_events_last_24h: counts.events,
+    generated_at: generated,
+    note: 'Revenue is in the Stripe dashboard; prices live only in Stripe.',
+  };
+}
