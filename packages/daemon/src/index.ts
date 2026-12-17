@@ -130,6 +130,36 @@ export {
 } from './bot';
 
 export {
+  ACTION_APPROVE,
+  ACTION_DENY,
+  DEFAULT_TRIGGER_PREFIX,
+  RateLimiter,
+  SLACK_MESSAGE_MAX,
+  SLACK_OUTPUT_BUDGET,
+  SLACK_SECTION_MAX,
+  SlackInterface,
+  codeBlock as slackCodeBlock,
+  escapeMrkdwn,
+  isSlackId,
+  neutraliseFences,
+  parseTrigger,
+  renderApprovalRequest,
+  renderSlackResult,
+  sanitizeOutput as sanitizeSlackOutput,
+  slackOptionsFromConfig,
+  slackOwnerKey,
+  unescapeSlackText,
+  type RenderedSlackMessage,
+  type SlackBlock,
+  type SlackDaemon,
+  type SlackEnvelope,
+  type SlackInterfaceDeps,
+  type SlackInterfaceOptions,
+  type SlackSocketClientLike,
+  type SlackWebClientLike,
+} from './slack';
+
+export {
   ApprovalStore,
   approvalReasons,
   type ApprovalOwner,
