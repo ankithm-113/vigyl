@@ -1,7 +1,7 @@
 import { createServer as httpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import Stripe from 'stripe';
 import nodemailer from 'nodemailer';
-import { loadConfig } from './config';
+import { annualPrice, loadConfig, type Billing } from './config';
 import { byHash, openDatabase, type PaidPlan } from './db';
 import { hashKey, isLicenseKey } from './keys';
 import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
@@ -47,19 +47,28 @@ function parseObject(raw: Buffer): Record<string, unknown> {
   return {};
 }
 
+// Absent means monthly: the mobile app sends no billing field, and its
+// requests must behave exactly as before annual plans existed.
+function billingOf(value: unknown): Billing | undefined {
+  if (value === undefined) return 'monthly';
+  return value === 'monthly' || value === 'annual' ? value : undefined;
+}
+
 export function createServer(deps: Dependencies) {
   const handleWebhook = createWebhookHandler(deps);
   const { config, db, stripe, clock } = deps;
   const prices = createPriceCache(deps);
 
-  async function checkoutSession(plan: PaidPlan, email: string): Promise<string> {
+  async function checkoutSession(plan: PaidPlan, email: string, price: string, billing: Billing): Promise<string> {
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
       customer_email: email,
-      line_items: [{ price: plan === 'pro' ? config.stripePricePro : config.stripePriceTeam, quantity: 1 }],
+      line_items: [{ price, quantity: 1 }],
       success_url: config.publicUrl + '/activated?session_id={CHECKOUT_SESSION_ID}',
       cancel_url: config.publicUrl + '/pricing',
-      metadata: { plan },
+      // Monthly sessions keep today's metadata exactly. The webhook decides the
+      // plan from the price id; this is a readable label in the dashboard only.
+      metadata: billing === 'annual' ? { plan, billing } : { plan },
       // Without this Stripe Checkout shows no promotion-code field, so the
       // waitlist code (WAITLIST40) could never be entered (found writing
       // the Week 4 campaign). Which codes exist is still Stripe's to say.
@@ -69,9 +78,29 @@ export function createServer(deps: Dependencies) {
     return session.url;
   }
 
+  // Only the website's licence check is cross-origin, and only for listed
+  // origins: never '*', never credentials, never an echo of an unlisted origin.
+  function allowCors(request: IncomingMessage, response: ServerResponse): void {
+    const origin = request.headers.origin;
+    if (typeof origin !== 'string' || !config.webOrigins.includes(origin)) return;
+    response.setHeader('Access-Control-Allow-Origin', origin);
+    response.setHeader('Vary', 'Origin');
+    response.setHeader('Access-Control-Allow-Methods', 'POST');
+    response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    response.setHeader('Access-Control-Max-Age', '600');
+  }
+
   return httpServer(async (request, response) => {
     try {
       const path = request.url;
+      if (path === '/license/validate' && (request.method === 'POST' || request.method === 'OPTIONS')) {
+        allowCors(request, response);
+        if (request.method === 'OPTIONS') {
+          response.writeHead(204);
+          response.end();
+          return;
+        }
+      }
       if (request.method === 'GET' && path === '/health') {
         json(response, 200, { ok: true });
         return;
@@ -148,8 +177,22 @@ export function createServer(deps: Dependencies) {
         }
         return;
       }
+      const billing = billingOf(body.billing);
+      const price = billing === 'annual' ? annualPrice(config, body.plan)
+        : billing === 'monthly' ? (body.plan === 'pro' ? config.stripePricePro : config.stripePriceTeam)
+        : undefined;
+      if (!billing || !price) {
+        // Fixed messages only: the submitted value is never echoed back.
+        const message = billing ? 'Annual billing is not available for this plan' : 'Invalid billing period';
+        if (form) {
+          html(response, 400, pricingPage(await prices.getCached(), message + '.'));
+        } else {
+          json(response, 400, { error: message });
+        }
+        return;
+      }
       try {
-        const url = await checkoutSession(body.plan, body.email);
+        const url = await checkoutSession(body.plan, body.email, price, billing);
         if (form) {
           const target = new URL(url);
           if (target.protocol !== 'https:' || target.username || target.password) throw new Error();

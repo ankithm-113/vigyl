@@ -7,18 +7,22 @@ import { join } from 'node:path';
 import Stripe from 'stripe';
 import { BillingManager } from '@vigylx/daemon';
 import { createServer } from './index';
-import { loadConfig } from './config';
+import { loadConfig, type Config } from './config';
 import { bySubscription, openDatabase } from './db';
 import { deriveKey, hashKey } from './keys';
 import type { Mailer, StripeClient } from './webhook';
 
-const config = loadConfig({
+const baseEnv = {
   STRIPE_SECRET_KEY: 'sk_test_fixture', STRIPE_WEBHOOK_SECRET: 'whsec_fixture',
   STRIPE_PRICE_PRO: 'price_pro', STRIPE_PRICE_TEAM: 'price_team',
   LICENSE_KEY_SECRET: 'a'.repeat(32),
   SMTP_HOST: 'smtp.example.test', SMTP_USER: 'test', SMTP_PASS: 'test',
   PUBLIC_URL: 'https://example.test/',
-});
+};
+const config = loadConfig(baseEnv);
+const annualConfig = loadConfig({ ...baseEnv,
+  STRIPE_PRICE_PRO_ANNUAL: 'price_pro_year', STRIPE_PRICE_TEAM_ANNUAL: 'price_team_year',
+  WEB_ORIGINS: 'https://vigyl.dev, https://www.vigyl.dev/' });
 const sdk = new Stripe(config.stripeSecretKey);
 const now = new Date('2026-12-03T12:00:00.000Z');
 const periodEnd = Date.parse('2027-01-03T12:00:00.000Z') / 1000;
@@ -32,7 +36,7 @@ const checkout = (overrides: object = {}) => ({
 const event = (id: string, type: string, object: object) => JSON.stringify({ id, type, data: { object } });
 const sign = (payload: string, secret = config.stripeWebhookSecret) => sdk.webhooks.generateTestHeaderString({ payload, secret });
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, serverConfig: Config = config) {
   const db = openDatabase(':memory:');
   const mails: Parameters<Mailer['sendMail']>[0][] = [];
   const attempts: Parameters<Mailer['sendMail']>[0][] = [];
@@ -42,6 +46,8 @@ async function setup(t: TestContext) {
   const priceValues: Record<string, Price & { nickname?: string }> = {
     price_pro: { unit_amount: 2900, currency: 'usd', recurring: { interval: 'month' } },
     price_team: { unit_amount: 7900, currency: 'usd', recurring: { interval: 'month' } },
+    price_pro_year: { unit_amount: 29000, currency: 'usd', recurring: { interval: 'year' } },
+    price_team_year: { unit_amount: 79000, currency: 'usd', recurring: { interval: 'year' } },
   };
   const priceRetrievals: string[] = [];
   let checkoutUrl: string | null = 'https://checkout.example.test/session';
@@ -71,7 +77,7 @@ async function setup(t: TestContext) {
     if (flags.failMail) throw new Error('fixture failure');
     mails.push(message);
   } };
-  const server = createServer({ config, db, stripe, mailer, clock: () => clockNow });
+  const server = createServer({ config: serverConfig, db, stripe, mailer, clock: () => clockNow });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
@@ -522,4 +528,290 @@ test('non-form content types retain the original JSON checkout behavior', async 
   assert.equal(response.status, 200);
   assert.equal(response.headers.get('content-type'), 'application/json');
   assert.equal(await response.text(), '{"url":"http://checkout.example.test/session"}');
+});
+
+const yearEnd = Date.parse('2027-12-03T12:00:00.000Z') / 1000;
+const nextYearEnd = Date.parse('2028-12-03T12:00:00.000Z') / 1000;
+const sessionParams = (plan: string, price: string, email: string, metadata: object) => ({
+  mode: 'subscription', line_items: [{ price, quantity: 1 }],
+  customer_email: email, metadata,
+  success_url: 'https://example.test/activated?session_id={CHECKOUT_SESSION_ID}',
+  cancel_url: 'https://example.test/pricing', allow_promotion_codes: true,
+});
+
+function postBillingForm(url: string, fields: Record<string, string>): Promise<Response> {
+  return fetch(url + '/checkout', {
+    method: 'POST', redirect: 'manual',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(fields),
+  });
+}
+
+test('annual JSON and form checkout use the annual price id and record billing in metadata', async t => {
+  const h = await setup(t, annualConfig);
+  for (const plan of ['pro', 'team']) {
+    const email = 'owner@example.test';
+    const expected = sessionParams(plan, 'price_' + plan + '_year', email, { plan, billing: 'annual' });
+    assert.deepEqual(await h.request('/checkout', 'POST', JSON.stringify({ plan, email, billing: 'annual' })),
+      { status: 200, body: { url: 'https://checkout.example.test/session' } });
+    assert.deepEqual(h.checkouts.at(-1), expected);
+    const response = await postBillingForm(h.url, { plan, billing: 'annual', email });
+    assert.equal(response.status, 303);
+    assert.equal(response.headers.get('location'), 'https://checkout.example.test/session');
+    assert.deepEqual(h.checkouts.at(-1), expected);
+  }
+  assert.equal(h.priceRetrievals.length, 0);
+});
+
+test("absent or explicit monthly billing keeps today's exact monthly session", async t => {
+  const h = await setup(t, annualConfig);
+  for (const plan of ['pro', 'team']) {
+    const email = 'owner@example.test';
+    const expected = sessionParams(plan, 'price_' + plan, email, { plan });
+    const absent = await fetch(h.url + '/checkout', { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ plan, email }) });
+    assert.equal(absent.status, 200);
+    assert.equal(await absent.text(), '{"url":"https://checkout.example.test/session"}');
+    assert.deepEqual(h.checkouts.at(-1), expected);
+    await h.request('/checkout', 'POST', JSON.stringify({ plan, email, billing: 'monthly' }));
+    assert.deepEqual(h.checkouts.at(-1), expected);
+    assert.equal((await postBillingForm(h.url, { plan, billing: 'monthly', email })).status, 303);
+    assert.deepEqual(h.checkouts.at(-1), expected);
+    assert.equal((await postBillingForm(h.url, { plan, email })).status, 303);
+    assert.deepEqual(h.checkouts.at(-1), expected);
+  }
+});
+
+test('annual billing for a plan without an annual price is refused before Stripe', async t => {
+  const proOnly = loadConfig({ ...baseEnv, STRIPE_PRICE_PRO_ANNUAL: 'price_pro_year' });
+  const h = await setup(t, proOnly);
+  assert.deepEqual(await h.request('/checkout', 'POST', JSON.stringify({ plan: 'team', email: 'owner@example.test', billing: 'annual' })),
+    { status: 400, body: { error: 'Annual billing is not available for this plan' } });
+  const response = await postBillingForm(h.url, { plan: 'team', billing: 'annual', email: 'unique-team@example.test' });
+  assertHtml(response, 400);
+  const body = await response.text();
+  assert.ok(body.includes('Annual billing is not available for this plan.'));
+  assert.ok(!body.includes('unique-team'));
+  assert.equal(h.checkouts.length, 0);
+  assert.equal(h.priceRetrievals.length, 0);
+  // With no annual prices at all, annual is refused for both plans.
+  const none = await setup(t);
+  for (const plan of ['pro', 'team']) {
+    assert.equal((await none.request('/checkout', 'POST', JSON.stringify({ plan, email: 'owner@example.test', billing: 'annual' }))).status, 400);
+  }
+  assert.equal(none.checkouts.length, 0);
+});
+
+test('an unknown billing value is a 400 that never echoes the input', async t => {
+  const h = await setup(t, annualConfig);
+  for (const billing of ['yearly', 'ANNUAL', '', null, 12, ['annual'], { annual: true }]) {
+    assert.deepEqual(await h.request('/checkout', 'POST', JSON.stringify({ plan: 'pro', email: 'owner@example.test', billing })),
+      { status: 400, body: { error: 'Invalid billing period' } });
+  }
+  const response = await postBillingForm(h.url, { plan: 'pro', billing: '<b>unique-billing</b>', email: 'owner@example.test' });
+  assertHtml(response, 400);
+  const body = await response.text();
+  assert.ok(body.includes('Invalid billing period.'));
+  assert.ok(!body.includes('unique-billing'));
+  assert.equal(h.checkouts.length, 0);
+  assert.equal(h.priceRetrievals.length, 0);
+});
+
+test('pricing shows annual prices and a monthly-default choice only when configured', async t => {
+  const plain = await setup(t);
+  const without = await (await fetch(plain.url + '/pricing')).text();
+  assert.ok(!without.includes('name="billing"'));
+  assert.ok(!without.includes('Annual'));
+  assert.deepEqual(plain.priceRetrievals, ['price_pro', 'price_team']);
+
+  const h = await setup(t, annualConfig);
+  const response = await fetch(h.url + '/pricing');
+  assertHtml(response, 200, 'public, max-age=300');
+  const body = await response.text();
+  for (const text of ['USD 29.00 / month', 'USD 79.00 / month', 'Annual: USD 290.00 / year', 'Annual: USD 790.00 / year']) {
+    assert.ok(body.includes(text), text);
+  }
+  assert.equal(body.split('<input type="radio" name="billing" value="monthly" checked>').length, 3);
+  assert.equal(body.split('<input type="radio" name="billing" value="annual">').length, 3);
+  assert.ok(!body.includes('<script'));
+  assert.deepEqual(h.priceRetrievals.slice().sort(), ['price_pro', 'price_pro_year', 'price_team', 'price_team_year']);
+  // Cached for ten minutes like the monthly prices.
+  await (await fetch(h.url + '/pricing')).text();
+  assert.equal(h.priceRetrievals.length, 4);
+
+  const proOnly = await setup(t, loadConfig({ ...baseEnv, STRIPE_PRICE_PRO_ANNUAL: 'price_pro_year' }));
+  const partial = await (await fetch(proOnly.url + '/pricing')).text();
+  assert.equal(partial.split('name="billing" value="annual"').length, 2);
+  assert.ok(partial.includes('Annual: USD 290.00 / year'));
+  assert.ok(!partial.includes('790.00'));
+});
+
+test('pricing escapes annual Stripe strings and falls back when they fail', async t => {
+  const h = await setup(t, annualConfig);
+  h.priceValues.price_team_year!.currency = '<img src=x>&';
+  const body = await (await fetch(h.url + '/pricing')).text();
+  assert.ok(body.includes('Annual: &lt;IMG SRC=X&gt;&amp; 790.00 / year'));
+  assert.ok(!body.toLowerCase().includes('<img'));
+  const failing = await setup(t, annualConfig);
+  failing.flags.failPrices = true;
+  const fallback = await (await fetch(failing.url + '/pricing')).text();
+  assert.equal(fallback.split('Price shown at checkout').length, 5);
+  // An invalid form never fetches prices, even the annual ones.
+  const cold = await setup(t, annualConfig);
+  assert.equal((await postBillingForm(cold.url, { plan: 'pro', billing: 'annual', email: 'bad' })).status, 400);
+  assert.equal(cold.priceRetrievals.length, 0);
+});
+
+test('annual subscriptions issue the same plan and seats as monthly, valid for the paid year', async t => {
+  const h = await setup(t, annualConfig);
+  h.setSubscription(subscription('price_pro_year', 1, 'active', yearEnd));
+  assert.deepEqual(await h.issue('evt_year', checkout({ metadata: { plan: 'pro', billing: 'annual' } })), ok);
+  assert.equal(h.row()?.plan, 'pro');
+  assert.equal(h.row()?.seats, 1);
+  assert.equal(h.row()?.valid_until, new Date(yearEnd * 1000).toISOString());
+  assert.equal(h.row()?.key_hash, hashKey(key));
+  assert.ok(h.mails[0]?.text.includes('vigyl license activate ' + key));
+  assert.deepEqual(await h.validate(key), { status: 200,
+    body: { valid: true, plan: 'pro', seats: 1, validUntil: new Date(yearEnd * 1000).toISOString() } });
+  // Renewal a year later extends by the invoice's yearly period.
+  assert.deepEqual(await h.deliver('evt_year_paid', 'invoice.paid', {
+    parent: { subscription_details: { subscription: 'sub_one' } },
+    lines: { data: [{ period: { end: nextYearEnd } }] },
+  }), ok);
+  assert.equal(h.row()?.valid_until, new Date(nextYearEnd * 1000).toISOString());
+  // A renewal invoice without line periods falls back to the subscription's own year.
+  h.setSubscription(subscription('price_pro_year', 1, 'active', nextYearEnd));
+  assert.deepEqual(await h.deliver('evt_year_paid_legacy', 'invoice.paid', { subscription: 'sub_one' }), ok);
+  assert.equal(h.row()?.valid_until, new Date(nextYearEnd * 1000).toISOString());
+  // A plan change to TEAM annual through the subscription is recognised too.
+  assert.deepEqual(await h.deliver('evt_year_team', 'customer.subscription.updated',
+    subscription('price_team_year', 1, 'active', nextYearEnd)), ok);
+  assert.equal(h.row()?.plan, 'team');
+  assert.equal(h.row()?.seats, 10);
+  assert.equal(h.mails.length, 1);
+});
+
+test('team annual checkout yields ten seats and a year of validity', async t => {
+  const h = await setup(t, annualConfig);
+  h.setSubscription(subscription('price_team_year', 1, 'active', yearEnd));
+  assert.deepEqual(await h.issue('evt_team_year', checkout({ metadata: { plan: 'team', billing: 'annual' } })), ok);
+  assert.equal(h.row()?.plan, 'team');
+  assert.equal(h.row()?.seats, 10);
+  assert.equal(h.row()?.valid_until, new Date(yearEnd * 1000).toISOString());
+});
+
+test('the price id decides the plan: tampered or missing metadata cannot upgrade PRO to TEAM', async t => {
+  const h = await setup(t, annualConfig);
+  h.setSubscription(subscription('price_pro', 1, 'active', periodEnd));
+  assert.deepEqual(await h.issue('evt_tampered', checkout({ metadata: { plan: 'team' } })), ok);
+  assert.equal(h.row()?.plan, 'pro');
+  assert.equal(h.row()?.seats, 1);
+  h.setSubscription(subscription('price_pro_year', 1, 'active', yearEnd));
+  assert.deepEqual(await h.issue('evt_missing', checkout({ metadata: {} })), ok);
+  assert.equal(h.row()?.plan, 'pro');
+  assert.equal(h.row()?.valid_until, new Date(yearEnd * 1000).toISOString());
+  assert.equal(h.count('licenses'), 1);
+});
+
+test('a checkout whose price is not configured issues nothing', async t => {
+  const h = await setup(t, annualConfig);
+  h.setSubscription(subscription('price_unknown', 1, 'active', yearEnd));
+  assert.deepEqual(await h.issue('evt_unknown_price', checkout({ metadata: { plan: 'team' } })), ok);
+  assert.equal(h.count('licenses'), 0);
+  assert.equal(h.count('stripe_events'), 1);
+  assert.equal(h.mails.length, 0);
+  // Annual prices that are not configured are unknown prices as well.
+  const plain = await setup(t);
+  plain.setSubscription(subscription('price_pro_year', 1, 'active', yearEnd));
+  assert.deepEqual(await plain.issue('evt_unconfigured', checkout()), ok);
+  assert.equal(plain.count('licenses'), 0);
+});
+
+async function cors(url: string, method: string, path: string, origin?: string, body?: string) {
+  return fetch(url + path, { method, body,
+    headers: { 'Content-Type': 'application/json', ...(origin === undefined ? {} : { Origin: origin }) } });
+}
+
+const corsNames = ['access-control-allow-origin', 'access-control-allow-methods',
+  'access-control-allow-headers', 'access-control-max-age', 'access-control-allow-credentials', 'vary'];
+const corsOf = (response: Response) => Object.fromEntries(corsNames.flatMap(name => {
+  const value = response.headers.get(name);
+  return value === null ? [] : [[name, value]];
+}));
+
+test('licence validation allows only listed web origins, with a 204 preflight', async t => {
+  const h = await setup(t, annualConfig);
+  await h.issue();
+  const allowed = (origin: string) => ({ 'access-control-allow-origin': origin, vary: 'Origin',
+    'access-control-allow-methods': 'POST', 'access-control-allow-headers': 'Content-Type',
+    'access-control-max-age': '600' });
+  for (const origin of ['https://vigyl.dev', 'https://www.vigyl.dev']) {
+    const response = await cors(h.url, 'POST', '/license/validate', origin, JSON.stringify({ key }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(corsOf(response), allowed(origin));
+    assert.equal(((await response.json()) as { valid: boolean }).valid, true);
+    const preflight = await cors(h.url, 'OPTIONS', '/license/validate', origin);
+    assert.equal(preflight.status, 204);
+    assert.deepEqual(corsOf(preflight), allowed(origin));
+    assert.equal(await preflight.text(), '');
+  }
+  // Errors on the route stay readable by the allowed page.
+  const malformed = await cors(h.url, 'POST', '/license/validate', 'https://vigyl.dev', '{}');
+  assert.equal(malformed.status, 400);
+  assert.equal(corsOf(malformed)['access-control-allow-origin'], 'https://vigyl.dev');
+  for (const origin of ['https://evil.test', 'http://vigyl.dev', 'https://vigyl.dev.evil.test',
+    'https://VIGYL.dev', 'null', '*', 'https://vigyl.dev/']) {
+    const response = await cors(h.url, 'POST', '/license/validate', origin, JSON.stringify({ key }));
+    assert.equal(response.status, 200);
+    assert.deepEqual(corsOf(response), {}, origin);
+    const preflight = await cors(h.url, 'OPTIONS', '/license/validate', origin);
+    assert.equal(preflight.status, 204);
+    assert.deepEqual(corsOf(preflight), {}, origin);
+  }
+  const bare = await cors(h.url, 'OPTIONS', '/license/validate');
+  assert.equal(bare.status, 204);
+  assert.deepEqual(corsOf(bare), {});
+});
+
+test('no other route ever sends CORS headers, even to a listed origin', async t => {
+  const h = await setup(t, annualConfig);
+  const origin = 'https://vigyl.dev';
+  const checks: [string, string, string?][] = [
+    ['GET', '/health'], ['GET', '/pricing'], ['GET', '/activated'], ['GET', '/'],
+    ['POST', '/checkout', JSON.stringify({ plan: 'pro', email: 'owner@example.test' })],
+    ['POST', '/webhooks/stripe', '{}'], ['OPTIONS', '/checkout'], ['OPTIONS', '/webhooks/stripe'],
+    ['OPTIONS', '/license/validate?x=1'], ['POST', '/license/validate?x=1', '{}'], ['GET', '/license/validate'],
+  ];
+  for (const [method, path, body] of checks) {
+    const response = await fetch(h.url + path, { method, body, redirect: 'manual',
+      headers: { 'Content-Type': 'application/json', Origin: origin } });
+    assert.deepEqual(corsOf(response), {}, method + ' ' + path);
+    if (method === 'OPTIONS') assert.equal(response.status, 404, method + ' ' + path);
+  }
+  // Without WEB_ORIGINS nothing is allowed at all.
+  const plain = await setup(t);
+  const response = await cors(plain.url, 'POST', '/license/validate', origin, JSON.stringify({ key }));
+  assert.deepEqual(corsOf(response), {});
+});
+
+test('config: annual prices optional, duplicate price ids refused, invalid WEB_ORIGINS ignored', t => {
+  assert.equal(config.stripePriceProAnnual, undefined);
+  assert.equal(config.stripePriceTeamAnnual, undefined);
+  assert.deepEqual(config.webOrigins, []);
+  assert.equal(loadConfig({ ...baseEnv, STRIPE_PRICE_PRO_ANNUAL: '  ' }).stripePriceProAnnual, undefined);
+  assert.equal(annualConfig.stripePriceTeamAnnual, 'price_team_year');
+  for (const duplicate of [{ STRIPE_PRICE_PRO_ANNUAL: 'price_pro' }, { STRIPE_PRICE_TEAM_ANNUAL: 'price_team' },
+    { STRIPE_PRICE_PRO_ANNUAL: 'price_x', STRIPE_PRICE_TEAM_ANNUAL: 'price_x' }, { STRIPE_PRICE_TEAM: 'price_pro' }]) {
+    assert.throws(() => loadConfig({ ...baseEnv, ...duplicate }), /different price id/);
+  }
+  const warnings: unknown[][] = [];
+  t.mock.method(console, 'warn', (...args: unknown[]) => { warnings.push(args); });
+  const parsed = loadConfig({ ...baseEnv, WEB_ORIGINS: [
+    'https://vigyl.dev', 'http://insecure.test', 'https://site.test/path', 'https://user:pw@creds.test',
+    '*', 'not a url', 'https://query.test/?a=1', 'https://hash.test/#x', 'https://port.test:8443',
+    ' https://vigyl.dev/ ', '', 'https://UPPER.test',
+  ].join(',') });
+  assert.deepEqual(parsed.webOrigins, ['https://vigyl.dev', 'https://port.test:8443']);
+  assert.equal(warnings.length, 1);
+  assert.ok(String(warnings[0]?.[0]).includes('Ignoring 8 invalid WEB_ORIGINS entries'));
 });
