@@ -1,7 +1,7 @@
 /**
  * Every word on the landing page. Components only render this module.
  *
- * Each claim here has to be true of the released version (v0.4.0). The
+ * Each claim here has to be true of the released version (v0.5.0). The
  * honesty tests in content.test.ts fail the build on the claims that have
  * crept into earlier drafts: prices, store links, "nothing leaves your
  * server", integrations that do not exist.
@@ -141,6 +141,8 @@ export const INTEGRATIONS = [
   'Railway',
   'Supabase',
   'AWS CloudWatch',
+  'Datadog',
+  'PagerDuty',
 ] as const;
 
 export const content: SiteContent = {
@@ -255,7 +257,7 @@ export const content: SiteContent = {
     ],
     integrations: {
       heading: 'Integrations',
-      body: 'MCP Guy works with seven services today:',
+      body: 'MCP Guy works with nine services today. Anything that changes something waits for your approval:',
       list: [...INTEGRATIONS],
     },
   },

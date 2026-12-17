@@ -38,11 +38,10 @@ const FORBIDDEN = [
   'App Store',
   'no cloud',
   'never leaves',
-  'Datadog',
-  'PagerDuty',
+  'seven services',
 ];
 
-test('content makes none of the claims v0.4.0 cannot back', () => {
+test('content makes none of the claims v0.5.0 cannot back', () => {
   for (const phrase of FORBIDDEN) {
     assert.ok(!serialised.includes(phrase), `content must not contain ${JSON.stringify(phrase)}`);
   }
@@ -118,10 +117,10 @@ test('the licence errors do not guess why a key is not valid', () => {
   assert.equal(content.activate.errors.network.startsWith('Could not reach the billing server'), true);
 });
 
-test('the integrations list is exactly the seven that ship', () => {
+test('the integrations list is exactly the nine that ship', () => {
   assert.deepEqual(
     [...INTEGRATIONS],
-    ['GitHub', 'Firebase', 'Postgres', 'Vercel', 'Railway', 'Supabase', 'AWS CloudWatch'],
+    ['GitHub', 'Firebase', 'Postgres', 'Vercel', 'Railway', 'Supabase', 'AWS CloudWatch', 'Datadog', 'PagerDuty'],
   );
   assert.deepEqual(content.agents.integrations.list, [...INTEGRATIONS]);
 });
