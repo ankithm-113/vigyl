@@ -100,7 +100,7 @@ export function createWebhookHandler(deps: Dependencies) {
           'Docs: https://vigyl.dev/docs',
           'Support: hello@vigyl.dev',
           '',
-          '? Ankith, Nulldesk',
+          '- Ankith, Nulldesk',
         ].join(String.fromCharCode(10)),
       });
       db.prepare('UPDATE licenses SET email_sent = 1, updated_at = ? WHERE subscription_id = ?')
