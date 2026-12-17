@@ -76,6 +76,8 @@ export interface SiteContent {
     pricingPath: string;
     pricingLinkLabel: string;
     pricingNote: string;
+    /** The site's own checkout page. */
+    checkoutLink: Link;
   };
   activate: {
     meta: { title: string; description: string };
@@ -104,6 +106,26 @@ export interface SiteContent {
       timeout: string;
       unexpected: string;
     };
+  };
+  checkout: {
+    meta: { title: string; description: string };
+    heading: string;
+    intro: string;
+    pricesNote: string;
+    /** Path on the billing server; the base comes from lib/config. */
+    pricesPath: string;
+    pricesLinkLabel: string;
+    /** Display names for the two paid plans; summaries and features come from plans.list. */
+    cards: { plan: 'pro' | 'team'; name: string }[];
+    selected: string;
+    billingLegend: string;
+    monthly: string;
+    annual: string;
+    annualNote: string;
+    emailLabel: string;
+    submit: string;
+    after: { heading: string; emailed: string; activate: string; command: string; promo: string };
+    checkKey: Link;
   };
   footer: { links: Link[]; licence: string; version: string };
 }
@@ -262,6 +284,7 @@ export const content: SiteContent = {
     pricingPath: '/pricing',
     pricingLinkLabel: 'See prices',
     pricingNote: 'Prices are shown on the pricing page.',
+    checkoutLink: { label: 'Buy Pro or Team', href: '/checkout' },
   },
 
   activate: {
@@ -297,6 +320,38 @@ export const content: SiteContent = {
       timeout: 'The billing server did not answer within 10 seconds. Try again in a moment.',
       unexpected: 'The billing server sent an unexpected reply. Try again later.',
     },
+  },
+
+  checkout: {
+    meta: {
+      title: 'Buy Pro or Team: Vigyl',
+      description: 'Choose a Vigyl plan and billing period, then pay on Stripe. The licence key is emailed to you.',
+    },
+    heading: 'Buy Pro or Team',
+    intro:
+      'Choose a plan, a billing period and the email address your licence key should go to. Payment happens on the Stripe checkout page.',
+    pricesNote: 'Prices are on the pricing page, and Stripe shows the amount again before you pay.',
+    pricesPath: '/pricing',
+    pricesLinkLabel: 'See prices',
+    cards: [
+      { plan: 'pro', name: 'Pro' },
+      { plan: 'team', name: 'Team' },
+    ],
+    selected: 'Selected',
+    billingLegend: 'Billing',
+    monthly: 'Monthly',
+    annual: 'Annual',
+    annualNote: 'Annual billing may not be offered for every plan. If it is not, the billing server says so and nothing is charged.',
+    emailLabel: 'Email for your licence key',
+    submit: 'Continue to payment',
+    after: {
+      heading: 'After you pay',
+      emailed: 'Your licence key is emailed to you after payment.',
+      activate: 'Activate it on your server with:',
+      command: 'vigyl license activate <key>',
+      promo: 'Have a promotion code? Enter it on the Stripe checkout page.',
+    },
+    checkKey: { label: 'Check a licence key', href: '/activate' },
   },
 
   footer: {

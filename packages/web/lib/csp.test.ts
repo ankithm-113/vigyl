@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildCsp } from './csp';
+import { buildCsp, STRIPE_CHECKOUT_ORIGIN } from './csp';
 
 function directives(csp: string): Map<string, string[]> {
   const map = new Map<string, string[]>();
@@ -14,10 +14,16 @@ function directives(csp: string): Map<string, string[]> {
 
 const ORIGIN = 'https://billing.example.com';
 
-test("connect-src and form-action are exactly 'self' plus the billing origin", () => {
+test("connect-src is exactly 'self' plus the billing origin", () => {
   const d = directives(buildCsp({ billingOrigin: ORIGIN, dev: false }));
   assert.deepEqual(d.get('connect-src'), ["'self'", ORIGIN]);
-  assert.deepEqual(d.get('form-action'), ["'self'", ORIGIN]);
+});
+
+test("form-action is exactly 'self', the billing origin and Stripe Checkout (the 303 target)", () => {
+  const d = directives(buildCsp({ billingOrigin: ORIGIN, dev: false }));
+  assert.equal(STRIPE_CHECKOUT_ORIGIN, 'https://checkout.stripe.com');
+  assert.deepEqual(d.get('form-action'), ["'self'", ORIGIN, STRIPE_CHECKOUT_ORIGIN]);
+  assert.ok(!(d.get('connect-src') ?? []).includes(STRIPE_CHECKOUT_ORIGIN));
 });
 
 test('nothing else names the billing origin or loosens', () => {

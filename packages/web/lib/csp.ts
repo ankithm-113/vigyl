@@ -14,7 +14,16 @@
  * The billing origin is the only other host the site talks to: /activate
  * fetches its licence check (connect-src) and /checkout posts its form to it
  * (form-action).
+ *
+ * form-action also names Stripe Checkout. Chrome applies form-action to every
+ * redirect a form submission follows, so the billing server's 303 to
+ * checkout.stripe.com is blocked unless Stripe is listed too (checked in
+ * headless Chrome: the POST is refused with a form-action violation, and goes
+ * through once the redirect target is allowed). Stripe-hosted Checkout
+ * sessions live on this origin unless a custom domain is set up in Stripe.
  */
+export const STRIPE_CHECKOUT_ORIGIN = 'https://checkout.stripe.com';
+
 export function buildCsp(options: { billingOrigin: string; dev: boolean }): string {
   const { billingOrigin, dev } = options;
   return [
@@ -26,7 +35,7 @@ export function buildCsp(options: { billingOrigin: string; dev: boolean }): stri
     `connect-src 'self' ${billingOrigin}`,
     "object-src 'none'",
     "base-uri 'self'",
-    `form-action 'self' ${billingOrigin}`,
+    `form-action 'self' ${billingOrigin} ${STRIPE_CHECKOUT_ORIGIN}`,
     "frame-ancestors 'none'",
   ].join('; ');
 }

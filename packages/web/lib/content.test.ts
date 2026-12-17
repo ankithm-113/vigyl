@@ -77,7 +77,7 @@ test('every external link is https and on the allowlist', () => {
 });
 
 /** Root-relative links to pages this site actually has. */
-const ROUTES = ['/', '/activate'];
+const ROUTES = ['/', '/activate', '/checkout'];
 
 function isInternal(href: string): boolean {
   return href.startsWith('/') && !href.startsWith('//');
@@ -163,4 +163,34 @@ test('there is no company name or copyright holder', () => {
   assert.ok(!serialised.toLowerCase().includes('copyright'));
   assert.ok(!serialised.includes('Inc.'));
   assert.ok(!serialised.includes('Ltd'));
+});
+
+test('the checkout copy makes no price or discount claim', () => {
+  const page = JSON.stringify(content.checkout);
+  const lower = page.toLowerCase();
+  for (const phrase of ['$', '€', '£']) {
+    assert.ok(!page.includes(phrase), `checkout mentions ${phrase}`);
+  }
+  for (const phrase of ['save', '2 months free', 'two months free', 'discount', '% off', 'cheaper']) {
+    assert.ok(!lower.includes(phrase), `checkout mentions ${phrase}`);
+  }
+  assert.equal(billingUrl(content.checkout.pricesPath), `${DEFAULT_BILLING_URL}/pricing`);
+});
+
+test('the checkout page says how the key arrives and how promotion codes work', () => {
+  assert.equal(content.checkout.after.command, 'vigyl license activate <key>');
+  assert.ok(content.checkout.after.emailed.toLowerCase().includes('emailed'));
+  assert.ok(content.checkout.after.promo.includes('Stripe checkout page'));
+  assert.deepEqual(
+    content.checkout.cards.map((c) => c.plan),
+    ['pro', 'team'],
+  );
+  for (const card of content.checkout.cards) {
+    assert.ok(content.plans.list.some((p) => p.name === card.name), `${card.name} has no plan entry`);
+  }
+});
+
+test('the plans section keeps "See prices" and links the checkout page', () => {
+  assert.equal(content.plans.pricingLinkLabel, 'See prices');
+  assert.deepEqual(content.plans.checkoutLink, { label: 'Buy Pro or Team', href: '/checkout' });
 });
