@@ -146,6 +146,7 @@ export {
   renderApprovalRequest,
   renderSlackResult,
   sanitizeOutput as sanitizeSlackOutput,
+  selfHealNotice,
   slackOptionsFromConfig,
   slackOwnerKey,
   unescapeSlackText,
@@ -184,6 +185,7 @@ export {
   type LimitReachedResult,
   type BillingStatus,
   type RejectedResult,
+  type SelfHealEvent,
 } from './daemon';
 
 export {

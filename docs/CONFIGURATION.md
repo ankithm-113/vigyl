@@ -80,7 +80,7 @@ variables always beat `.env`.
     "allowed_channel_ids": [],        // empty: any conversation the bot is in
     "team_id": "T0123ABCD45",         // pins the workspace
     "trigger_prefix": "!vigyl",
-    "notify_channel_id": ""           // optional channel for self-heal and health notices
+    "notify_channel_id": ""           // optional channel for self-heal notices
     // bot_token and app_token come from .env: SLACK_BOT_TOKEN, SLACK_APP_TOKEN
   },
 
@@ -221,13 +221,18 @@ tokens; `vigyl slack disconnect` turns it off. The security model:
 
 - Only the members in `allowed_user_ids` can command Vigyl; messages from
   anyone else are ignored. Enabling Slack with an empty list is a config error.
-- `allowed_channel_ids`, when set, also limits where commands are accepted.
+- `allowed_channel_ids`, when set, is the complete list of conversations commands are accepted in. A direct
+  message to the bot counts only if its `D…` id is listed too. Empty means any conversation the bot is in.
 - `team_id` pins the workspace: events from any other workspace are ignored.
   `connect` fills it in from the bot token.
 - The tokens live in `.env` only, never in `vigyl.config.json`, and are
   redacted from logs. CLI output shows at most `xoxb-…` and the last 4 characters.
 - An approval stays with the person who asked for it: nobody else in the
   channel can approve or deny it.
+- With `notify_channel_id` set, Vigyl posts there after every self-heal: what it fixed and which files it
+  patched, or that it could not fix a command and needs you. Health alerts still go to Telegram.
+- Slack runs beside Telegram. If it cannot start (a revoked token, Slack down), the daemon logs it and keeps
+  running.
 
 When `enabled` is true, `bot_token` must start with `xoxb-`, `app_token` with
 `xapp-`, and every id must be Slack-shaped: member ids start with `U` or `W`,

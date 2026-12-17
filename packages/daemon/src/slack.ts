@@ -40,7 +40,7 @@
  */
 import { logger, redactSecrets } from './logger';
 import { explainStopReason, progressBar } from './bot';
-import type { CommandResult, ApprovalRequiredResult, VigylDaemon } from './daemon';
+import type { CommandResult, ApprovalRequiredResult, SelfHealEvent, VigylDaemon } from './daemon';
 import type { SlackConfig } from './config';
 
 // ---------------------------------------------------------------------------
@@ -70,6 +70,19 @@ export interface SlackInterfaceOptions {
 }
 
 export const DEFAULT_TRIGGER_PREFIX = '!vigyl';
+
+/**
+ * The line posted to notify_channel_id after a self-heal (guide 2.5). Plain
+ * text: notify() redacts and escapes it.
+ */
+export function selfHealNotice(event: SelfHealEvent): string {
+  const files = event.patchedFiles.length === 0 ? '' : ' Patched: ' + event.patchedFiles.join(', ') + '.';
+  const patches = event.attempts - 1;
+  const tries = patches + (patches === 1 ? ' patch' : ' patches');
+  return event.success
+    ? ':white_check_mark: Self-heal fixed "' + event.command + '" after ' + tries + '.' + files
+    : ':warning: Self-heal could not fix "' + event.command + '" after ' + tries + '. It needs you.' + files;
+}
 
 /** Map the validated `slack` config block onto the interface's options. */
 export function slackOptionsFromConfig(slack: SlackConfig): SlackInterfaceOptions {

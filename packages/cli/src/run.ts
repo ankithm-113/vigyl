@@ -10,6 +10,7 @@ import chalk from 'chalk';
 import {
   ConfigError,
   type DashboardServer,
+  SlackInterface,
   TeamManager,
   TelegramInterface,
   VigylDaemon,
@@ -17,6 +18,9 @@ import {
   listDevices,
   loadConfig,
   logger,
+  redactSecrets,
+  selfHealNotice,
+  slackOptionsFromConfig,
   startDashboard,
 } from '@vigylx/daemon';
 import { removePidFile, writePidRecord } from './service';
@@ -95,6 +99,29 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     }
   }
 
+  // Slack (Month 5), beside Telegram. Like the WebSocket, a failure to start
+  // (bad token, Slack down) is logged and survived: Telegram still works.
+  let slack: SlackInterface | undefined;
+  if (config.slack.enabled) {
+    const candidate = new SlackInterface(slackOptionsFromConfig(config.slack), daemon);
+    try {
+      await candidate.start();
+      slack = candidate;
+      if (config.slack.notify_channel_id !== '') {
+        daemon.onSelfHeal((event) => {
+          void candidate.notify(selfHealNotice(event)).catch(() => undefined);
+        });
+      }
+    } catch (err) {
+      await candidate.stop().catch(() => undefined);
+      const reason = redactSecrets(err instanceof Error ? err.message : String(err));
+      logger.error('Slack could not start', { reason });
+      const nl = String.fromCharCode(10);
+      console.error(chalk.yellow(nl + '⚠ Slack did not start: ' + reason));
+      console.error(chalk.gray('  Telegram still works. Check it with: vigyl slack status --check' + nl));
+    }
+  }
+
   // The detached child writes its own record: `vigyl start` writes one for the
   // child pid it spawned, but in foreground mode nobody else knows we exist.
   writePidRecord(
@@ -118,6 +145,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         await bot.stop();
         if (ws) await ws.stop();
         if (dashboard) await dashboard.stop();
+        if (slack) await slack.stop();
         await daemon.stop();
       } catch (err) {
         logger.warn('Error during shutdown', {
@@ -156,6 +184,9 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   }
   if (dashboard) {
     console.log(chalk.gray(`  Dashboard: http://127.0.0.1:${dashboard.port} (run: vigyl dashboard)`));
+  }
+  if (slack) {
+    console.log(chalk.gray(`  Slack: connected (${config.slack.allowed_user_ids.length} allowed member(s))`));
   }
   console.log(chalk.gray('  Ctrl-C to stop.\n'));
 

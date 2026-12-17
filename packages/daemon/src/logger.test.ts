@@ -63,6 +63,8 @@ describe('redactSecrets', () => {
       fakeToken('xoxp', '1111111111-2222222222-3333333333-abcdef0123456789'),
       fakeToken('xoxa', '2-abcdef0123456789'),
       fakeToken('xoxr', 'abcdef0123456789'),
+      fakeToken('xoxe', '1-abcdef0123456789'),
+      fakeToken('xoxs', 'abcdef0123456789'),
       fakeToken('xapp', '1-A0123456789-1234567890-abcdef0123'),
     ];
     for (const token of tokens) {

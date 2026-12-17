@@ -215,6 +215,17 @@ function explainClaimFailure(failure: 'unknown' | 'expired' | 'wrong_owner'): st
   }
 }
 
+/** A command that went through at least one patch-and-retry. */
+export interface SelfHealEvent {
+  command: string;
+  description: string;
+  /** Total runs, so 2 means one patch. */
+  attempts: number;
+  success: boolean;
+  /** Workspace-relative paths the patches wrote, in order. */
+  patchedFiles: string[];
+}
+
 export class VigylDaemon {
   private readonly config: VigylConfig;
   private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
@@ -250,6 +261,7 @@ export class VigylDaemon {
   private readonly commands: HistoryStore;
   private readonly monitor: HealthMonitor;
   private onHealthAlert: ((chatIds: readonly number[], alerts: readonly HealthAlert[]) => void) | undefined;
+  private readonly selfHealListeners: Array<(event: SelfHealEvent) => void> = [];
 
   private running = false;
   private startedAt: number | undefined;
@@ -714,6 +726,29 @@ export class VigylDaemon {
     return hadHistory || hadSession;
   }
 
+  /**
+   * Hear about every command that went through a patch-and-retry, fixed or
+   * not. Used for Slack notices (Month 5); returns a function that stops it.
+   * A listener that throws is logged and never affects the command.
+   */
+  onSelfHeal(listener: (event: SelfHealEvent) => void): () => void {
+    this.selfHealListeners.push(listener);
+    return () => {
+      const index = this.selfHealListeners.indexOf(listener);
+      if (index !== -1) this.selfHealListeners.splice(index, 1);
+    };
+  }
+
+  private emitSelfHeal(event: SelfHealEvent): void {
+    for (const listener of [...this.selfHealListeners]) {
+      try {
+        listener(event);
+      } catch (err) {
+        logger.warn('Self-heal listener failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
+
   /** Register where health alerts should be delivered. */
   onHealthAlerts(
     handler: (chatIds: readonly number[], alerts: readonly HealthAlert[]) => void,
@@ -816,6 +851,13 @@ export class VigylDaemon {
       if (heal.attempts > 1) {
         this.counts.selfHealAttempts += 1;
         if (heal.success) this.counts.selfHealSucceeded += 1;
+        this.emitSelfHeal({
+          command: parsed.command,
+          description: parsed.description,
+          attempts: heal.attempts,
+          success: heal.success,
+          patchedFiles: heal.patches.map((patch) => patch.proposedPath),
+        });
       }
 
       const commandId = this.logs.write(heal.output, {
