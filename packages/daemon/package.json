@@ -21,6 +21,8 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.115.0",
+    "@slack/socket-mode": "^3.2.0",
+    "@slack/web-api": "^8.9.0",
     "@types/ws": "^8.18.2",
     "dotenv": "^16.4.5",
     "grammy": "^1.45.1",
