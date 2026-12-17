@@ -7,8 +7,8 @@ const PRICE_TTL_MS = 10 * 60 * 1000;
 const FALLBACK_TTL_MS = 60 * 1000;
 const FALLBACK = 'Price shown at checkout';
 
-type Prices = { pro: string; team: string };
-const fallbackPrices: Prices = { pro: FALLBACK, team: FALLBACK };
+// An annual entry exists only when that plan has an annual price configured.
+export type Prices = { pro: string; team: string; proAnnual?: string; teamAnnual?: string };
 
 export function escapeHtml(value: string): string {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -17,6 +17,12 @@ export function escapeHtml(value: string): string {
 
 export function createPriceCache({ stripe, config, clock }: Dependencies) {
   let cached: { expiresAt: number; prices: Promise<Prices> } | undefined;
+  const annual = {
+    ...(config.stripePriceProAnnual ? { proAnnual: config.stripePriceProAnnual } : {}),
+    ...(config.stripePriceTeamAnnual ? { teamAnnual: config.stripePriceTeamAnnual } : {}),
+  };
+  const fallbackPrices: Prices = { pro: FALLBACK, team: FALLBACK,
+    ...Object.fromEntries(Object.keys(annual).map(name => [name, FALLBACK])) };
 
   async function retrieve(id: string): Promise<string> {
     try {
@@ -38,10 +44,12 @@ export function createPriceCache({ stripe, config, clock }: Dependencies) {
       const now = clock().getTime();
       if (!cached || now >= cached.expiresAt) {
         const entry: { expiresAt: number; prices: Promise<Prices> } = { expiresAt: now + PRICE_TTL_MS, prices: Promise.resolve(fallbackPrices) };
-        entry.prices = Promise.all([retrieve(config.stripePricePro), retrieve(config.stripePriceTeam)])
-          .then(([pro, team]) => {
-            if (pro === FALLBACK || team === FALLBACK) entry.expiresAt = Math.min(entry.expiresAt, now + FALLBACK_TTL_MS);
-            return { pro, team };
+        const ids: [keyof Prices, string][] = [['pro', config.stripePricePro], ['team', config.stripePriceTeam],
+          ...Object.entries(annual) as [keyof Prices, string][]];
+        entry.prices = Promise.all(ids.map(async ([name, id]) => [name, await retrieve(id)] as const))
+          .then(found => {
+            if (found.some(([, text]) => text === FALLBACK)) entry.expiresAt = Math.min(entry.expiresAt, now + FALLBACK_TTL_MS);
+            return Object.fromEntries(found) as Prices;
           });
         cached = entry;
       }
@@ -88,6 +96,9 @@ function page(title: string, content: string): string {
     form { display: grid; gap: 8px; margin-top: auto; }
     input, button { font: inherit; padding: 10px; border: 1px solid #fff; border-radius: 4px; min-width: 0; }
     input { background: #000000; color: #fff; }
+    fieldset { border: 1px solid #555; border-radius: 4px; padding: 8px 12px; margin: 0; }
+    fieldset label { display: flex; gap: 8px; align-items: center; }
+    input[type="radio"] { padding: 0; margin: 0; }
     button { background: #fff; color: #000000; cursor: pointer; font-weight: bold; }
     code { overflow-wrap: anywhere; }
     footer { border-top: 1px solid #555; margin-top: 32px; padding-top: 16px; }
@@ -102,10 +113,22 @@ ${content}
 </html>`;
 }
 
-function checkoutForm(plan: 'pro' | 'team'): string {
+// Monthly is checked by default; the annual choice exists only when an
+// annual price is configured. No script: the browser submits the radio value.
+function billingChoice(annualOffered: boolean): string {
+  if (!annualOffered) return '';
+  return `<fieldset>
+    <legend>Billing</legend>
+    <label><input type="radio" name="billing" value="monthly" checked> Monthly</label>
+    <label><input type="radio" name="billing" value="annual"> Annual</label>
+  </fieldset>
+  `;
+}
+
+function checkoutForm(plan: 'pro' | 'team', annual?: string): string {
   return `<form method="POST" action="/checkout" enctype="application/x-www-form-urlencoded">
   <input type="hidden" name="plan" value="${escapeHtml(plan)}">
-  <label for="${escapeHtml(plan)}-email">Email address</label>
+  ${billingChoice(annual !== undefined)}  <label for="${escapeHtml(plan)}-email">Email address</label>
   <input id="${escapeHtml(plan)}-email" name="email" type="email" required maxlength="254" autocomplete="email">
   <button type="submit">Choose ${escapeHtml(plan.toUpperCase())}</button>
 </form>`;
@@ -128,21 +151,23 @@ ${error ? `<p role="alert">${escapeHtml(error)}</p>` : ''}
   <section>
     <h2>PRO</h2>
     <p>${escapeHtml(prices.pro)}</p>
+    ${prices.proAnnual === undefined ? '' : `<p>Annual: ${escapeHtml(prices.proAnnual)}</p>`}
     <ul>
       <li>Unlimited commands</li>
       <li>Licence seats (default 1)</li>
     </ul>
-    ${checkoutForm('pro')}
+    ${checkoutForm('pro', prices.proAnnual)}
   </section>
   <section>
     <h2>TEAM</h2>
     <p>${escapeHtml(prices.team)}</p>
+    ${prices.teamAnnual === undefined ? '' : `<p>Annual: ${escapeHtml(prices.teamAnnual)}</p>`}
     <ul>
       <li>Unlimited commands</li>
       <li>Team invites</li>
       <li>Default 10 seats</li>
     </ul>
-    ${checkoutForm('team')}
+    ${checkoutForm('team', prices.teamAnnual)}
   </section>
 </div>
 <p>Have a promotion code? Enter it on the checkout page.</p>

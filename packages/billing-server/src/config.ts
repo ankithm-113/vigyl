@@ -3,6 +3,9 @@ export interface Config {
   stripeWebhookSecret: string;
   stripePricePro: string;
   stripePriceTeam: string;
+  // Optional: when unset, annual billing is not offered for that plan.
+  stripePriceProAnnual?: string;
+  stripePriceTeamAnnual?: string;
   licenseKeySecret: string;
   smtpHost: string;
   smtpPort: number;
@@ -12,6 +15,49 @@ export interface Config {
   publicUrl: string;
   dbPath: string;
   port: number;
+  // Exact HTTPS origins allowed to call POST /license/validate from a browser.
+  webOrigins: string[];
+}
+
+export type Billing = 'monthly' | 'annual';
+
+// The configured price ids are the only source of truth for which plan a
+// subscription is; prices themselves live in Stripe, never in this code.
+export function planForPrice(config: Config, priceId: unknown):
+    { plan: 'pro' | 'team'; billing: Billing } | undefined {
+  if (typeof priceId !== 'string' || !priceId) return undefined;
+  if (priceId === config.stripePricePro) return { plan: 'pro', billing: 'monthly' };
+  if (priceId === config.stripePriceTeam) return { plan: 'team', billing: 'monthly' };
+  if (priceId === config.stripePriceProAnnual) return { plan: 'pro', billing: 'annual' };
+  if (priceId === config.stripePriceTeamAnnual) return { plan: 'team', billing: 'annual' };
+  return undefined;
+}
+
+export function annualPrice(config: Config, plan: 'pro' | 'team'): string | undefined {
+  return plan === 'pro' ? config.stripePriceProAnnual : config.stripePriceTeamAnnual;
+}
+
+// A browser Origin header is scheme://host[:port] with no path, so only an
+// exact HTTPS origin (an optional trailing slash aside) is accepted.
+export function parseWebOrigins(value: string | undefined): { origins: string[]; ignored: number } {
+  const origins: string[] = [];
+  let ignored = 0;
+  for (const entry of (value ?? '').split(',').map(part => part.trim()).filter(Boolean)) {
+    let origin: string | undefined;
+    try {
+      const url = new URL(entry);
+      if (url.protocol === 'https:' && !url.username && !url.password &&
+          (entry === url.origin || entry === url.origin + '/')) origin = url.origin;
+    } catch {
+      // Unparseable entries are ignored below.
+    }
+    if (origin) {
+      if (!origins.includes(origin)) origins.push(origin);
+    } else {
+      ignored++;
+    }
+  }
+  return { origins, ignored };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -46,11 +92,32 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     throw new Error('Invalid PUBLIC_URL: expected an HTTP(S) base URL');
   }
 
+  function optional(name: string): string | undefined {
+    const value = env[name]?.trim();
+    return value ? value : undefined;
+  }
+
+  const prices = [required('STRIPE_PRICE_PRO'), required('STRIPE_PRICE_TEAM'),
+    optional('STRIPE_PRICE_PRO_ANNUAL'), optional('STRIPE_PRICE_TEAM_ANNUAL')] as const;
+  const defined = prices.filter((price): price is string => price !== undefined);
+  // One price id for two plans would let a purchase map to the wrong plan.
+  if (new Set(defined).size !== defined.length) {
+    throw new Error('Invalid Stripe prices: each STRIPE_PRICE_* must be a different price id');
+  }
+
+  const web = parseWebOrigins(env.WEB_ORIGINS);
+  if (web.ignored) {
+    console.warn('Ignoring ' + web.ignored + ' invalid WEB_ORIGINS entr' + (web.ignored === 1 ? 'y' : 'ies') +
+      ': expected exact https:// origins with no path or credentials');
+  }
+
   return {
     stripeSecretKey: required('STRIPE_SECRET_KEY'),
     stripeWebhookSecret: required('STRIPE_WEBHOOK_SECRET'),
-    stripePricePro: required('STRIPE_PRICE_PRO'),
-    stripePriceTeam: required('STRIPE_PRICE_TEAM'),
+    stripePricePro: prices[0],
+    stripePriceTeam: prices[1],
+    ...(prices[2] ? { stripePriceProAnnual: prices[2] } : {}),
+    ...(prices[3] ? { stripePriceTeamAnnual: prices[3] } : {}),
     licenseKeySecret,
     smtpHost: required('SMTP_HOST'),
     smtpPort: port('SMTP_PORT', '587'),
@@ -60,5 +127,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicUrl,
     dbPath: required('DB_PATH', './billing.db'),
     port: port('PORT', '3001'),
+    webOrigins: web.origins,
   };
 }

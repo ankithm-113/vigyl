@@ -1,6 +1,6 @@
 import type Stripe from 'stripe';
 import type { DatabaseSync } from 'node:sqlite';
-import type { Config } from './config';
+import { planForPrice, type Config } from './config';
 import { bySubscription, transaction, type PaidPlan } from './db';
 import { deriveKey, hashKey } from './keys';
 
@@ -122,14 +122,26 @@ export function createWebhookHandler(deps: Dependencies) {
       case 'checkout.session.completed': {
         const session = event.data.object;
         if (session.mode !== 'subscription') break;
-        const plan = session.metadata?.plan;
+        const claimed = session.metadata?.plan;
         const email = session.customer_details?.email ?? session.customer_email ?? session.metadata?.email;
         const id = referenceId(session.subscription);
-        if (!isPlan(plan) || !isEmail(email) || !id) {
+        // Metadata may be absent (the plan then comes from the price alone), but
+        // a present value that is no plan at all marks a session we did not make.
+        if ((claimed !== undefined && !isPlan(claimed)) || !isEmail(email) || !id) {
           console.warn('Ignoring checkout without valid subscription, plan or email');
           break;
         }
         const subscription = await stripe.subscriptions.retrieve(id);
+        // The price id decides the plan, monthly or annual alike: metadata is
+        // only a hint, so a tampered or missing value cannot turn PRO into TEAM.
+        const plan = planForPrice(config, subscription.items.data[0]?.price.id)?.plan;
+        if (!plan) {
+          console.warn('Ignoring checkout whose subscription price is not a configured plan');
+          break;
+        }
+        if (claimed !== undefined && claimed !== plan) {
+          console.warn('Checkout metadata plan disagrees with its price; using the price');
+        }
         const until = period(subscription);
         apply = (now) => {
           db.prepare(`
@@ -170,8 +182,7 @@ export function createWebhookHandler(deps: Dependencies) {
         apply = (now) => {
           const existing = bySubscription(db, subscription.id);
           if (!existing) return;
-          const plan = price === config.stripePricePro ? 'pro' :
-            price === config.stripePriceTeam ? 'team' : existing.plan;
+          const plan = planForPrice(config, price)?.plan ?? existing.plan;
           db.prepare(`
             UPDATE licenses SET plan = ?, seats = ?, valid_until = ?, active = ?, updated_at = ?
             WHERE subscription_id = ?
