@@ -76,9 +76,62 @@ export interface SiteContent {
     pricingPath: string;
     pricingLinkLabel: string;
     pricingNote: string;
+    /** The site's own checkout page. */
+    checkoutLink: Link;
+  };
+  activate: {
+    meta: { title: string; description: string };
+    heading: string;
+    intro: string;
+    keyLabel: string;
+    show: string;
+    hide: string;
+    submit: string;
+    checking: string;
+    privacy: string;
+    noscript: string;
+    result: {
+      heading: string;
+      plan: string;
+      seats: string;
+      validUntil: string;
+      commandLabel: string;
+      usage: string;
+      usageCommand: string;
+    };
+    errors: {
+      badShape: string;
+      invalid: string;
+      network: string;
+      timeout: string;
+      unexpected: string;
+    };
+  };
+  checkout: {
+    meta: { title: string; description: string };
+    heading: string;
+    intro: string;
+    pricesNote: string;
+    /** Path on the billing server; the base comes from lib/config. */
+    pricesPath: string;
+    pricesLinkLabel: string;
+    /** Display names for the two paid plans; summaries and features come from plans.list. */
+    cards: { plan: 'pro' | 'team'; name: string }[];
+    selected: string;
+    billingLegend: string;
+    monthly: string;
+    annual: string;
+    annualNote: string;
+    emailLabel: string;
+    submit: string;
+    after: { heading: string; emailed: string; activate: string; command: string; promo: string };
+    checkKey: Link;
   };
   footer: { links: Link[]; licence: string; version: string };
 }
+
+/** Display names for the plan ids the billing server returns. */
+export const PLAN_NAMES = { pro: 'Pro', team: 'Team' } as const;
 
 export const INTEGRATIONS = [
   'GitHub',
@@ -100,9 +153,11 @@ export const content: SiteContent = {
   nav: {
     logo: 'vigyl',
     cursor: '_',
+    // Root-relative, so the same nav works on /activate and /checkout.
     anchors: [
-      { label: 'how it works', href: '#how-it-works' },
-      { label: 'plans', href: '#plans' },
+      { label: 'how it works', href: '/#how-it-works' },
+      { label: 'plans', href: '/#plans' },
+      { label: 'licence', href: '/activate' },
     ],
     github: { label: 'GitHub', href: REPO_URL },
   },
@@ -229,6 +284,74 @@ export const content: SiteContent = {
     pricingPath: '/pricing',
     pricingLinkLabel: 'See prices',
     pricingNote: 'Prices are shown on the pricing page.',
+    checkoutLink: { label: 'Buy Pro or Team', href: '/checkout' },
+  },
+
+  activate: {
+    meta: {
+      title: 'Check a licence key: Vigyl',
+      description: 'Paste a Vigyl licence key to see its plan, seats and expiry, and the command that activates it.',
+    },
+    heading: 'Check a licence key',
+    intro:
+      'Paste the key from your licence email to see whether it is valid, and get the command that activates it on your server.',
+    keyLabel: 'Licence key',
+    show: 'Show',
+    hide: 'Hide',
+    submit: 'Check key',
+    checking: 'Checking…',
+    privacy:
+      'The key is sent only to the billing server, in the body of one request. This page does not store it or put it in the address bar.',
+    noscript: 'This check runs in your browser and needs JavaScript. You can also run the activate command on your server directly.',
+    result: {
+      heading: 'This key is valid',
+      plan: 'Plan',
+      seats: 'Seats',
+      validUntil: 'Valid until',
+      commandLabel: 'Run this on your server',
+      usage: 'For this month’s usage, run this on the server:',
+      usageCommand: 'vigyl license status',
+    },
+    errors: {
+      badShape:
+        'That does not look like a licence key. Keys are 8 to 200 characters: letters, digits, "_" and "-", with no spaces.',
+      invalid: 'This key is not valid. It may be unknown, revoked or expired.',
+      network: 'Could not reach the billing server. Check your connection and try again.',
+      timeout: 'The billing server did not answer within 10 seconds. Try again in a moment.',
+      unexpected: 'The billing server sent an unexpected reply. Try again later.',
+    },
+  },
+
+  checkout: {
+    meta: {
+      title: 'Buy Pro or Team: Vigyl',
+      description: 'Choose a Vigyl plan and billing period, then pay on Stripe. The licence key is emailed to you.',
+    },
+    heading: 'Buy Pro or Team',
+    intro:
+      'Choose a plan, a billing period and the email address your licence key should go to. Payment happens on the Stripe checkout page.',
+    pricesNote: 'Prices are on the pricing page, and Stripe shows the amount again before you pay.',
+    pricesPath: '/pricing',
+    pricesLinkLabel: 'See prices',
+    cards: [
+      { plan: 'pro', name: 'Pro' },
+      { plan: 'team', name: 'Team' },
+    ],
+    selected: 'Selected',
+    billingLegend: 'Billing',
+    monthly: 'Monthly',
+    annual: 'Annual',
+    annualNote: 'Annual billing may not be offered for every plan. If it is not, the billing server says so and nothing is charged.',
+    emailLabel: 'Email for your licence key',
+    submit: 'Continue to payment',
+    after: {
+      heading: 'After you pay',
+      emailed: 'Your licence key is emailed to you after payment.',
+      activate: 'Activate it on your server with:',
+      command: 'vigyl license activate <key>',
+      promo: 'Have a promotion code? Enter it on the Stripe checkout page.',
+    },
+    checkKey: { label: 'Check a licence key', href: '/activate' },
   },
 
   footer: {

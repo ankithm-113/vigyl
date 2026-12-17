@@ -39,6 +39,12 @@ export function Plans() {
           >
             {s.pricingLinkLabel}
           </ExternalLink>
+          <a
+            href={s.checkoutLink.href}
+            className="rounded bg-fg px-4 py-2 font-mono font-semibold text-bg hover:bg-muted"
+          >
+            {s.checkoutLink.label}
+          </a>
         </p>
       </div>
     </section>
