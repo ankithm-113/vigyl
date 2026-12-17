@@ -1082,3 +1082,350 @@ distribution build.
 
 Update download answers only after the build and its distribution link are
 verified. The APK and Play internal testing are pending at drafting time.
+
+---
+
+# v0.5.0 launch copy
+
+## 0. Before posting
+
+- [ ] All four public v0.5.0 packages are on npm.
+- [ ] The v0.5.0 GitHub release is out.
+
+For anything that links to vigyl.dev or mentions buying a plan, both
+of these must also be true.
+
+- [ ] The website is deployed and working at vigyl.dev.
+- [ ] The billing server is live and Stripe has passed an end-to-end test
+  from checkout through licence delivery and activation.
+
+Once npm and GitHub are live, the X thread and both Reddit posts can go
+out with just the GitHub link. Product Hunt needs a working site, so it
+waits until vigyl.dev is live.
+
+---
+
+## 1. X / Twitter - thread of 5
+
+Counts include line breaks and the full URL as written.
+
+Post 1 (224 characters)
+
+```
+I like starting a build from my phone. Reading 200 lines of compiler output on it is another story.
+
+I just released Vigyl v0.5.0. You can run commands on your server from your phone and read the output later on your laptop.
+```
+
+Post 2 (217 characters)
+
+```
+Run vigyl dashboard on the machine running Vigyl. It prints a login link for 127.0.0.1:8473.
+
+You can read past commands and their output, with secrets redacted. If the daemon is on another machine, use an SSH tunnel.
+```
+
+Post 3 (228 characters)
+
+```
+I added Slack commands too. They're off by default. You choose which Slack member IDs can run commands. If a command needs approval, only the person who asked can approve it.
+
+I haven't tested this in a real Slack workspace yet.
+```
+
+Post 4 (215 characters)
+
+```
+I built Datadog and PagerDuty integrations, bringing the total to nine. Every write needs approval, even acknowledging an incident. A monitor mute has to expire.
+
+I haven't tested either one with a real account yet.
+```
+
+Post 5 (215 characters)
+
+```
+Still early beta. The phone connection has no TLS yet. Use a trusted network or VPN.
+
+Android from source, iPhone via Expo Go.
+
+npm install -g @vigylx/cli
+vigyl init
+vigyl start
+
+https://github.com/ankithm-113/vigyl
+```
+
+---
+
+## 2. Hacker News - follow-up
+
+Use the body as a follow-up in the original discussion. For a separate
+follow-up, use the title below. Vigyl has already had its Show HN.
+
+**Title**
+
+```
+Vigyl v0.5.0 adds a local dashboard and Slack commands
+```
+
+**Body**
+
+```
+When I first posted Vigyl here, it was a Telegram bot. The daemon still
+runs on your machine. These days I can type "run the tests" on my phone
+and watch the output there.
+
+When a build fails, I want to see the command and the compiler output
+side by side with my editor. That's harder to do on a phone.
+
+In v0.5.0, run vigyl dashboard to get a login link. It opens a read-only
+page on 127.0.0.1:8473 with past commands and their output. Vigyl redacts
+secrets. If the daemon is on another machine, I use an SSH tunnel.
+
+I also added Slack commands and two MCP servers, Datadog and PagerDuty.
+Every write through either integration needs approval. That includes
+acknowledging an incident. I've built all three, but I haven't tested
+Slack in a real workspace or the other two with real accounts yet.
+
+Still early beta. The daemon sends your request to OpenAI or Anthropic.
+The phone connection has no TLS yet. Use a trusted network or a VPN.
+
+https://github.com/ankithm-113/vigyl (AGPL-3.0)
+
+If you let people run commands from chat, which actions do you require
+a second person to sign off on?
+
+- Ankith
+```
+
+### Answers to have ready
+
+**Can anyone in the Slack channel run a command or approve mine?**
+
+```
+Slack is off by default. You have to put each member's Slack ID on the
+allow-list. You can also pin the workspace and restrict commands to
+specific channels. Socket Mode means there's no inbound port to open.
+
+Only the person who asked can approve the action with the Slack buttons.
+That's confirmation by the requester. It doesn't give you a second
+reviewer.
+```
+
+**What does the model see?**
+
+```
+The daemon sends your request to OpenAI (gpt-4o-mini by default) or
+Anthropic. For self-heal, it also sends the error output and the files
+involved. For example, if a TypeScript build fails, the model can see
+the failing file and the local files it imports. Vigyl can try a patch
+and rerun the build up to three times.
+```
+
+**Why no TLS yet?**
+
+```
+I've kept the app connection scoped to a trusted network or VPN for this
+beta. I haven't added TLS. HMAC authenticates the device, but anyone who
+can read the traffic can see the commands and output. I wouldn't expose
+the app port to the internet.
+```
+
+**Why a local dashboard instead of a hosted one?**
+
+```
+I wanted to read a long build log in a browser. The daemon already has
+the history, so I can serve it on loopback without putting a copy on
+another server. The page can't run commands. For remote access I can
+reuse SSH.
+```
+
+**Have you used Slack, Datadog and PagerDuty with real accounts?**
+
+```
+No. All three are built. I still need to try the approval buttons in a
+real Slack workspace and test Datadog and PagerDuty with real accounts.
+One limit I already know about is that Datadog may reject event posts
+for new organisations because its v1 events API is closed to them.
+```
+
+---
+
+## 3. Reddit
+
+### r/selfhosted
+
+**Title**
+
+```
+I added a read-only dashboard on 127.0.0.1 to Vigyl, my self-hosted server tool
+```
+
+**Body**
+
+```
+I built Vigyl to run commands on my server from my phone. With v0.5.0
+I can start the tests on my way out the door and read the full output
+in a browser when I get back.
+
+Run vigyl dashboard on the host to get a login link. You only need it
+once per browser session. The page listens on 127.0.0.1:8473 only.
+It shows past commands and their output with secrets redacted. You
+can't run commands from it.
+
+If your server is headless, open an SSH tunnel first and use the link
+on your laptop. The dashboard is on by default. Set dashboard.enabled
+to false to turn it off.
+
+I also added Slack. You bring your own Slack app and keep the Slack
+keys in your .env. Socket Mode means you don't have to forward a port.
+Slack is off by default. You choose which member IDs can run commands.
+I haven't tested this in a real Slack workspace yet.
+
+One thing to know about self-hosting Vigyl is that the daemon calls
+OpenAI or Anthropic with your request. If it tries to fix a code error,
+the model also sees the error output and the files involved.
+
+Early beta, AGPL-3.0. The phone connection has no TLS yet, so stick to
+a trusted network or VPN.
+
+https://github.com/ankithm-113/vigyl
+
+If you run a headless box at home, how do you usually get to pages that
+only listen on localhost?
+```
+
+### r/devops
+
+**Title**
+
+```
+Would you require approval to acknowledge a PagerDuty incident from a phone?
+```
+
+**Body**
+
+```
+Say I'm away from my desk and a monitor keeps firing. I'd like to check
+the metric, see who's on call and acknowledge the incident from my phone.
+I want a chance to stop before that last step.
+
+I'm building Vigyl, a daemon you run on your server and control from
+your phone. It's in early beta. I built two MCP integrations for v0.5.0
+and haven't tested either with a real account yet.
+
+In Datadog you can read metrics, monitors and incidents. Posting an event
+or muting a monitor always needs approval. A mute can last from one minute
+to seven days. There's no way to leave it muted indefinitely.
+
+In PagerDuty you can list services, check incidents and see who's on call
+(names only). Acknowledging, resolving or creating an incident always
+needs approval.
+
+That's every write across both integrations. In the app you approve
+with your fingerprint or Face ID. The app connection has no TLS yet,
+so use a trusted network or VPN.
+
+https://github.com/ankithm-113/vigyl
+
+Would you put the same approval step on acknowledging an incident as
+you would on resolving it? I'm curious how that works on your rotation.
+```
+
+---
+
+## 4. Product Hunt - Post only after vigyl.dev is live
+
+**Tagline (43 characters)**
+
+```
+Run commands on your server from your phone
+```
+
+**Description (224 characters)**
+
+```
+Ask Vigyl to run the tests. Watch the output on your phone and approve destructive commands with your fingerprint or Face ID. The daemon runs on your server. A new read-only dashboard lets you look up past runs in a browser.
+```
+
+**Maker's first comment**
+
+```
+Hey, I'm Ankith. My first version of Vigyl was a Telegram bot. I wanted
+to type "run the tests" on my phone and see what happened on my server.
+
+The phone is fine for a pass or fail. For a long stack trace I want
+my laptop. So in v0.5.0 I added a local, read-only dashboard. Run
+vigyl dashboard on the host and follow the login link to see past
+commands and their output in a browser.
+
+I also built Slack commands and integrations for Datadog and PagerDuty.
+I haven't tested Slack in a real workspace or either integration with
+a real account yet.
+
+It's an early beta. The daemon calls OpenAI or Anthropic. The app
+connection has no TLS yet, so use a trusted network or VPN. Build the
+Android app from source or use Expo Go on iPhone.
+
+The code is AGPL-3.0. The free tier includes 100 commands a month.
+
+https://github.com/ankithm-113/vigyl
+
+What's the first command you'd want to run from your phone?
+```
+
+**Topics**
+
+Developer Tools, Open Source, Productivity
+
+---
+
+## 5. Waitlist email - launch announcement
+
+Send only to people who opted in. Exclude unsubscribed addresses, verify
+the sender and reply-to, and test the unsubscribe link before sending.
+
+**Send day** — Day 0
+
+**From and reply-to** — Ankith <[sender address]>
+
+**Subject** — Vigyl v0.5.0 is out - read build output in your browser
+
+**Body**
+
+```
+Hey,
+
+You signed up for Vigyl a while back. I just released v0.5.0.
+
+You can ask Vigyl to run the tests from your phone. Now, when you get
+back to your desk, you can run vigyl dashboard and read the output in
+your browser. The page is read-only and runs on your own machine.
+
+I also built Slack commands and integrations for Datadog and PagerDuty.
+I haven't tried Slack in a real workspace or tested Datadog and PagerDuty
+with real accounts yet.
+
+The free tier includes 100 commands a month.
+
+To get started, run these in your project directory on the machine
+where you want Vigyl to run.
+
+npm install -g @vigylx/cli
+vigyl init
+vigyl start
+
+The README walks you through connecting your phone.
+
+https://github.com/ankithm-113/vigyl
+
+Build the Android app from source or use Expo Go on iPhone. The app
+connection has no TLS yet, so use a trusted network or VPN.
+
+It's still an early beta. If you try it, reply and tell me the first
+thing that didn't work the way you expected.
+
+- Ankith
+
+Unsubscribe — [unsubscribe link]
+```
