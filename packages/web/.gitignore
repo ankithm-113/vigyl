@@ -2,3 +2,5 @@
 test-dist/
 next-env.d.ts
 *.tsbuildinfo
+out/
+/public/media/orbit-word.mp4

@@ -1,60 +1,55 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
 import { content } from '@/lib/content';
-import { ExternalLink } from './ExternalLink';
 
 export function Hero() {
-  const { hero } = content;
+  const film = useRef<HTMLVideoElement>(null);
+  const [playing, setPlaying] = useState(false);
+  const [available, setAvailable] = useState(false);
+  const s = content.hero;
+
+  useEffect(() => {
+    const video = film.current!;
+    if (video.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA) setAvailable(true);
+    const preference = matchMedia('(prefers-reduced-motion: reduce)');
+    function update() {
+      if (preference.matches) video.pause();
+      else void video.play().catch(() => setPlaying(false));
+    }
+    update();
+    preference.addEventListener('change', update);
+    return () => preference.removeEventListener('change', update);
+  }, []);
+
   return (
-    <section id="top" aria-labelledby="hero-heading" className="border-b border-border">
-      <div className="mx-auto max-w-5xl px-4 py-16 sm:px-6 sm:py-24">
-        <p className="inline-block rounded border border-border px-2 py-1 font-mono text-xs text-muted">
-          {hero.badge}
-        </p>
-        <h1
-          id="hero-heading"
-          className="mt-6 max-w-3xl text-4xl font-semibold leading-tight tracking-tight sm:text-5xl"
-        >
-          {hero.heading}
-        </h1>
-        <p className="mt-6 max-w-2xl text-lg leading-relaxed text-muted">{hero.lede}</p>
-
-        <div className="mt-10 max-w-xl">
-          <p className="font-mono text-xs text-muted">{hero.install.label}</p>
-          <pre className="mt-2 overflow-x-auto rounded border border-border bg-surface p-4 font-mono text-sm leading-7">
-            <code>
-              {hero.install.lines.map((line) => (
-                <span key={line} className="block">
-                  <span aria-hidden="true" className="select-none text-muted">
-                    {'› '}
-                  </span>
-                  {line}
-                </span>
-              ))}
-            </code>
-          </pre>
+    <section className="opening">
+      <div className="hero">
+        <video ref={film} muted playsInline loop preload="metadata" aria-hidden="true"
+          src="/media/orbit-word.mp4" poster="/media/signal.jpg"
+          onCanPlay={() => setAvailable(true)} onError={() => setAvailable(false)}
+          onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} />
+        {available && <button type="button" className="playback" aria-label={playing ? s.pause : s.play}
+          onClick={() => playing ? film.current?.pause() : void film.current?.play().catch(() => setPlaying(false))}>
+          {playing ? 'Ⅱ' : '▶'}
+        </button>}
+        <div className="wrap">
+          <h1>{s.heading[0]}<br />{s.heading[1]}</h1>
+          <div className="pitch">
+            <p>{content.meta.description}</p>
+            <div className="flex flex-wrap gap-3">
+              <a className="button" href={s.primary.href}>{s.primary.label}</a>
+              <a className="button outline-button" href={s.secondary.href}>{s.secondary.label}</a>
+            </div>
+          </div>
         </div>
-
-        <div className="mt-8 flex flex-wrap gap-3">
-          <ExternalLink
-            href={hero.primary.href}
-            className="rounded bg-fg px-4 py-2 font-mono text-sm font-semibold text-bg hover:bg-muted"
-          >
-            {hero.primary.label}
-          </ExternalLink>
-          <ExternalLink
-            href={hero.secondary.href}
-            className="rounded border border-border px-4 py-2 font-mono text-sm hover:border-fg"
-          >
-            {hero.secondary.label}
-          </ExternalLink>
-        </div>
-
-        <ul className="mt-10 max-w-2xl space-y-3 text-sm leading-relaxed text-muted">
-          {hero.notes.map((note) => (
-            <li key={note} className="border-l border-border pl-3">
-              {note}
-            </li>
-          ))}
-        </ul>
+      </div>
+      <div className="ticker">
+        {[0, 1].map((i) => (
+          <ul key={i} aria-hidden={i === 1}>
+            {s.tools.map((tool) => <li key={tool}>{tool}</li>)}
+          </ul>
+        ))}
       </div>
     </section>
   );

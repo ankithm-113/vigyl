@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { DEFAULT_BILLING_URL } from './config';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildCsp, STRIPE_CHECKOUT_ORIGIN } from './csp';
@@ -49,4 +51,16 @@ test("'unsafe-eval' only under next dev", () => {
     "'unsafe-inline'",
     "'unsafe-eval'",
   ]);
+});
+
+test('static export keeps the production policy and security headers', () => {
+  const config = readFileSync('netlify.toml', 'utf8');
+  const policy = buildCsp({ billingOrigin: DEFAULT_BILLING_URL, dev: false });
+  for (const header of [
+    'Content-Security-Policy = "' + policy + '"',
+    'X-Content-Type-Options = "nosniff"',
+    'X-Frame-Options = "DENY"',
+    'Referrer-Policy = "strict-origin-when-cross-origin"',
+    'Permissions-Policy = "camera=(), microphone=(), geolocation=()"',
+  ]) assert.ok(config.includes(header), header);
 });

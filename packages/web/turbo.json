@@ -1,0 +1,9 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "env": ["NEXT_PUBLIC_BILLING_URL"],
+      "outputs": ["out/**", ".next/**", "!.next/cache/**", "*.tsbuildinfo"]
+    }
+  }
+}
