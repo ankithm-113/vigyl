@@ -69,6 +69,11 @@ variables always beat `.env`.
     "free_command_limit": 100
   },
 
+  "dashboard": {
+    "enabled": true,                  // local read-only web page of command history
+    "port": 8473                      // 1024-65535; always bound to 127.0.0.1
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -121,6 +126,7 @@ of waiting out `cooldown_seconds`.
 | `VIGYL_LOG_LEVEL` | `daemon.log_level` |
 | `VIGYL_HITL_TIMEOUT_SECONDS` | `hitl.timeout_seconds` |
 | `VIGYL_BILLING_URL` | `billing.url` |
+| `VIGYL_DASHBOARD_PORT` | `dashboard.port` |
 | `VIGYL_CONFIG` | path to the config file itself |
 | `VIGYL_SHELL` | shell used to run commands |
 
@@ -172,6 +178,25 @@ activate a license, then restart the daemon if it is running.
 The license key, cached license status and usage are stored in
 `<workspace_root>/.vigyl/` with owner-only file modes on POSIX systems.
 Do not share that directory.
+
+**`dashboard`** is a read-only web page of the command history and each
+command's stored output, served by the daemon itself. Run `vigyl dashboard` to
+get the login link (`--open` opens it in your browser). The security model:
+
+- It listens on `127.0.0.1` only. The address is not a setting. From another
+  machine, tunnel: `ssh -L 8473:127.0.0.1:8473 user@server`, then open the link
+  on your own machine.
+- On start the daemon writes a random token to `.vigyl/dashboard.json`
+  (owner-only, mode 0600) and deletes it on stop. The link trades the token for
+  an HttpOnly, SameSite=Strict session cookie and redirects, so the token leaves
+  the address bar. Ten wrong tokens in a minute lock login for a minute.
+- Requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` are
+  refused, which stops DNS-rebinding pages. Only GET and HEAD are accepted; there
+  are no CORS headers and the page carries no JavaScript.
+- It is read-only: nothing on it can run, approve or deny anything. Output is
+  shown through the same secret redaction as the log, last 64 KB only.
+
+If the port is taken the daemon logs a warning and runs without the dashboard.
 
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed
@@ -265,6 +290,7 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 .vigyl/
 ├── daemon.pid              pid, start time, workspace
 ├── history.json            durable per-chat command history
+├── dashboard.json          dashboard port and login token (0600, while running)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process

@@ -99,6 +99,15 @@ program
     process.on('SIGTERM', finish);
   });
 
+program
+  .command('dashboard')
+  .description('Print the login link for the local read-only dashboard (127.0.0.1 only)')
+  .option('--open', 'also open the link in the default browser')
+  .action(async (options: { open?: boolean }) => {
+    const { dashboard } = await import('./commands/dashboard');
+    finish(await dashboard(options));
+  });
+
 // `vigyl device ...` — secrets an app uses to connect over WebSocket. A device
 // secret is equivalent to a shell on this machine.
 const device = program
