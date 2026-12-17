@@ -67,6 +67,7 @@ function makeConfig(overrides: Partial<VigylConfig> = {}): VigylConfig {
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
     dashboard: { enabled: false, port: 8473 },
+    slack: { enabled: false, bot_token: '', app_token: '', allowed_user_ids: [], allowed_channel_ids: [], team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '' },
     hitl: { require_for: ['production', 'delete', 'push'], timeout_seconds: 300 },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
     monitor: {

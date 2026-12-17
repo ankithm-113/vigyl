@@ -3,6 +3,12 @@ import { describe, it } from 'node:test';
 
 import { getLogLevel, isLogLevel, redactSecrets, setLogLevel } from './logger';
 
+// Fake Slack tokens are assembled at run time: written out whole, they look
+// real enough for GitHub's push protection to block the push.
+function fakeToken(kind: string, rest: string): string {
+  return kind + '-' + rest;
+}
+
 describe('redactSecrets', () => {
   it('redacts values under credential-shaped keys', () => {
     const out = redactSecrets({
@@ -49,6 +55,25 @@ describe('redactSecrets', () => {
 
     assert.ok(!String(out).includes('AAHfitZxUvW'));
     assert.match(String(out), /\[REDACTED-BOT-TOKEN\]/);
+  });
+
+  it('scrubs every kind of Slack token out of free-form text', () => {
+    const tokens = [
+      fakeToken('xoxb', '1111111111-2222222222-AbCdEfGhIjKlMnOp'),
+      fakeToken('xoxp', '1111111111-2222222222-3333333333-abcdef0123456789'),
+      fakeToken('xoxa', '2-abcdef0123456789'),
+      fakeToken('xoxr', 'abcdef0123456789'),
+      fakeToken('xapp', '1-A0123456789-1234567890-abcdef0123'),
+    ];
+    for (const token of tokens) {
+      const out = String(redactSecrets('Authorization: Bearer ' + token + ' then more'));
+      assert.ok(!out.includes(token.slice(-8)), 'token tail survived');
+      assert.ok(out.includes(token.slice(0, 4) + '-[REDACTED]') || out.includes('xapp-[REDACTED]'));
+      assert.ok(out.endsWith(' then more'));
+    }
+    const nested = redactSecrets({ note: 'SLACK_APP_TOKEN=' + fakeToken('xapp', '1-A0123456789-1234567890-abcdef0123') }) as Record<string, string>;
+    assert.equal(nested['note'], 'SLACK_APP_TOKEN=xapp-[REDACTED]');
+    assert.equal(redactSecrets('the xoxb- prefix alone'), 'the xoxb- prefix alone');
   });
 
   it('walks arrays and nested objects', () => {

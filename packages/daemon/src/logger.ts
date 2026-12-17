@@ -37,6 +37,10 @@ const SECRET_KEY_PATTERN = /(api[_-]?key|token|secret|password|passwd|authorizat
  * a word character, so \b never matches there.
  */
 const SECRET_VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  // Slack: bot (xoxb), user (xoxp), legacy workspace (xoxa), refresh (xoxr)
+  // and app-level (xapp) tokens. First, so no later rule sees half a token.
+  // Built from a string: escape sequences do not survive saving in this repo.
+  [new RegExp('(xox[abpr]|xapp)-[A-Za-z0-9-]{6,}', 'g'), '$1-[REDACTED]'],
   [/sk-ant-[A-Za-z0-9_-]{8,}/g, 'sk-ant-[REDACTED]'],
   // OpenAI: sk-proj-, sk-svcacct-, sk-admin-, or legacy bare sk-. After the
   // Anthropic rule, whose replacement is too short to match this one.

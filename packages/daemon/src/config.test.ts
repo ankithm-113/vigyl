@@ -13,9 +13,16 @@ import {
   isConfigLoaded,
   loadConfig,
   resetConfig,
+  getDefaultConfig,
   resolveLlm,
 } from './config';
 import { getLogLevel, setLogLevel } from './logger';
+
+// Fake Slack tokens are assembled at run time: written out whole, they look
+// real enough for GitHub's push protection to block the push.
+function fakeToken(kind: string, rest: string): string {
+  return kind + '-' + rest;
+}
 
 const ENV_KEYS = [
   'VIGYL_CONFIG',
@@ -28,6 +35,11 @@ const ENV_KEYS = [
   'VIGYL_MODEL',
   'VIGYL_LOG_LEVEL',
   'VIGYL_HITL_TIMEOUT_SECONDS',
+  'SLACK_BOT_TOKEN',
+  'SLACK_APP_TOKEN',
+  'VIGYL_SLACK_ALLOWED_USER_IDS',
+  'VIGYL_SLACK_ALLOWED_CHANNEL_IDS',
+  'VIGYL_SLACK_TEAM_ID',
 ] as const;
 
 let tmpDir: string;
@@ -309,5 +321,117 @@ describe('LLM provider selection', () => {
         return true;
       },
     );
+  });
+});
+
+describe('slack config', () => {
+  const BOT = fakeToken('xoxb', '1111111111-2222222222-AbCdEfGhIjKlMnOp');
+  const APP = fakeToken('xapp', '1-A0123456789-1234567890-abcdef0123');
+  const enabled = (extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+    ...validConfig(),
+    slack: { enabled: true, bot_token: BOT, app_token: APP, allowed_user_ids: ['U0123ABCD45'], ...extra },
+  });
+  const problemsOf = (fn: () => unknown): string[] => {
+    try {
+      fn();
+    } catch (err) {
+      assert.ok(err instanceof ConfigError);
+      return err.problems;
+    }
+    assert.fail('expected a ConfigError');
+  };
+
+  it('is off with empty defaults when the block is absent, so old configs stay valid', () => {
+    write(validConfig());
+    assert.deepEqual(loadConfig(configPath).slack, {
+      enabled: false,
+      bot_token: '',
+      app_token: '',
+      allowed_user_ids: [],
+      allowed_channel_ids: [],
+      team_id: '',
+      trigger_prefix: '!vigyl',
+      notify_channel_id: '',
+    });
+  });
+
+  it('requires nothing, and checks nothing, while disabled', () => {
+    write({ ...validConfig(), slack: { enabled: false, bot_token: 'nope', allowed_user_ids: ['lowercase'] } });
+    assert.equal(loadConfig(configPath).slack.enabled, false);
+  });
+
+  it('accepts a complete enabled block', () => {
+    write(enabled({ allowed_channel_ids: ['C0123ABCD45', 'G01234567', 'D0123456789ABCD'], team_id: 'T0123ABCD45' }));
+    const slack = loadConfig(configPath).slack;
+    assert.equal(slack.enabled, true);
+    assert.deepEqual(slack.allowed_channel_ids, ['C0123ABCD45', 'G01234567', 'D0123456789ABCD']);
+    assert.equal(slack.team_id, 'T0123ABCD45');
+  });
+
+  it('takes tokens and ids from the environment over the file', () => {
+    write({ ...validConfig(), slack: { enabled: true, bot_token: 'xoxb-file', app_token: 'xapp-file' } });
+    process.env['SLACK_BOT_TOKEN'] = BOT;
+    process.env['SLACK_APP_TOKEN'] = APP;
+    process.env['VIGYL_SLACK_ALLOWED_USER_IDS'] = 'U0123ABCD45, W0123ABCD45';
+    process.env['VIGYL_SLACK_ALLOWED_CHANNEL_IDS'] = 'C0123ABCD45';
+    process.env['VIGYL_SLACK_TEAM_ID'] = 'T0123ABCD45';
+    const slack = loadConfig(configPath).slack;
+    assert.equal(slack.bot_token, BOT);
+    assert.equal(slack.app_token, APP);
+    assert.deepEqual(slack.allowed_user_ids, ['U0123ABCD45', 'W0123ABCD45']);
+    assert.deepEqual(slack.allowed_channel_ids, ['C0123ABCD45']);
+    assert.equal(slack.team_id, 'T0123ABCD45');
+  });
+
+  it('rejects wrong token prefixes when enabled, naming the env var', () => {
+    write(enabled({ bot_token: fakeToken('xoxp', '1-user-token'), app_token: fakeToken('xoxb', 'not-an-app-token') }));
+    const problems = problemsOf(() => loadConfig(configPath));
+    assert.ok(problems.some((p) => p.startsWith('slack.bot_token') && p.includes('xoxb-') && p.includes('SLACK_BOT_TOKEN')));
+    assert.ok(problems.some((p) => p.startsWith('slack.app_token') && p.includes('xapp-') && p.includes('SLACK_APP_TOKEN')));
+    for (const p of problems) assert.ok(!p.includes('user-token') && !p.includes('not-an-app-token'), 'a token leaked into an error');
+  });
+
+  it('rejects missing tokens when enabled', () => {
+    write({ ...validConfig(), slack: { enabled: true, allowed_user_ids: ['U0123ABCD45'] } });
+    const problems = problemsOf(() => loadConfig(configPath));
+    assert.ok(problems.some((p) => p.startsWith('slack.bot_token') && p.includes('required')));
+    assert.ok(problems.some((p) => p.startsWith('slack.app_token') && p.includes('required')));
+  });
+
+  it('says clearly that an enabled Slack nobody may use is a misconfiguration', () => {
+    write(enabled({ allowed_user_ids: [] }));
+    const problems = problemsOf(() => loadConfig(configPath));
+    assert.ok(problems.some((p) => p.startsWith('slack.allowed_user_ids') && p.includes('nobody is allowed')));
+  });
+
+  it('rejects ids that are not Slack-shaped', () => {
+    for (const [extra, field] of [
+      [{ allowed_user_ids: ['C0123ABCD45'] }, 'slack.allowed_user_ids'],
+      [{ allowed_user_ids: ['u0123abcd45'] }, 'slack.allowed_user_ids'],
+      [{ allowed_user_ids: ['U123'] }, 'slack.allowed_user_ids'],
+      [{ allowed_user_ids: ['U0123ABCD45678901'] }, 'slack.allowed_user_ids'],
+      [{ allowed_channel_ids: ['U0123ABCD45'] }, 'slack.allowed_channel_ids'],
+      [{ allowed_channel_ids: ['#general'] }, 'slack.allowed_channel_ids'],
+      [{ team_id: 'acme' }, 'slack.team_id'],
+      [{ notify_channel_id: 'general' }, 'slack.notify_channel_id'],
+      [{ trigger_prefix: '' }, 'slack.trigger_prefix'],
+    ] as const) {
+      write(enabled(extra));
+      const problems = problemsOf(() => loadConfig(configPath));
+      assert.ok(problems.some((p) => p.startsWith(field)), field + ' ' + JSON.stringify(extra));
+    }
+  });
+
+  it('rejects unknown keys in the block', () => {
+    write({ ...validConfig(), slack: { signing_secret: 'x' } });
+    assert.throws(() => loadConfig(configPath), /Unrecognized key/);
+  });
+
+  it('is in the init skeleton, off and without tokens', () => {
+    const slack = getDefaultConfig(tmpDir)['slack'] as Record<string, unknown>;
+    assert.equal(slack['enabled'], false);
+    assert.equal(slack['trigger_prefix'], '!vigyl');
+    assert.equal('bot_token' in slack, false);
+    assert.equal('app_token' in slack, false);
   });
 });
