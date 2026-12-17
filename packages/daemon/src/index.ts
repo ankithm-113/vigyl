@@ -38,6 +38,13 @@ export {
   type Provider,
   resolveConfigPath,
   type VigylConfig,
+  SlackConfigSchema,
+  isSlackAppToken,
+  isSlackBotToken,
+  isSlackChannelId,
+  isSlackTeamId,
+  isSlackUserId,
+  type SlackConfig,
 } from './config';
 
 export {

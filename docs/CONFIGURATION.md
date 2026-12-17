@@ -74,6 +74,16 @@ variables always beat `.env`.
     "port": 8473                      // 1024-65535; always bound to 127.0.0.1
   },
 
+  "slack": {
+    "enabled": false,                 // off unless you turn it on
+    "allowed_user_ids": ["U0123ABCD45"],   // Slack member ids; everyone else is ignored
+    "allowed_channel_ids": [],        // empty: any conversation the bot is in
+    "team_id": "T0123ABCD45",         // pins the workspace
+    "trigger_prefix": "!vigyl",
+    "notify_channel_id": ""           // optional channel for self-heal and health notices
+    // bot_token and app_token come from .env: SLACK_BOT_TOKEN, SLACK_APP_TOKEN
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -127,6 +137,11 @@ of waiting out `cooldown_seconds`.
 | `VIGYL_HITL_TIMEOUT_SECONDS` | `hitl.timeout_seconds` |
 | `VIGYL_BILLING_URL` | `billing.url` |
 | `VIGYL_DASHBOARD_PORT` | `dashboard.port` |
+| `SLACK_BOT_TOKEN` | `slack.bot_token` (keep it in `.env`) |
+| `SLACK_APP_TOKEN` | `slack.app_token` (keep it in `.env`) |
+| `VIGYL_SLACK_ALLOWED_USER_IDS` | `slack.allowed_user_ids` (comma-separated) |
+| `VIGYL_SLACK_ALLOWED_CHANNEL_IDS` | `slack.allowed_channel_ids` (comma-separated) |
+| `VIGYL_SLACK_TEAM_ID` | `slack.team_id` |
 | `VIGYL_CONFIG` | path to the config file itself |
 | `VIGYL_SHELL` | shell used to run commands |
 
@@ -197,6 +212,27 @@ get the login link (`--open` opens it in your browser). The security model:
   shown through the same secret redaction as the log, last 64 KB only.
 
 If the port is taken the daemon logs a warning and runs without the dashboard.
+
+**`slack`** is the Slack interface, off by default. `vigyl slack connect` walks
+through creating the Slack app (Socket Mode, so no public URL), checks both
+tokens live, writes `SLACK_BOT_TOKEN` and `SLACK_APP_TOKEN` to `.env` (mode
+0600) and the rest to this file. `vigyl slack status --check` re-checks the
+tokens; `vigyl slack disconnect` turns it off. The security model:
+
+- Only the members in `allowed_user_ids` can command Vigyl; messages from
+  anyone else are ignored. Enabling Slack with an empty list is a config error.
+- `allowed_channel_ids`, when set, also limits where commands are accepted.
+- `team_id` pins the workspace: events from any other workspace are ignored.
+  `connect` fills it in from the bot token.
+- The tokens live in `.env` only, never in `vigyl.config.json`, and are
+  redacted from logs. CLI output shows at most `xoxb-…` and the last 4 characters.
+- An approval stays with the person who asked for it: nobody else in the
+  channel can approve or deny it.
+
+When `enabled` is true, `bot_token` must start with `xoxb-`, `app_token` with
+`xapp-`, and every id must be Slack-shaped: member ids start with `U` or `W`,
+channel ids with `C`, `G` or `D`, the workspace id with `T`, followed by
+capital letters and digits (9-15 characters in all).
 
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed

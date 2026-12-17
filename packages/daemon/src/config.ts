@@ -115,6 +115,105 @@ const ChatIdSchema = z.union([z.number(), z.string()]).transform((raw, ctx) => {
   return parsed;
 });
 
+/**
+ * Slack ids: one prefix letter, then uppercase letters and digits. Slack says
+ * not to rely on a fixed length (ids grew from 9 to 11 characters), so 9-15 in
+ * all is accepted. Users are U (or W in Enterprise Grid), conversations C
+ * (public), G (private) or D (direct message), workspaces T. Built from string
+ * pieces: escape sequences do not survive saving in this repo.
+ */
+const SLACK_ID_TAIL = '[A-Z0-9]{8,14}';
+const SLACK_USER_ID = new RegExp('^[UW]' + SLACK_ID_TAIL + '$');
+const SLACK_CHANNEL_ID = new RegExp('^[CGD]' + SLACK_ID_TAIL + '$');
+const SLACK_TEAM_ID = new RegExp('^T' + SLACK_ID_TAIL + '$');
+const SLACK_BOT_TOKEN = new RegExp('^xoxb-[A-Za-z0-9-]+$');
+const SLACK_APP_TOKEN = new RegExp('^xapp-[A-Za-z0-9-]+$');
+
+export function isSlackUserId(value: string): boolean {
+  return SLACK_USER_ID.test(value);
+}
+export function isSlackChannelId(value: string): boolean {
+  return SLACK_CHANNEL_ID.test(value);
+}
+export function isSlackTeamId(value: string): boolean {
+  return SLACK_TEAM_ID.test(value);
+}
+/** A bot token's shape: xoxb- and token characters only (no spaces, quotes or newlines). */
+export function isSlackBotToken(value: string): boolean {
+  return SLACK_BOT_TOKEN.test(value);
+}
+/** An app-level token's shape (Socket Mode): xapp- and token characters only. */
+export function isSlackAppToken(value: string): boolean {
+  return SLACK_APP_TOKEN.test(value);
+}
+
+/**
+ * The Slack interface. Off by default, and when on, an operator-owned
+ * allow-list decides who may command, like telegram.allowed_chat_ids: the
+ * Month 5 guide's version let anyone in the workspace run and approve commands,
+ * and wrote the tokens in plain text into a file Vigyl does not read. Tokens
+ * belong in .env (SLACK_BOT_TOKEN, SLACK_APP_TOKEN); nothing here is required
+ * while enabled is false.
+ */
+export const SlackConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    bot_token: z.string().default(''),
+    app_token: z.string().default(''),
+    /** Slack member ids allowed to command. Nobody else is answered. */
+    allowed_user_ids: z.array(z.string()).default([]),
+    /** When non-empty, commands are accepted only in these conversations. */
+    allowed_channel_ids: z.array(z.string()).default([]),
+    /** The workspace id; when set, events from any other workspace are ignored. */
+    team_id: z.string().default(''),
+    trigger_prefix: z.string().min(1, 'must not be empty').max(32).default('!vigyl'),
+    /** Optional conversation for self-heal and health notices. */
+    notify_channel_id: z.string().default(''),
+  })
+  .strict()
+  .superRefine((slack, ctx) => {
+    if (!slack.enabled) return;
+    const problem = (field: string, message: string): void => {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+    };
+    if (!isSlackBotToken(slack.bot_token)) {
+      problem(
+        'bot_token',
+        slack.bot_token === ''
+          ? 'required when slack is enabled — the Bot User OAuth Token, xoxb-…'
+          : 'must be a bot token starting with xoxb-',
+      );
+    }
+    if (!isSlackAppToken(slack.app_token)) {
+      problem(
+        'app_token',
+        slack.app_token === ''
+          ? 'required when slack is enabled — an app-level token with connections:write, xapp-…'
+          : 'must be an app-level token starting with xapp-',
+      );
+    }
+    if (slack.allowed_user_ids.length === 0) {
+      problem(
+        'allowed_user_ids',
+        'slack is enabled but nobody is allowed to use it — add your Slack member id (U…), or set enabled to false',
+      );
+    }
+    for (const id of slack.allowed_user_ids) {
+      if (!isSlackUserId(id)) problem('allowed_user_ids', `"${id}" is not a Slack member id (U… or W…)`);
+    }
+    for (const id of slack.allowed_channel_ids) {
+      if (!isSlackChannelId(id)) problem('allowed_channel_ids', `"${id}" is not a Slack channel id (C…, G… or D…)`);
+    }
+    if (slack.team_id !== '' && !isSlackTeamId(slack.team_id)) {
+      problem('team_id', `"${slack.team_id}" is not a Slack workspace id (T…)`);
+    }
+    if (slack.notify_channel_id !== '' && !isSlackChannelId(slack.notify_channel_id)) {
+      problem('notify_channel_id', `"${slack.notify_channel_id}" is not a Slack channel id (C…, G… or D…)`);
+    }
+  });
+
+export type SlackConfig = z.infer<typeof SlackConfigSchema>;
+
 // Object prefaults are parsed so that omitted sections still receive every field default.
 export const VigylConfigSchema = z
   .object({
@@ -207,6 +306,8 @@ export const VigylConfigSchema = z
       })
       .strict()
       .prefault({}),
+
+    slack: SlackConfigSchema.prefault({}),
 
     mcp_servers: z
       .array(
@@ -316,6 +417,11 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'hitl.timeout_seconds': 'VIGYL_HITL_TIMEOUT_SECONDS',
   'monitor.interval_seconds': 'VIGYL_MONITOR_INTERVAL_SECONDS',
   'dashboard.port': 'VIGYL_DASHBOARD_PORT',
+  'slack.bot_token': 'SLACK_BOT_TOKEN',
+  'slack.app_token': 'SLACK_APP_TOKEN',
+  'slack.allowed_user_ids': 'VIGYL_SLACK_ALLOWED_USER_IDS',
+  'slack.allowed_channel_ids': 'VIGYL_SLACK_ALLOWED_CHANNEL_IDS',
+  'slack.team_id': 'VIGYL_SLACK_TEAM_ID',
 };
 
 /**
@@ -431,6 +537,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   const daemonSection = isRecord(base['daemon']) ? { ...base['daemon'] } : {};
   const billing = isRecord(base['billing']) ? { ...base['billing'] } : {};
   const dashboard = isRecord(base['dashboard']) ? { ...base['dashboard'] } : {};
+  const slack = isRecord(base['slack']) ? { ...base['slack'] } : {};
 
   const workspace = process.env['VIGYL_WORKSPACE'];
   if (workspace !== undefined && workspace !== '') merged['workspace_root'] = workspace;
@@ -480,6 +587,24 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
     dashboard['port'] = Number(dashboardPort);
   }
 
+  // Slack tokens are secrets: they belong in .env, which reaches process.env.
+  const slackBotToken = process.env['SLACK_BOT_TOKEN'];
+  if (slackBotToken !== undefined && slackBotToken !== '') slack['bot_token'] = slackBotToken;
+
+  const slackAppToken = process.env['SLACK_APP_TOKEN'];
+  if (slackAppToken !== undefined && slackAppToken !== '') slack['app_token'] = slackAppToken;
+
+  const slackUsers = process.env['VIGYL_SLACK_ALLOWED_USER_IDS'];
+  if (slackUsers !== undefined && slackUsers !== '') slack['allowed_user_ids'] = splitChatIds(slackUsers);
+
+  const slackChannels = process.env['VIGYL_SLACK_ALLOWED_CHANNEL_IDS'];
+  if (slackChannels !== undefined && slackChannels !== '') {
+    slack['allowed_channel_ids'] = splitChatIds(slackChannels);
+  }
+
+  const slackTeam = process.env['VIGYL_SLACK_TEAM_ID'];
+  if (slackTeam !== undefined && slackTeam !== '') slack['team_id'] = slackTeam.trim();
+
   if (Object.keys(telegram).length > 0) merged['telegram'] = telegram;
   if (Object.keys(openai).length > 0) merged['openai'] = openai;
   if (Object.keys(anthropic).length > 0) merged['anthropic'] = anthropic;
@@ -487,6 +612,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   if (Object.keys(daemonSection).length > 0) merged['daemon'] = daemonSection;
   if (Object.keys(billing).length > 0) merged['billing'] = billing;
   if (Object.keys(dashboard).length > 0) merged['dashboard'] = dashboard;
+  if (Object.keys(slack).length > 0) merged['slack'] = slack;
 
   return merged;
 }
@@ -589,6 +715,15 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
     dashboard: { enabled: true, port: 8473 },
+    // Tokens are not written here: SLACK_BOT_TOKEN and SLACK_APP_TOKEN go in .env.
+    slack: {
+      enabled: false,
+      allowed_user_ids: [],
+      allowed_channel_ids: [],
+      team_id: '',
+      trigger_prefix: '!vigyl',
+      notify_channel_id: '',
+    },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
     monitor: {
       enabled: true,
