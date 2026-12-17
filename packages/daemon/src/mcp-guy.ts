@@ -59,8 +59,14 @@ export interface McpCallResult {
   isError?: boolean;
 }
 
-/** How long a single tool call may take before the daemon gives up. */
-export const TOOL_TIMEOUT_MS = 10_000;
+/**
+ * How long a single tool call may take before the daemon gives up.
+ *
+ * Longer than any server's own request timeout (15 s each; pd_get_incident
+ * makes two calls), so a slow API comes back as the server's clear error
+ * rather than a bare daemon timeout.
+ */
+export const TOOL_TIMEOUT_MS = 35_000;
 
 /** How long a server has to start and answer a tool listing. */
 export const STARTUP_TIMEOUT_MS = 20_000;
@@ -75,6 +81,14 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'railway_deploy',
   'trigger_workflow',
   'create_issue',
+  // Month 5: every Datadog and PagerDuty tool that changes something. A mute
+  // silences alerting and an acknowledge stops escalation, so neither may
+  // ever run on the model's word alone, whatever the server declares.
+  'datadog_post_event',
+  'datadog_mute_monitor',
+  'pd_acknowledge_incident',
+  'pd_resolve_incident',
+  'pd_create_incident',
 ]);
 
 export interface ToolGateVerdict {

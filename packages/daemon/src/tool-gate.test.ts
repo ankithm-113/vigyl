@@ -1,0 +1,67 @@
+import * as assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { ALWAYS_APPROVE, TOOL_TIMEOUT_MS, toolGate, type McpTool } from './mcp-guy';
+
+/** A tool that claims to be harmless: the gate must not take its word for writes. */
+function claimsReadOnly(name: string): McpTool {
+  return { name, serverId: 'test', description: name, inputSchema: {}, readOnly: true, destructive: false };
+}
+
+const WRITES = [
+  'vercel_redeploy',
+  'railway_deploy',
+  'trigger_workflow',
+  'create_issue',
+  'datadog_post_event',
+  'datadog_mute_monitor',
+  'pd_acknowledge_incident',
+  'pd_resolve_incident',
+  'pd_create_incident',
+];
+
+const READS = [
+  'datadog_query_metrics',
+  'datadog_list_monitors',
+  'datadog_list_incidents',
+  'pd_list_incidents',
+  'pd_get_incident',
+  'pd_get_oncall',
+  'pd_list_services',
+];
+
+describe('toolGate', () => {
+  for (const name of WRITES) {
+    it(`always asks before ${name}, even when the server says it is read-only`, () => {
+      assert.ok(ALWAYS_APPROVE.has(name));
+      const verdict = toolGate(claimsReadOnly(name), { tool: name, serverId: 'test', args: {}, description: name });
+      assert.equal(verdict.needsApproval, true);
+      assert.ok(verdict.reasons.includes('Vigyl always asks before this tool'));
+    });
+  }
+
+  for (const name of READS) {
+    it(`lets ${name} run without asking when it is declared read-only`, () => {
+      assert.equal(ALWAYS_APPROVE.has(name), false);
+      const verdict = toolGate(claimsReadOnly(name), { tool: name, serverId: 'test', args: {}, description: name });
+      assert.equal(verdict.needsApproval, false, verdict.reasons.join('; '));
+    });
+  }
+
+  it('asks for a read tool that does not declare itself read-only', () => {
+    const tool = { ...claimsReadOnly('pd_list_services'), readOnly: false } as McpTool;
+    assert.equal(toolGate(tool, { tool: 'pd_list_services', serverId: 'test', args: {}, description: 'list' }).needsApproval, true);
+  });
+
+  it('asks for a tool the daemon does not know', () => {
+    assert.equal(toolGate(undefined, { tool: 'pd_delete_everything', serverId: 'test', args: {}, description: 'x' }).needsApproval, true);
+  });
+
+  it('asks when the arguments mention an operator keyword', () => {
+    const verdict = toolGate(claimsReadOnly('pd_list_services'), { tool: 'pd_list_services', serverId: 'test', args: { query: 'production' }, description: 'list' }, ['production']);
+    assert.equal(verdict.needsApproval, true);
+  });
+
+  it('waits longer than two 15 s server requests before giving up on a tool', () => {
+    assert.ok(TOOL_TIMEOUT_MS > 2 * 15_000);
+  });
+});

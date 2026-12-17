@@ -274,6 +274,24 @@ available on the daemon's PATH. Add the servers you use to
       "name": "aws",
       "command": "vigyl-mcp-aws",
       "env": { "AWS_REGION": "${AWS_REGION}" }
+    },
+    {
+      "name": "datadog",
+      "command": "vigyl-mcp-datadog",
+      "env": {
+        "DD_API_KEY": "${DD_API_KEY}",
+        "DD_APP_KEY": "${DD_APP_KEY}",
+        "DD_SITE": "${DD_SITE}"
+      }
+    },
+    {
+      "name": "pagerduty",
+      "command": "vigyl-mcp-pagerduty",
+      "env": {
+        "PD_API_TOKEN": "${PD_API_TOKEN}",
+        "PD_FROM_EMAIL": "${PD_FROM_EMAIL}",
+        "PD_REGION": "${PD_REGION}"
+      }
     }
   ]
 }
@@ -317,8 +335,24 @@ not call `cloudwatch:ListMetrics`. To scope the log reads more tightly, move
 not support resource-level permissions for that listing action. See the
 [AWS CloudWatch Logs authorization reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_logs.html).
 
+Datadog needs an API key and an application key. `DD_SITE` defaults to
+`datadoghq.com`; set it to your site (for example `datadoghq.eu` or
+`us5.datadoghq.com`). Only Datadog's documented sites are accepted, so the keys
+can never be sent to another host. Listing incidents needs the `incident_read`
+permission. Monitor mutes last 1 minute to 7 days; there is no indefinite mute.
+Events are always tagged `source:vigyl`. Datadog marks its v1 events API as
+available only to organisations that already used it, so `datadog_post_event`
+may be refused on a new organisation.
+
+PagerDuty needs a REST API token. `PD_FROM_EMAIL` is the email of the
+PagerDuty user the changes are made as; without it the server is read-only.
+`PD_REGION` is `us` (default) or `eu`. On-call results show names only, never
+email addresses or phone numbers.
+
 The daemon always requires approval for `vercel_redeploy`, `railway_deploy`,
-`trigger_workflow` and `create_issue`, even if a server claims they are read-only.
+`trigger_workflow`, `create_issue`, `datadog_post_event`, `datadog_mute_monitor`,
+`pd_acknowledge_incident`, `pd_resolve_incident` and `pd_create_incident`, even if
+a server claims they are read-only.
 Other tools that declare themselves destructive or do not declare themselves
 read-only also require approval. These integrations do not take action merely
 by being configured.
