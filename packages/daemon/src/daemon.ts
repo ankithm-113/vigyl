@@ -668,6 +668,14 @@ export class VigylDaemon {
     return this.commands.list(owner, limit);
   }
 
+  /**
+   * Every chat's and device's history together, newest first, for the local
+   * read-only dashboard. Not reachable from Telegram or the WebSocket.
+   */
+  recentCommands(limit = 100): Array<{ owner: string; entry: HistoryEntry }> {
+    return this.commands.recentAcrossChats(limit);
+  }
+
   /** The message /repeat would re-run, or undefined if there is nothing to repeat. */
   repeatable(owner: ChatKey): HistoryEntry | undefined {
     return this.commands.lastRepeatable(owner);
@@ -771,6 +779,7 @@ export class VigylDaemon {
     const command = 'command' in result ? result.command : undefined;
     const description = 'description' in result ? result.description : undefined;
     const exitCode = 'exitCode' in result ? result.exitCode : undefined;
+    const attempts = 'attempts' in result ? result.attempts : undefined;
     const output = 'output' in result ? result.output : undefined;
 
     const commandId = 'commandId' in result ? result.commandId : undefined;
@@ -780,6 +789,7 @@ export class VigylDaemon {
       status: result.status,
       ...(command === undefined ? {} : { command }),
       ...(exitCode === undefined ? {} : { exitCode }),
+      ...(attempts === undefined ? {} : { attempts }),
       ...(commandId === undefined ? {} : { commandId }),
     });
 

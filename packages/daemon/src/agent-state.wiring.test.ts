@@ -160,6 +160,7 @@ function makeConfig(): VigylConfig {
     anthropic: { api_key: 'sk-ant-test', model: 'test-model' },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
+    dashboard: { enabled: false, port: 8473 },
     billing: { url: 'https://billing.example', free_command_limit: 100, upgrade_url: 'https://vigyl.example/pricing' },
     hitl: { require_for: ['production', 'delete', 'push'], timeout_seconds: 300 },
     self_heal: { enabled: true, max_retries: 1, context_lines: 80 },

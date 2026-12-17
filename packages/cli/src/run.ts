@@ -9,6 +9,7 @@ import * as path from 'node:path';
 import chalk from 'chalk';
 import {
   ConfigError,
+  type DashboardServer,
   TeamManager,
   TelegramInterface,
   VigylDaemon,
@@ -16,6 +17,7 @@ import {
   listDevices,
   loadConfig,
   logger,
+  startDashboard,
 } from '@vigylx/daemon';
 import { removePidFile, writePidRecord } from './service';
 
@@ -74,6 +76,25 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     }
   }
 
+  // The local read-only dashboard. Like the WebSocket, a failure to bind (port
+  // in use) is logged and survived: startDashboard never throws.
+  let dashboard: DashboardServer | undefined;
+  if (config.dashboard.enabled) {
+    const workspaceRoot = config.workspace_root;
+    dashboard = await startDashboard({
+      port: config.dashboard.port,
+      stateDir: path.join(workspaceRoot, '.vigyl'),
+      source: {
+        recentCommands: (limit) => daemon.recentCommands(limit),
+        readLog: (commandId) => daemon.readLog(commandId),
+        devices: () => listDevices(workspaceRoot),
+      },
+    });
+    if (dashboard === undefined) {
+      console.error(chalk.yellow(`⚠ Dashboard did not start on port ${config.dashboard.port} (see the log).`));
+    }
+  }
+
   // The detached child writes its own record: `vigyl start` writes one for the
   // child pid it spawned, but in foreground mode nobody else knows we exist.
   writePidRecord(
@@ -96,6 +117,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       try {
         await bot.stop();
         if (ws) await ws.stop();
+        if (dashboard) await dashboard.stop();
         await daemon.stop();
       } catch (err) {
         logger.warn('Error during shutdown', {
@@ -131,6 +153,9 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     if (ws.deviceCount === 0) {
       console.log(chalk.yellow('  No authorized devices yet — run: vigyl device add'));
     }
+  }
+  if (dashboard) {
+    console.log(chalk.gray(`  Dashboard: http://127.0.0.1:${dashboard.port} (run: vigyl dashboard)`));
   }
   console.log(chalk.gray('  Ctrl-C to stop.\n'));
 

@@ -107,6 +107,7 @@ vigyl start
 | `vigyl device add\|list\|revoke` | Manage the phones allowed to connect |
 | `vigyl start` / `stop` / `status` | Run, stop or check the daemon |
 | `vigyl logs -f` | Follow the daemon log |
+| `vigyl dashboard [--open]` | Link to the local read-only history page (127.0.0.1; SSH-tunnel from elsewhere) |
 | `vigyl license status\|activate` | Plan, usage and licence keys |
 
 `vigyl doctor` is the fastest way to find out why something is not working.
