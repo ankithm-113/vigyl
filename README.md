@@ -22,7 +22,7 @@ vigyl  ▸ ▶ Running (attempt 1/4): npm run build
 
 ## Status
 
-**v0.4.0, early beta, in active development (build month 5).** Built and
+**v0.5.0, early beta, in active development (build month 5).** Built and
 tested, but young. Read [What is not proven yet](#what-is-not-proven-yet)
 before pointing it at anything you care about.
 
@@ -35,8 +35,13 @@ What works today:
   Peer (runs it in a real terminal), Monitor (classifies failures) and MCP Guy
   (talks to your cloud services).
 - **Self-healing builds:** up to 3 fix-and-retry attempts on a failure.
-- **Seven cloud integrations:** GitHub, Firebase, Postgres, Vercel, Railway,
-  Supabase and AWS CloudWatch. Write actions need approval.
+- **Nine cloud integrations:** GitHub, Firebase, Postgres, Vercel, Railway,
+  Supabase, AWS CloudWatch, Datadog and PagerDuty. Write actions need approval.
+  Datadog and PagerDuty still need testing with real accounts.
+- **Slack** (off by default) lets allow-listed members run commands and approve
+  their own requests. We have yet to test it in a real workspace.
+- **Local dashboard:** `vigyl dashboard` gives you a read-only view of command
+  history and output, with secrets redacted.
 - **Plans:** Free (100 commands a month), Pro and Team.
 
 *Vigyl started as a Telegram bot to prove the loop worked. The app is the
