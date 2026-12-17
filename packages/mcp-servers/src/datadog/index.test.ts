@@ -394,3 +394,21 @@ describe('Datadog key hygiene', () => {
     }
   });
 });
+
+describe('request host guard', () => {
+  // The URL is base + path, so a path starting with "@" would turn the API
+  // host into a username and send the keys elsewhere. No tool builds such a
+  // path today; this keeps the guard that stops it from being removed unseen.
+  it('refuses a path that would move the request to another host, before any fetch', async () => {
+    let calls = 0;
+    const fetcher = (async () => {
+      calls += 1;
+      return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } });
+    }) as unknown as typeof fetch;
+    const api = createDatadogApi({ DD_API_KEY: 'k'.repeat(32), DD_APP_KEY: 'a'.repeat(40) }, fetcher);
+    for (const path of ['@evil.example/api/v1/query', '.evil.example/x']) {
+      await assert.rejects(api('GET', path), /outside the Datadog API host/, path);
+    }
+    assert.equal(calls, 0);
+  });
+});
