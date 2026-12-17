@@ -144,12 +144,12 @@ export const content: SiteContent = {
       {
         title: 'Approve anything destructive',
         body:
-          'Every command is checked against the path sandbox and your approval rules. Destructive ones (by default anything matching delete, push, migrate, env or production) wait for you to approve on the phone with your fingerprint or Face ID.',
+          'Every command is checked against a blocklist and your approval rules. A command waits for you to approve it on the phone, with your fingerprint or Face ID, when the model marks it destructive or it matches one of your keywords (by default delete, push, migrate, env and production).',
       },
       {
         title: 'It runs, and fixes code errors',
         body:
-          'The Machine Peer runs the command in a real terminal inside your workspace and streams the output to the app. If it fails, the Monitor classifies the failure; for a code error, the model proposes a fix to one existing file, Vigyl backs that file up, writes the patch and runs the command again, up to 3 retries.',
+          'The Machine Peer runs the command in a real terminal in your workspace and streams the output to the app. If it fails, the Monitor classifies the failure; for a code error, the model proposes a fix to one existing file, Vigyl backs that file up, writes the patch and runs the command again, up to 3 retries.',
       },
     ],
     example: {
@@ -185,7 +185,7 @@ export const content: SiteContent = {
       {
         name: 'Machine Peer',
         role: 'runs',
-        body: 'Runs the command in a real terminal session, confined to your workspace, and streams the output.',
+        body: 'Runs the command in a real terminal session in your workspace and streams the output.',
       },
       {
         name: 'Monitor',
