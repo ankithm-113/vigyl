@@ -196,6 +196,18 @@ export const VigylConfigSchema = z
       .strict()
       .prefault({}),
 
+    /**
+     * The local read-only dashboard (Month 5). Always bound to 127.0.0.1;
+     * the host is deliberately not a setting. Remote use is an SSH tunnel.
+     */
+    dashboard: z
+      .object({
+        enabled: z.boolean().default(true),
+        port: z.number().int().min(1024).max(65535).default(8473),
+      })
+      .strict()
+      .prefault({}),
+
     mcp_servers: z
       .array(
         z
@@ -303,6 +315,7 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'billing.url': 'VIGYL_BILLING_URL',
   'hitl.timeout_seconds': 'VIGYL_HITL_TIMEOUT_SECONDS',
   'monitor.interval_seconds': 'VIGYL_MONITOR_INTERVAL_SECONDS',
+  'dashboard.port': 'VIGYL_DASHBOARD_PORT',
 };
 
 /**
@@ -417,6 +430,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   const hitl = isRecord(base['hitl']) ? { ...base['hitl'] } : {};
   const daemonSection = isRecord(base['daemon']) ? { ...base['daemon'] } : {};
   const billing = isRecord(base['billing']) ? { ...base['billing'] } : {};
+  const dashboard = isRecord(base['dashboard']) ? { ...base['dashboard'] } : {};
 
   const workspace = process.env['VIGYL_WORKSPACE'];
   if (workspace !== undefined && workspace !== '') merged['workspace_root'] = workspace;
@@ -461,12 +475,18 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
     hitl['timeout_seconds'] = Number(hitlTimeout);
   }
 
+  const dashboardPort = process.env['VIGYL_DASHBOARD_PORT'];
+  if (dashboardPort !== undefined && dashboardPort !== '') {
+    dashboard['port'] = Number(dashboardPort);
+  }
+
   if (Object.keys(telegram).length > 0) merged['telegram'] = telegram;
   if (Object.keys(openai).length > 0) merged['openai'] = openai;
   if (Object.keys(anthropic).length > 0) merged['anthropic'] = anthropic;
   if (Object.keys(hitl).length > 0) merged['hitl'] = hitl;
   if (Object.keys(daemonSection).length > 0) merged['daemon'] = daemonSection;
   if (Object.keys(billing).length > 0) merged['billing'] = billing;
+  if (Object.keys(dashboard).length > 0) merged['dashboard'] = dashboard;
 
   return merged;
 }
@@ -568,6 +588,7 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
     billing: { url: 'https://billing.vigyl.dev', free_command_limit: 100 },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
+    dashboard: { enabled: true, port: 8473 },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
     monitor: {
       enabled: true,

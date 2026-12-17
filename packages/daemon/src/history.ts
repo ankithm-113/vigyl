@@ -39,6 +39,8 @@ export interface HistoryEntry {
   command?: string;
   status: CommandStatus;
   exitCode?: number;
+  /** How many runs the self-healing loop made. Absent on older entries. */
+  attempts?: number;
   /** Links to the stored full output, when there is one. */
   commandId?: string;
 }
@@ -195,6 +197,7 @@ export class HistoryStore {
       status: entry.status,
       ...(entry.command === undefined ? {} : { command: clip(entry.command) }),
       ...(entry.exitCode === undefined ? {} : { exitCode: entry.exitCode }),
+      ...(entry.attempts === undefined ? {} : { attempts: entry.attempts }),
       ...(entry.commandId === undefined ? {} : { commandId: entry.commandId }),
     });
 
@@ -209,6 +212,20 @@ export class HistoryStore {
   list(chatId: ChatKey, limit = DEFAULT_MAX_PER_CHAT): readonly HistoryEntry[] {
     const entries = this.data.chats[this.key(chatId)] ?? [];
     return [...entries].reverse().slice(0, Math.max(1, limit));
+  }
+
+  /**
+   * Every chat's entries together, newest first, each with its chat key.
+   *
+   * Only for the operator's local dashboard, which already sees the whole
+   * machine. Nothing a chat or device can reach calls this.
+   */
+  recentAcrossChats(limit: number): Array<{ owner: string; entry: HistoryEntry }> {
+    const all: Array<{ owner: string; entry: HistoryEntry }> = [];
+    for (const [owner, entries] of Object.entries(this.data.chats)) {
+      for (const entry of entries) all.push({ owner, entry: { ...entry } });
+    }
+    return all.sort((a, b) => b.entry.at - a.entry.at).slice(0, Math.max(0, limit));
   }
 
   /**

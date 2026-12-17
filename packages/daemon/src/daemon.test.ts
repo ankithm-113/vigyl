@@ -66,6 +66,7 @@ function makeConfig(overrides: Partial<VigylConfig> = {}): VigylConfig {
     billing: { url: 'https://billing.example', free_command_limit: 100, upgrade_url: 'https://vigyl.example/pricing' },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
+    dashboard: { enabled: false, port: 8473 },
     hitl: { require_for: ['production', 'delete', 'push'], timeout_seconds: 300 },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
     monitor: {

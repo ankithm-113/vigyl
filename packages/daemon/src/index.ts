@@ -70,6 +70,19 @@ export {
 } from './log-store';
 
 export {
+  DASHBOARD_FILENAME,
+  DASHBOARD_HOST,
+  DashboardServer,
+  dashboardTokenPath,
+  readDashboardToken,
+  startDashboard,
+  type DashboardCommand,
+  type DashboardOptions,
+  type DashboardSource,
+  type DashboardTokenFile,
+} from './dashboard';
+
+export {
   DEFAULT_CONTEXT_TURNS,
   SessionStore,
   sanitize,
