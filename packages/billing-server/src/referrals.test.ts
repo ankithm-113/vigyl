@@ -331,6 +331,21 @@ test('an invoice.paid that arrives before the checkout still qualifies it; a zer
   assert.equal(h.balance.length, 1);
 });
 
+test('only the subscription_create invoice is the first one: a later invoice arriving first never qualifies', async t => {
+  const h = await setup(t);
+  const code = h.referrer();
+  await h.referred('sub_late', code);
+  // Stripe events can arrive out of order: a renewal or an update invoice seen before the first one must not credit.
+  await h.paid('sub_late', 'in_cycle', 2900, 'subscription_cycle');
+  await h.paid('sub_late', 'in_update', 1500, 'subscription_update');
+  assert.equal(h.referral('sub_late')?.status, 'pending');
+  assert.equal(h.balance.length, 0);
+  assert.equal(h.db.prepare('SELECT count(*) AS n FROM first_invoices WHERE subscription_id = ?').get('sub_late')!.n, 0);
+  await h.paid('sub_late', 'in_first', 2320);
+  assert.equal(h.referral('sub_late')?.status, 'credited');
+  assert.equal(h.balance.length, 1);
+});
+
 test('self-referral by email or by Stripe customer id is recorded and not credited', async t => {
   const h = await setup(t);
   const code = h.referrer();
