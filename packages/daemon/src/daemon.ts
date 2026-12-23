@@ -48,6 +48,7 @@ import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
 import { resolveLlm, type VigylConfig } from './config';
 import { BillingManager } from './billing';
+import type { DaemonServerFacts } from './server-identity';
 
 export const DAEMON_VERSION = '0.5.0';
 
@@ -405,6 +406,21 @@ export class VigylDaemon {
       limit: summary === undefined ? this.config.billing.free_command_limit : summary.limit,
       upgradeUrl: this.config.billing.upgrade_url,
       checkoutUrl: new URL('/checkout', this.config.billing.url).toString(),
+    };
+  }
+
+  /**
+   * For the WebSocket /server reply: version, model, start time and the names
+   * of connected MCP servers. Picked field by field; the API key never leaves.
+   */
+  serverFacts(): DaemonServerFacts {
+    const llm = resolveLlm(this.config);
+    return {
+      version: DAEMON_VERSION,
+      provider: llm.provider,
+      model: llm.model,
+      ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
+      mcpServers: this.mcp.connectedServers,
     };
   }
 

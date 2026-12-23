@@ -8,7 +8,7 @@
 import { strict as assert } from 'node:assert';
 import { randomBytes } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
@@ -33,7 +33,14 @@ import {
   type AuthHeaders,
   type AuthorizedDevice,
   type WsDaemonLike,
+  REDEEM_PATH,
+  listDevices,
 } from './ws-server';
+import { DAEMON_VERSION, VigylDaemon } from './daemon';
+import { TeamManager } from './team';
+import { cleanText, isServerId } from './server-identity';
+import type { Supervisor } from './supervisor';
+import type { VigylConfig } from './config';
 
 const NL = String.fromCharCode(10);
 
@@ -586,4 +593,236 @@ describe('billing reply', () => {
     });
   });
 
+});
+
+// ---------------------------------------------------------------------------
+// /server (Month 6 Day 3): live, with the real daemon behind the real server
+// ---------------------------------------------------------------------------
+
+describe('/server over a live connection', () => {
+  type Frame = { id: string; type: string; payload: { message?: string; data?: Record<string, unknown> } };
+
+  let workspace = '';
+  let server: VigylWebSocketServer | undefined;
+  let daemon: VigylDaemon | undefined;
+  let WS: typeof import('ws').WebSocket;
+  // Built at run time so no token-shaped literal sits in the source.
+  const apiKey = 'k' + randomBytes(24).toString('hex');
+  const slackToken = 'x' + randomBytes(24).toString('hex');
+
+  const counts = { allowed: 0, recorded: 0, parses: 0, handled: 0 };
+  const billing = {
+    init: async () => undefined,
+    checkCommandAllowed: () => {
+      counts.allowed++;
+      return { allowed: true as const };
+    },
+    recordCommand: () => {
+      counts.recorded++;
+    },
+    getUsageSummary: () => ({ plan: 'free' as const, used: 3, limit: 100, month: '2026-12', resetsInDays: 9 }),
+    seatLimit: () => 5,
+  };
+  const supervisor = {
+    parseCommand: async () => {
+      counts.parses++;
+      throw new Error('the model must not be called for /server');
+    },
+    generatePatch: async () => undefined,
+  };
+
+  before(async () => {
+    ({ WebSocket: WS } = await import('ws'));
+  });
+
+  async function start(options: { realDaemon?: boolean } = {}): Promise<{ port: number; owner: AuthorizedDevice; team: TeamManager }> {
+    workspace = await fsp.mkdtemp(path.join(tmpdir(), 'vigyl-server-info-'));
+    const stateDir = path.join(workspace, '.vigyl');
+    const owner = await addDevice(workspace, 'owner phone');
+    const team = new TeamManager({ stateDir, seatLimit: () => 5 });
+    team.sync(listDevices(workspace).map((d) => d.deviceId));
+    let target: WsDaemonLike;
+    if (options.realDaemon === false) {
+      target = fakeDaemon();
+    } else {
+      const config = {
+        workspace_root: workspace,
+        telegram: { bot_token: '', allowed_chat_ids: [1] },
+        provider: 'anthropic',
+        anthropic: { api_key: apiKey, model: 'claude-haiku-4-5' },
+        billing: { url: 'https://billing.example', free_command_limit: 100, upgrade_url: 'https://vigyl.example/pricing' },
+        mcp_servers: [],
+        ws: { enabled: true, port: 0, host: '127.0.0.1' },
+        dashboard: { enabled: true, port: 8473, terminal: false },
+        slack: { enabled: true, bot_token: slackToken, app_token: slackToken, allowed_user_ids: [], allowed_channel_ids: [], team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '' },
+        hitl: { require_for: ['production'], timeout_seconds: 300 },
+        self_heal: { enabled: false, max_retries: 3, context_lines: 80 },
+        monitor: { enabled: false, interval_seconds: 300, cooldown_seconds: 3600, cpu_percent: 90, memory_percent: 90, disk_percent: 85, services: [] },
+        daemon: { log_level: 'error', log_retention_days: 7 },
+      } as unknown as VigylConfig;
+      daemon = new VigylDaemon(config, { supervisor: supervisor as unknown as Supervisor, billing, stateDir });
+      await daemon.start();
+      const original = daemon.handleCommand.bind(daemon);
+      daemon.handleCommand = (async (...args: Parameters<VigylDaemon['handleCommand']>) => {
+        counts.handled++;
+        return original(...args);
+      }) as VigylDaemon['handleCommand'];
+      target = daemon;
+    }
+    server = new VigylWebSocketServer(target, {
+      port: 0,
+      workspaceRoot: workspace,
+      team,
+      keepaliveMs: 60_000,
+      interfaces: () => ({ telegram: true, slack: true, dashboard: { enabled: true, terminal: false } }),
+    });
+    return { port: await server.start(), owner, team };
+  }
+
+  async function stop(): Promise<void> {
+    await server?.stop();
+    await daemon?.stop();
+    server = undefined;
+    daemon = undefined;
+    if (workspace !== '') await fsp.rm(workspace, { recursive: true, force: true });
+    workspace = '';
+  }
+
+  after(stop);
+
+  function open(port: number, device: { deviceId: string; secret: string }): Promise<{ socket: import('ws').WebSocket; frames: Frame[]; raws: string[] }> {
+    const timestamp = String(Date.now());
+    const nonce = randomBytes(16).toString('hex');
+    const socket = new WS('ws://127.0.0.1:' + port, {
+      headers: {
+        [HEADER_DEVICE]: device.deviceId,
+        [HEADER_TIMESTAMP]: timestamp,
+        [HEADER_NONCE]: nonce,
+        [HEADER_SIGNATURE]: sign(device.secret, device.deviceId, timestamp, nonce),
+      },
+    });
+    const frames: Frame[] = [];
+    const raws: string[] = [];
+    socket.on('message', (data) => {
+      raws.push(String(data));
+      frames.push(JSON.parse(String(data)) as Frame);
+    });
+    return new Promise((resolve, reject) => {
+      socket.once('open', () => resolve({ socket, frames, raws }));
+      socket.once('error', reject);
+    });
+  }
+
+  async function ask(port: number, device: { deviceId: string; secret: string }, text: string): Promise<{ reply: Frame; raw: string; frames: Frame[] }> {
+    const { socket, frames, raws } = await open(port, device);
+    const id = 'req-' + randomBytes(4).toString('hex');
+    socket.send(JSON.stringify({ id, type: 'command', payload: { text } }));
+    const end = Date.now() + 5000;
+    while (!frames.some((f) => f.id === id && (f.type === 'success' || f.type === 'error'))) {
+      if (Date.now() > end) throw new Error('no reply to ' + text);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    socket.close();
+    const index = frames.findIndex((f) => f.id === id);
+    return { reply: frames[index]!, raw: raws[index]!, frames: frames.filter((f) => f.id === id) };
+  }
+
+  it('answers with exactly the contract fields, sourced from the live daemon', async () => {
+    const { port, owner } = await start();
+    const { reply, frames } = await ask(port, owner, '/server');
+    assert.equal(reply.type, 'success');
+    assert.equal(reply.payload.message, 'Server');
+    assert.deepEqual(Object.keys(reply.payload).sort(), ['data', 'message']);
+    assert.equal(frames.length, 1, 'one reply, no progress frames');
+
+    const data = reply.payload.data as Record<string, unknown>;
+    assert.deepEqual(Object.keys(data).sort(), ['agents', 'arch', 'dashboard', 'integrations', 'model', 'name', 'plan', 'platform', 'serverId', 'slack', 'startedAt', 'status', 'telegram', 'uptimeSeconds', 'version']);
+    assert.equal(data['status'], 'server_info');
+    assert.equal(isServerId(data['serverId']), true);
+    assert.equal(data['serverId'], await fsp.readFile(path.join(workspace, '.vigyl', 'server-id'), 'utf8'));
+    assert.equal(data['name'], cleanText(hostname(), 255));
+    assert.equal(data['platform'], process.platform);
+    assert.equal(data['arch'], process.arch);
+    assert.equal(data['version'], DAEMON_VERSION);
+    const startedAt = data['startedAt'] as string;
+    assert.equal(new Date(startedAt).toISOString(), startedAt);
+    assert.equal(startedAt, new Date(daemon!.status.startedAt!).toISOString());
+    assert.equal(Number.isInteger(data['uptimeSeconds']) && (data['uptimeSeconds'] as number) >= 0, true);
+    assert.deepEqual(data['model'], { provider: 'anthropic', name: 'claude-haiku-4-5' });
+    assert.deepEqual(data['agents'], { supervisor: 'idle', machinePeer: 'idle', monitor: 'idle', mcpGuy: 'idle' });
+    assert.deepEqual(data['integrations'], []);
+    assert.equal(data['slack'], true);
+    assert.equal(data['telegram'], true);
+    assert.deepEqual(data['dashboard'], { enabled: true, terminal: false });
+    assert.deepEqual(data['plan'], { tier: 'free', used: 3, limit: 100 });
+
+    // The same id on the next ask (trimmed, any case): stable for this process and on disk.
+    const again = await ask(port, owner, '  /SERVER ');
+    assert.equal((again.reply.payload.data as Record<string, unknown>)['serverId'], data['serverId']);
+    await stop();
+  });
+
+  it('never reaches the command runner, its history, the billing count or the model', async () => {
+    const { port, owner } = await start();
+    const before = { ...counts, history: daemon!.recentCommands().length };
+    await ask(port, owner, '/server');
+    await ask(port, owner, ' /Server ');
+    assert.deepEqual({ ...counts, history: daemon!.recentCommands().length }, before);
+    assert.equal(counts.handled, 0);
+    assert.equal(counts.parses, 0);
+    await stop();
+  });
+
+  it('carries no paths, addresses, keys, tokens or device secrets', async () => {
+    const { port, owner } = await start();
+    const { raw } = await ask(port, owner, '/server');
+    assert.ok(raw.includes('server_info'));
+    for (const secret of [workspace, path.basename(workspace), tmpdir(), apiKey, slackToken, owner.secret, owner.deviceId, '127.0.0.1', 'billing.example', 'vigyl.example']) {
+      assert.equal(raw.includes(secret), false, 'reply must not contain ' + secret);
+    }
+    await stop();
+  });
+
+  it('answers a member device, not only admins', async () => {
+    const { port, owner, team } = await start();
+    const invite = await ask(port, owner, '/invite');
+    const response = await fetch('http://127.0.0.1:' + port + REDEEM_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: invite.reply.payload.data?.['token'], name: 'Member laptop' }),
+    });
+    const member = (await response.json()) as { deviceId: string; secret: string };
+    assert.equal(team.isMember(member.deviceId), true);
+    assert.equal(team.isAdmin(member.deviceId), false);
+    const { reply } = await ask(port, member, '/server');
+    assert.equal(reply.type, 'success');
+    assert.equal((reply.payload.data as Record<string, unknown>)['status'], 'server_info');
+    await stop();
+  });
+
+  it('gives an unauthenticated socket nothing at all', async () => {
+    const { port } = await start();
+    const socket = new WS('ws://127.0.0.1:' + port);
+    const frames: string[] = [];
+    socket.on('message', (data) => frames.push(String(data)));
+    socket.on('open', () => {
+      try {
+        socket.send(JSON.stringify({ id: 'x', type: 'command', payload: { text: '/server' } }));
+      } catch {
+        // Closed already.
+      }
+    });
+    const code = await new Promise<number>((resolve) => socket.on('close', resolve));
+    assert.equal(code, 4001);
+    assert.deepEqual(frames, []);
+    await stop();
+  });
+
+  it('refuses plainly when the daemon offers no server facts', async () => {
+    const { port, owner } = await start({ realDaemon: false });
+    const { reply } = await ask(port, owner, '/server');
+    assert.equal(reply.type, 'error');
+    assert.equal(reply.payload.data?.['status'], 'refused');
+    await stop();
+  });
 });

@@ -185,6 +185,18 @@ once per server before it connects to a non-loopback address. Only bind to a LAN
 you trust (home, not café Wi-Fi); for anything else, use a VPN such as Tailscale
 and bind to its address.
 
+The app's server panel sends `/server` over this connection. Any paired device
+may ask, members included; it is answered by the WebSocket server itself, so it
+runs no command, adds nothing to history and does not count toward the free
+tier. The reply holds only this server's id, hostname, platform and
+architecture, Vigyl version, start time and uptime, the model provider and name,
+the four agents' states, the names of connected MCP servers, whether Telegram,
+Slack and the dashboard (and its terminal) are up, and the plan with this
+month's usage. No paths, addresses, keys, tokens or environment values. The id
+(`srv_` and 16 hex characters) is made on the first `/server` and kept in
+`<workspace_root>/.vigyl/server-id` (mode 0600); delete that file and the app
+sees this machine as a new server.
+
 **`billing`** controls the billing server URL and monthly free-tier command
 limit (a positive integer). Usage resets at the start of each UTC month. Pro
 and Team licenses are unlimited while valid. At startup, a cached license is
@@ -399,6 +411,7 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── daemon.pid              pid, start time, workspace
 ├── history.json            durable per-chat command history
 ├── dashboard.json          dashboard port and login token (0600, while running)
+├── server-id               this server's id for the app's server panel (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process

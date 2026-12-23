@@ -34,12 +34,21 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type Server as HttpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { promises as fsp, readFileSync } from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { logger } from './logger';
 import type { TeamManager } from './team';
 import type { BillingStatus } from './daemon';
-import type { AgentState, AgentStateSource } from './agent-state';
+import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
+import {
+  NO_INTERFACES,
+  buildServerInfo,
+  loadOrCreateServerId,
+  type DaemonServerFacts,
+  type ServerInfo,
+  type ServerInterfaces,
+} from './server-identity';
 
 const NL = String.fromCharCode(10);
 
@@ -480,6 +489,8 @@ export interface WsDaemonLike {
   deny(approvalId: string, options?: { owner?: string }): boolean;
   /** Optional: a daemon that reports agent activity for the pipeline screen. */
   readonly agentState?: AgentStateSource;
+  /** Model, start time and connected MCP server names for /server; absent means not offered. */
+  serverFacts?(): DaemonServerFacts;
 }
 
 export interface WsServerOptions {
@@ -492,6 +503,13 @@ export interface WsServerOptions {
   devices?: Map<string, AuthorizedDevice>;
   /** Team invites (Month 4 Days 15-16). Without it, /invite and redemption are off. */
   team?: TeamManager;
+  /**
+   * Which interfaces are up, for /server (Month 6 Day 3). A function because
+   * Slack and the dashboard start after this server does. Absent: all false.
+   */
+  interfaces?: () => Partial<ServerInterfaces>;
+  /** Test seam: the clock and machine facts /server reports. */
+  serverInfoHost?: { hostname?: () => string; platform?: string; arch?: string; now?: () => number };
 }
 
 /** The one plain-HTTP route: a teammate trading an invite for device credentials. */
@@ -536,6 +554,10 @@ export class VigylWebSocketServer {
   private wss?: import('ws').WebSocketServer;
   private keepalive?: NodeJS.Timeout;
   private agentListener?: (state: Readonly<AgentState>) => void;
+  /** Read or made on the first /server, then kept for this process. */
+  private serverId?: string;
+  /** Fallback start time when the daemon does not report its own. */
+  private readonly createdAt = Date.now();
 
   constructor(
     private readonly daemon: WsDaemonLike,
@@ -628,6 +650,51 @@ export class VigylWebSocketServer {
       pendingInvites: team.pendingInvites(),
       isAdmin: team.isAdmin(deviceId),
     };
+  }
+
+  /**
+   * /server (Month 6 Day 3): who this server is, for the app's server panel.
+   * Any device on the team may ask, members included, so it is built field by
+   * field from live facts and carries nothing secret (see server-identity.ts).
+   */
+  serverInfo(): ServerInfo | undefined {
+    const facts = this.daemon.serverFacts?.();
+    const billing = this.daemon.billingStatus?.();
+    if (!facts || !billing) return undefined;
+    this.serverId ??= loadOrCreateServerId(path.join(this.options.workspaceRoot, '.vigyl'));
+    const host = this.options.serverInfoHost ?? {};
+    const given = this.options.interfaces?.() ?? {};
+    return buildServerInfo({
+      serverId: this.serverId,
+      hostname: (host.hostname ?? os.hostname)(),
+      platform: host.platform ?? process.platform,
+      arch: host.arch ?? process.arch,
+      version: facts.version,
+      startedAt: facts.startedAt ?? this.createdAt,
+      now: (host.now ?? Date.now)(),
+      daemon: facts,
+      agents: this.daemon.agentState?.state ?? IDLE_AGENT_STATE,
+      interfaces: {
+        telegram: given.telegram ?? NO_INTERFACES.telegram,
+        slack: given.slack ?? NO_INTERFACES.slack,
+        dashboard: given.dashboard ?? NO_INTERFACES.dashboard,
+      },
+      plan: billing,
+    });
+  }
+
+  private sendServerInfo(socket: import('ws').WebSocket, id: string): void {
+    let info: ServerInfo | undefined;
+    try {
+      info = this.serverInfo();
+    } catch (err) {
+      logger.warn('Server info could not be built', { reason: err instanceof Error ? err.message : String(err) });
+    }
+    if (!info) {
+      this.send(socket, { id, type: 'error', payload: { message: 'Server info is not available on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    this.send(socket, { id, type: 'success', payload: { message: 'Server', data: info } });
   }
 
   private sendTeam(socket: import('ws').WebSocket, id: string, deviceId: string): void {
@@ -831,6 +898,11 @@ export class VigylWebSocketServer {
     try {
       if (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/invite') {
         this.sendInvite(client.socket, message.id, client.deviceId);
+        return;
+      }
+      // Answered here like /team: no command runner, history, billing count or model.
+      if (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/server') {
+        this.sendServerInfo(client.socket, message.id);
         return;
       }
 
