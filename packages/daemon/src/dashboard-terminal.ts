@@ -262,23 +262,28 @@ function readBody(req: http.IncomingMessage): Promise<BodyResult> {
 const STYLE = [
   'html,body{background:#000;color:#fff;margin:0}',
   'body{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:14px;line-height:1.45;padding:16px;max-width:960px;box-sizing:border-box}',
-  'h1{font-size:18px;margin:0 0 4px}',
-  'p.note{color:#aaa;margin:0 0 12px}',
+  'header,.controls{display:flex;align-items:center;justify-content:space-between;gap:12px}',
+  'h1{font-size:18px;margin:0}',
+  'p.note{color:#bbb;margin:8px 0 16px}',
   'a{color:#fff}',
-  '#out{border:1px solid #444;padding:8px;min-height:200px;max-height:60vh;overflow:auto;overflow-wrap:anywhere}',
-  '#out div,#out pre{margin:0 0 2px}',
-  'pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit}',
-  '.cmd{color:#fff;font-weight:bold}',
-  '.meta{color:#aaa}',
-  '.err{color:#fff;text-decoration:underline}',
-  '#card{border:2px solid #fff;padding:8px;margin:12px 0}',
+  ':focus-visible{outline:2px solid #fff;outline-offset:3px}',
+  '#out{border:1px solid #666;padding:12px;height:clamp(180px,50vh,560px);overflow:auto;overflow-anchor:none}',
+  '#out div{white-space:pre-wrap;min-height:1.45em}',
+  '#out,#status,#card,pre{overflow-wrap:anywhere}',
+  'pre{white-space:pre-wrap;font:inherit}',
+  '.cmd{font-weight:bold}',
+  '.meta{color:#bbb}',
+  '.err{text-decoration:underline}',
+  '.controls{margin:8px 0}',
+  '#card{border:2px solid #fff;padding:12px;margin:12px 0}',
   '#card ul{margin:4px 0;padding-left:20px}',
-  '#card .actions{display:flex;gap:8px;margin-top:8px}',
-  'form{display:flex;gap:8px;margin-top:12px}',
-  'input{flex:1;min-width:0;background:#000;color:#fff;border:1px solid #fff;padding:8px;font:inherit}',
+  '#card .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}',
+  'form{display:flex;gap:8px}',
+  'input{flex:1;min-width:0;background:#000;color:#fff;border:1px solid #fff;padding:8px;font:inherit;font-size:16px}',
+  'input::placeholder{color:#bbb}',
   'button{background:#fff;color:#000;border:1px solid #fff;padding:8px 12px;font:inherit;cursor:pointer}',
   'button.secondary{background:#000;color:#fff}',
-  'button:disabled,input:disabled{opacity:.5}',
+  'button:disabled,input:disabled{opacity:.55;cursor:default}',
   '.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}',
 ].join('');
 
@@ -292,16 +297,21 @@ export function renderTerminalPage(csrfToken: string): string {
     '<style>' + STYLE + '</style>',
     '<script src="' + TERMINAL_PATHS.script + '" defer></script>',
     '</head><body>',
-    '<p><a href="/">&larr; history</a></p>',
-    '<h1>Vigyl terminal</h1>',
-    '<p class="note">Runs on this computer through the daemon, with the same approvals, history and free-tier limit as Telegram.</p>',
-    '<div id="out" role="log" aria-live="polite"></div>',
-    '<div id="card" hidden></div>',
+    '<header><h1>Vigyl terminal</h1><a href="/">History &rarr;</a></header>',
+    '<p class="note">Requests run on this computer with the same approvals, history and free-tier limit as Telegram.</p>',
+    '<div id="out" role="log" aria-label="Terminal output" aria-live="polite" tabindex="0"></div>',
+    '<div class="controls">',
+    '<div id="status" role="status">Ready</div>',
+    '<button id="clear" type="button" class="secondary" aria-controls="out" aria-keyshortcuts="Control+l">Clear</button>',
+    '</div>',
+    '<div id="card" role="group" aria-label="Review request" tabindex="-1" hidden></div>',
     '<form id="run" autocomplete="off">',
     '<label for="cmd" class="sr">Request</label>',
-    '<input id="cmd" name="cmd" maxlength="' + MAX_COMMAND_CHARS + '" placeholder="what should Vigyl do?" required>',
+    '<input id="cmd" name="cmd" maxlength="' + MAX_COMMAND_CHARS + '" placeholder="What should Vigyl do?" required',
+    ' aria-describedby="keys" autocapitalize="off" spellcheck="false">',
     '<button id="go" type="submit">Run</button>',
     '</form>',
+    '<p class="note" id="keys">&uarr; &darr; Recall requests &middot; Ctrl+L Clear output</p>',
     '<noscript><p>The terminal needs JavaScript. The history page does not.</p></noscript>',
     '</body></html>',
     '',
@@ -322,36 +332,75 @@ export const TERMINAL_SCRIPT = `(function () {
   var go = document.getElementById('go');
   var out = document.getElementById('out');
   var card = document.getElementById('card');
-  var busy = false;
+  var status = document.getElementById('status');
+  var clear = document.getElementById('clear');
+  var requests = [];
+  var cursor = 0;
+  var draft = '';
+  var maxLines = 5000;
+  var newline = String.fromCharCode(10);
+
+  function clearOutput() {
+    out.textContent = '';
+    if (!input.disabled) input.focus();
+  }
+
+  clear.addEventListener('click', clearOutput);
+  input.addEventListener('input', function () {
+    cursor = requests.length;
+  });
+  input.addEventListener('keydown', function (event) {
+    if (event.isComposing || event.altKey || event.metaKey || event.shiftKey) return;
+    if (event.ctrlKey) {
+      if (event.key === 'l' || event.key === 'L') {
+        event.preventDefault();
+        clearOutput();
+      }
+      return;
+    }
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    if (cursor === requests.length) draft = input.value;
+    var next = cursor + (event.key === 'ArrowUp' ? -1 : 1);
+    if (next < 0 || next > requests.length) return;
+    cursor = next;
+    input.value = cursor === requests.length ? draft : requests[cursor];
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
 
   function add(text, kind) {
-    var el = document.createElement(kind === 'output' ? 'pre' : 'div');
-    el.className = kind || 'line';
-    el.textContent = String(text);
-    out.appendChild(el);
-    while (out.childNodes.length > 2000) out.removeChild(out.firstChild);
-    out.scrollTop = out.scrollHeight;
+    var lines = String(text).split(newline);
+    if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
+    var batch = document.createDocumentFragment();
+    for (var i = Math.max(0, lines.length - maxLines); i < lines.length; i++) {
+      batch.appendChild(el('div', lines[i], kind || 'line'));
+    }
+
+    var top = out.scrollTop;
+    var atBottom = out.scrollHeight - out.clientHeight - top <= 2;
+    var drop = out.childElementCount + batch.childElementCount - maxLines;
+    if (drop > 0) {
+      // Keep the same line in view even when older, wrapped lines disappear.
+      var kept = out.children[drop];
+      if (!atBottom) top = kept ? Math.max(0, top - (kept.offsetTop - out.firstChild.offsetTop)) : 0;
+      while (drop-- > 0) out.removeChild(out.firstChild);
+    }
+    out.appendChild(batch);
+    out.scrollTop = atBottom ? out.scrollHeight : top;
   }
 
-  function setBusy(value) {
-    busy = value;
-    go.disabled = value;
-    input.disabled = value;
-    if (!value) input.focus();
+  function setState(running, error) {
+    go.disabled = input.disabled = running || !card.hidden;
+    if (error) status.textContent = 'Error: ' + error;
+    else if (running) status.textContent = 'Running...';
+    else status.textContent = card.hidden ? 'Ready' : 'Waiting for your approval';
+    if (!card.hidden) card.focus();
+    else if (!running && document.activeElement !== out) input.focus();
   }
 
-  function post(path, body) {
-    return fetch(path, {
-      method: 'POST',
-      credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', 'X-Vigyl-CSRF': csrf },
-      body: JSON.stringify(body)
-    }).then(function (response) {
-      return response.json().catch(function () { return {}; }).then(function (json) {
-        json.httpStatus = response.status;
-        return json;
-      });
-    });
+  function fail(message) {
+    add(message, 'err');
+    setState(false, message);
   }
 
   function follow(id) {
@@ -362,34 +411,47 @@ export const TERMINAL_SCRIPT = `(function () {
       finished = true;
       source.close();
       show(JSON.parse(event.data));
-      setBusy(false);
     });
     source.onerror = function () {
       if (finished) return;
+      finished = true;
       source.close();
-      add('Lost the connection to the daemon. The history page has the outcome.', 'err');
-      setBusy(false);
+      fail('Lost the connection to Vigyl. The command may still be running; see history.');
     };
   }
 
-  function start(path, body, onAccepted) {
-    setBusy(true);
-    post(path, body).then(function (json) {
-      if (json.httpStatus === 202 && typeof json.id === 'string') {
-        if (onAccepted) onAccepted();
+  async function start(path, body) {
+    clearCard();
+    setState(true);
+    try {
+      var response = await fetch(path, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json', 'X-Vigyl-CSRF': csrf },
+        body: JSON.stringify(body)
+      });
+      var json = await response.json().catch(function () { return {}; });
+      if (response.status === 202 && typeof json.id === 'string') {
         follow(json.id);
         return;
       }
-      add(json.message || ('Request refused (HTTP ' + json.httpStatus + ').'), 'err');
-      setBusy(false);
-    }, function () {
-      add('Could not reach the daemon.', 'err');
-      setBusy(false);
-    });
+      if (response.status === 200 && json.denied) {
+        add(json.message || 'Denied.', 'meta');
+        setState(false);
+        return;
+      }
+      var message = json.message || ('Request refused (HTTP ' + response.status + ').');
+      if (response.status === 403 && !message.toLowerCase().includes('reload the page')) {
+        message += ' Reload the page.';
+      }
+      fail(message);
+    } catch {
+      fail('Could not reach the daemon.');
+    }
   }
 
   function clearCard() {
-    while (card.firstChild) card.removeChild(card.firstChild);
+    card.textContent = '';
     card.hidden = true;
   }
 
@@ -415,23 +477,16 @@ export const TERMINAL_SCRIPT = `(function () {
     var no = el('button', 'Deny', 'secondary');
     no.type = 'button';
     yes.onclick = function () {
-      if (busy) return;
-      start('/api/terminal/approve', { id: approval.id }, function () {
-        clearCard();
-        add('Approved. Running...', 'meta');
-      });
+      start('/api/terminal/approve', { id: approval.id });
     };
     no.onclick = function () {
-      if (busy) return;
-      post('/api/terminal/deny', { id: approval.id }).then(function (json) {
-        clearCard();
-        add(json.message || 'Denied.', json.denied ? 'meta' : 'err');
-      }, function () { add('Could not reach the daemon.', 'err'); });
+      start('/api/terminal/deny', { id: approval.id });
     };
     actions.appendChild(yes);
     actions.appendChild(no);
     card.appendChild(actions);
     card.hidden = false;
+    setState(false);
   }
 
   function show(result) {
@@ -440,8 +495,13 @@ export const TERMINAL_SCRIPT = `(function () {
       if (result.outputTruncated) add('(the last part of the output)', 'meta');
       if (result.output) add(result.output, 'output');
       var facts = 'exit ' + result.exitCode + ', ' + result.attempts + ' attempt(s)';
-      if (result.status === 'completed') add('Done: ' + facts + '.', 'meta');
-      else add('Failed: ' + facts + (result.message ? '. ' + result.message : '.'), 'err');
+      if (result.status === 'completed') {
+        add('Done: ' + facts + '.', 'meta');
+        setState(false);
+      } else {
+        var reason = result.message || result.reason;
+        fail('Failed: ' + facts + '.' + (reason ? ' ' + reason : ''));
+      }
       return;
     }
     if (result.status === 'approval_required' && result.approval) {
@@ -451,21 +511,26 @@ export const TERMINAL_SCRIPT = `(function () {
     if (result.status === 'tool_result') {
       if (result.description) add(result.description, 'meta');
       if (result.output) add(result.output, 'output');
+      setState(false, result.isError ? 'Tool failed.' : '');
       return;
     }
     if (result.status === 'limit_reached') {
-      add(result.message || 'The free-tier limit is reached.', 'err');
+      fail(result.message || 'The free-tier limit is reached.');
       if (result.upgradeUrl) add('Plans: ' + result.upgradeUrl, 'meta');
       return;
     }
-    add(result.reason || result.message || result.status, 'err');
+    fail(result.reason || result.message || result.status);
   }
 
   form.addEventListener('submit', function (event) {
     event.preventDefault();
-    if (busy) return;
+    if (go.disabled) return;
     var text = input.value.trim();
     if (!text) return;
+    requests.push(text);
+    if (requests.length > 50) requests.shift();
+    cursor = requests.length;
+    draft = '';
     add('> ' + text, 'cmd');
     input.value = '';
     start('/api/terminal/command', { text: text });

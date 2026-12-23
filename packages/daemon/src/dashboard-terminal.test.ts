@@ -631,6 +631,32 @@ describe('dashboard terminal: pages and headers', () => {
     assert.equal(script.body.includes('approved'), false);
   });
 
+  it('serves a keyboard-accessible output log, Clear button and live status', async () => {
+    const s = await startServer();
+    const session = await login(s.port);
+    const page = await request(s.port, '/terminal', { headers: { Cookie: session.cookie } });
+    assert.match(page.body, /<div id="out"[^>]*role="log"[^>]*tabindex="0"/);
+    assert.match(page.body, /<button id="clear"[^>]*type="button"[^>]*>Clear</);
+    assert.match(page.body, /<div id="status"[^>]*role="status"[^>]*>Ready</);
+    assert.ok(page.body.includes('<label for="cmd"'));
+  });
+
+  it('keeps request recall in memory and caps the output by line in the served script', async () => {
+    const s = await startServer();
+    const session = await login(s.port);
+    const script = await request(s.port, '/terminal.js', { headers: { Cookie: session.cookie } });
+    assert.equal(script.status, 200);
+    for (const forbidden of ['innerHTML', 'localStorage', 'sessionStorage', 'eval(', 'new Function']) {
+      assert.equal(script.body.includes(forbidden), false, forbidden);
+    }
+    for (const key of ['ArrowUp', 'ArrowDown', 'ctrlKey']) assert.ok(script.body.includes(key), key);
+    assert.ok(script.body.includes('requests.length > 50'));
+    assert.ok(script.body.includes('maxLines = 5000'));
+    assert.ok(script.body.includes('split(newline)'));
+    assert.ok(script.body.includes('out.removeChild(out.firstChild)'));
+    assert.ok(script.body.includes('Lost the connection to Vigyl. The command may still be running; see history.'));
+  });
+
   it('leaves the history page script-free with the old CSP, links the terminal, and names the dashboard owner', async () => {
     history.record(DASHBOARD_OWNER, { userMessage: 'from the browser', command: 'ls', status: 'completed', exitCode: 0 });
     const s = await startServer();
