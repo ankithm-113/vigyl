@@ -89,6 +89,14 @@ export {
   type DashboardTokenFile,
 } from './dashboard';
 
+export { DASHBOARD_OWNER } from './dashboard-shared';
+export {
+  TerminalController,
+  type TerminalCommands,
+  type TerminalOptions,
+  type TerminalResult,
+} from './dashboard-terminal';
+
 export {
   DEFAULT_CONTEXT_TURNS,
   SessionStore,

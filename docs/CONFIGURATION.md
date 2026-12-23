@@ -70,7 +70,7 @@ variables always beat `.env`.
   },
 
   "dashboard": {
-    "enabled": true,                  // local read-only web page of command history
+    "enabled": true,                  // local web page: command history + terminal
     "port": 8473                      // 1024-65535; always bound to 127.0.0.1
   },
 
@@ -194,9 +194,10 @@ The license key, cached license status and usage are stored in
 `<workspace_root>/.vigyl/` with owner-only file modes on POSIX systems.
 Do not share that directory.
 
-**`dashboard`** is a read-only web page of the command history and each
-command's stored output, served by the daemon itself. Run `vigyl dashboard` to
-get the login link (`--open` opens it in your browser). The security model:
+**`dashboard`** is a local web page of the command history and each command's
+stored output, plus a terminal for sending requests from the browser, served by
+the daemon itself. Run `vigyl dashboard` to get the login link (`--open` opens
+it in your browser). The security model:
 
 - It listens on `127.0.0.1` only. The address is not a setting. From another
   machine, tunnel: `ssh -L 8473:127.0.0.1:8473 user@server`, then open the link
@@ -206,12 +207,40 @@ get the login link (`--open` opens it in your browser). The security model:
   an HttpOnly, SameSite=Strict session cookie and redirects, so the token leaves
   the address bar. Ten wrong tokens in a minute lock login for a minute.
 - Requests whose `Host` is not `127.0.0.1:<port>` or `localhost:<port>` are
-  refused, which stops DNS-rebinding pages. Only GET and HEAD are accepted; there
-  are no CORS headers and the page carries no JavaScript.
-- It is read-only: nothing on it can run, approve or deny anything. Output is
-  shown through the same secret redaction as the log, last 64 KB only.
+  refused, which stops DNS-rebinding pages. There are no CORS headers.
+- The history and output pages are read-only: GET and HEAD only, no
+  JavaScript, a CSP that forbids scripts. Output is shown through the same
+  secret redaction as the log, last 64 KB only.
 
 If the port is taken the daemon logs a warning and runs without the dashboard.
+
+**The terminal** (`/terminal`, linked from the history page) is the one part of
+the dashboard that acts. Type a request as you would in Telegram; progress lines
+stream into the page and the result follows. It is the same pipeline:
+
+- Requests go through the daemon's normal entry point, so the free-tier limit,
+  the command policy, the self-heal loop and history apply unchanged. History
+  shows these commands as sent by "this computer (dashboard)"; their owner key
+  is `dashboard:local` (Telegram chats are numbers, devices hex ids, Slack users
+  `slack:<team>:<user>`, so it collides with none of them).
+- Approvals happen in the page, through the same approval store as Telegram:
+  the daemon issues an approval id, and Approve sends that id back. The browser
+  never says "approved"; the store checks the owner, the expiry and that the id
+  is used once, and its wording ("That approval expired...") is what you see.
+- One command at a time; while one runs, Run is refused. A command already
+  running from Telegram or the app shows as busy.
+- Every POST must carry `Content-Type: application/json`, an `Origin` that is
+  exactly `http://127.0.0.1:<port>` or `http://localhost:<port>` (a missing
+  Origin is refused), and the session's CSRF token in `X-Vigyl-CSRF`. Bodies
+  over 8 KB, requests over 2000 characters or with control characters, and
+  more than 20 commands a minute per session are refused.
+- The terminal page has its own CSP: one same-origin script (`/terminal.js`,
+  no inline script), and connections only back to the dashboard. Output is
+  redacted and stripped of terminal escape codes before it reaches the page,
+  and the page writes it as plain text.
+- From another machine, use the same SSH tunnel as above
+  (`ssh -L 8473:127.0.0.1:8473 user@server`) and open the login link locally.
+  The terminal is never reachable from the LAN or the internet.
 
 **`slack`** is the Slack interface, off by default. `vigyl slack connect` walks
 through creating the Slack app (Socket Mode, so no public URL), checks both

@@ -40,8 +40,9 @@ What works today:
   Datadog and PagerDuty still need testing with real accounts.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
-- **Local dashboard:** `vigyl dashboard` gives you a read-only view of command
-  history and output, with secrets redacted.
+- **Local dashboard:** `vigyl dashboard` gives you command history and output,
+  with secrets redacted, and a terminal page to run and approve commands from
+  the browser (127.0.0.1 only).
 - **Plans:** Free (100 commands a month), Pro and Team.
 
 *Vigyl started as a Telegram bot to prove the loop worked. The app is the

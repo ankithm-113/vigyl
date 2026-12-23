@@ -92,6 +92,13 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),
         devices: () => listDevices(workspaceRoot),
+        // The terminal page: the same entry points Telegram and Slack use, so
+        // billing, history and the approval store apply unchanged.
+        terminal: {
+          handleCommand: (text, onProgress, options) => daemon.handleCommand(text, onProgress, options),
+          approve: (approvalId, onProgress, options) => daemon.approve(approvalId, onProgress, options),
+          deny: (approvalId, options) => daemon.deny(approvalId, options),
+        },
       },
     });
     if (dashboard === undefined) {
