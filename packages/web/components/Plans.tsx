@@ -6,8 +6,8 @@ export function Plans() {
       {content.plans.list.map((plan) => (
         <article key={plan.name}>
           <small>{plan.name}</small>
-          <h2>{plan.price}</h2>
-          <p>{plan.summary}</p>
+          <h2>{plan.price}{plan.period && <span>{plan.period}</span>}</h2>
+          <p>{plan.annualPrice ?? plan.summary}</p>
           <ul>{plan.features.map((feature) => <li key={feature}>{feature}</li>)}</ul>
           <a href={plan.action.href}>{plan.action.label}</a>
         </article>

@@ -32,7 +32,7 @@ export function Checkout() {
           </ExternalLink>
         </p>
 
-        <ul className="offers mt-10 grid gap-4 md:grid-cols-2">
+        <ul className="offers mt-10 grid gap-4 lg:grid-cols-3">
           {forms.map((form) => {
             const card = s.cards.find((c) => c.plan === form.plan);
             const plan = content.plans.list.find((p) => p.name === card?.name);
@@ -42,7 +42,7 @@ export function Checkout() {
                 key={form.plan}
                 className={`min-w-0 border bg-surface p-5 ${form.highlighted ? 'featured' : 'border-border'}`}
               >
-                <form action={form.action} method={form.method} encType={form.encType} aria-labelledby={`${id}-name`}>
+                <form className="flex h-full flex-col" action={form.action} method={form.method} encType={form.encType} aria-labelledby={`${id}-name`}>
                   {form.hidden.map((field) => (
                     <input key={field.name} type="hidden" name={field.name} value={field.value} />
                   ))}
@@ -53,7 +53,7 @@ export function Checkout() {
                   {plan ? (
                     <>
                       <p className="mt-1 text-sm text-muted">{plan.summary}</p>
-                      <ul className="mt-4 space-y-2 text-sm">
+                      <ul className="mt-4 mb-6 space-y-2 text-sm">
                         {plan.features.map((feature) => (
                           <li key={feature} className="flex gap-2">
                             <span aria-hidden="true" className="text-muted">
@@ -66,7 +66,7 @@ export function Checkout() {
                     </>
                   ) : null}
 
-                  <fieldset className="mt-6">
+                  <fieldset className="mt-auto">
                     <legend className="font-mono text-sm">{s.billingLegend}</legend>
                     <div className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
                       {form.billing.options.map((option) => (
@@ -99,7 +99,7 @@ export function Checkout() {
 
                   <button
                     type="submit"
-                    className="mt-6 bg-fg px-4 py-2 font-mono text-sm font-semibold text-bg hover:bg-muted"
+                    className="mt-6 self-start bg-fg px-4 py-2 font-mono text-sm font-semibold text-bg hover:bg-muted"
                   >
                     {s.submit}
                   </button>

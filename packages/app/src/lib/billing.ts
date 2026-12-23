@@ -8,8 +8,16 @@
  * a POST body, never in a URL.
  */
 
-export type Plan = 'free' | 'pro' | 'team';
-export type PaidPlan = 'pro' | 'team';
+export type PaidPlan = 'pro' | 'team' | 'enterprise';
+export type Plan = 'free' | PaidPlan;
+
+function isPaidPlan(plan: unknown): plan is PaidPlan {
+  return plan === 'pro' || plan === 'team' || plan === 'enterprise';
+}
+
+export function isPlan(plan: unknown): plan is Plan {
+  return plan === 'free' || isPaidPlan(plan);
+}
 
 export interface BillingStatus {
   /** The daemon's readable text, if this came with a refusal. */
@@ -89,10 +97,10 @@ export function isValidEmail(value: unknown): value is string {
 export function parseBillingStatus(value: unknown): BillingStatus | null {
   if (!isRecord(value)) return null;
   const plan = value['plan'];
-  if (plan !== 'free' && plan !== 'pro' && plan !== 'team') return null;
+  if (!isPlan(plan)) return null;
   if (!isCount(value['used'])) return null;
   const limit = value['limit'];
-  if (limit !== null && !isCount(limit)) return null;
+  if (limit !== null && (plan === 'enterprise' || !isCount(limit))) return null;
   // A status the app cannot act on safely is not a status.
   if (!isSafeHttpsUrl(value['upgradeUrl']) || !isSafeHttpsUrl(value['checkoutUrl'])) return null;
   const message = value['message'];
@@ -122,7 +130,7 @@ export async function startCheckout(
   timeoutMs = 15_000,
 ): Promise<CheckoutOutcome> {
   if (!isSafeHttpsUrl(request.checkoutUrl)) return { ok: false, reason: 'This server has no secure checkout address.' };
-  if (request.plan !== 'pro' && request.plan !== 'team') return { ok: false, reason: 'Pick PRO or TEAM.' };
+  if (!isPaidPlan(request.plan)) return { ok: false, reason: 'Pick PRO, TEAM or ENTERPRISE.' };
   if (!isValidEmail(request.email)) return { ok: false, reason: 'Enter a valid email address.' };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);

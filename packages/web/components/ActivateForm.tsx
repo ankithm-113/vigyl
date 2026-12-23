@@ -3,16 +3,15 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import { billingUrl } from '@/lib/config';
 import { content, PLAN_NAMES } from '@/lib/content';
-import { activateCommand, checkLicense, formatValidUntil, normaliseKeyInput, type CheckResult } from '@/lib/license';
+import { checkLicense, formatSeats, formatValidUntil, type CheckResult } from '@/lib/license';
 
-type State = { kind: 'idle' } | { kind: 'checking' } | { kind: 'done'; key: string; result: CheckResult };
+type State = { kind: 'idle' } | { kind: 'checking' } | { kind: 'done'; result: CheckResult };
 
 export function ActivateForm() {
   const s = content.activate;
   const inputId = useId();
   const statusId = useId();
   const [key, setKey] = useState('');
-  const [visible, setVisible] = useState(false);
   const [state, setState] = useState<State>({ kind: 'idle' });
   // Until hydration the button stays disabled, so the form cannot be
   // submitted natively before the handler exists.
@@ -22,10 +21,9 @@ export function ActivateForm() {
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (state.kind === 'checking') return;
-    const typed = normaliseKeyInput(key);
     setState({ kind: 'checking' });
-    const result = await checkLicense(typed, billingUrl('/license/validate'), (url, init) => fetch(url, init));
-    setState({ kind: 'done', key: typed, result });
+    const result = await checkLicense(key, billingUrl('/license/validate'), (url, init) => fetch(url, init));
+    setState({ kind: 'done', result });
   }
 
   return (
@@ -39,7 +37,7 @@ export function ActivateForm() {
         <div className="mt-2 flex min-w-0 gap-2">
           <input
             id={inputId}
-            type={visible ? 'text' : 'password'}
+            type="password"
             value={key}
             onChange={(e) => setKey(e.target.value)}
             autoComplete="off"
@@ -49,15 +47,6 @@ export function ActivateForm() {
             aria-describedby={statusId}
             className="min-w-0 flex-1 border border-border bg-surface px-3 py-2 font-mono text-sm text-fg placeholder:text-muted focus:border-fg"
           />
-          <button
-            type="button"
-            onClick={() => setVisible((v) => !v)}
-            aria-controls={inputId}
-            aria-pressed={visible}
-            className="shrink-0 border border-border px-3 py-2 font-mono text-sm text-muted hover:border-fg hover:text-fg"
-          >
-            {visible ? s.hide : s.show}
-          </button>
         </div>
         <button
           type="submit"
@@ -75,13 +64,13 @@ export function ActivateForm() {
       <p className="mt-4 text-sm leading-relaxed text-muted">{s.privacy}</p>
 
       <div id={statusId} aria-live="polite" className="mt-8">
-        {state.kind === 'done' ? <Result keyText={state.key} result={state.result} /> : null}
+        {state.kind === 'done' ? <Result result={state.result} /> : null}
       </div>
     </div>
   );
 }
 
-function Result({ keyText, result }: { keyText: string; result: CheckResult }) {
+function Result({ result }: { result: CheckResult }) {
   const s = content.activate;
   if (result.kind !== 'valid') {
     const message =
@@ -109,13 +98,13 @@ function Result({ keyText, result }: { keyText: string; result: CheckResult }) {
         <dt className="text-muted">{s.result.plan}</dt>
         <dd>{PLAN_NAMES[result.plan]}</dd>
         <dt className="text-muted">{s.result.seats}</dt>
-        <dd>{result.seats}</dd>
+        <dd>{formatSeats(result.seats)}</dd>
         <dt className="text-muted">{s.result.validUntil}</dt>
         <dd>{until}</dd>
       </dl>
       <p className="mt-6 font-mono text-xs text-muted">{s.result.commandLabel}</p>
       <pre className="mt-2 overflow-x-auto border border-border bg-bg p-3 font-mono text-sm">
-        <code>{activateCommand(keyText)}</code>
+        <code>{content.checkout.after.command}</code>
       </pre>
       <p className="mt-6 text-sm text-muted">{s.result.usage}</p>
       <pre className="mt-2 overflow-x-auto border border-border bg-bg p-3 font-mono text-sm">
