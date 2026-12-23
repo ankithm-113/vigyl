@@ -261,6 +261,13 @@ describe('file access (M7-2)', () => {
     await expectCode(resolveLogFile('a' + String.fromCharCode(0) + 'b', true, []), 'not_allowed');
   });
 
+  it('refuses "~" remotely by its own check, even where the literal path would be inside an allowed root', async () => {
+    // "~" is never expanded, so "~/x.log" resolves under the current directory. Allow that directory, so only the
+    // tilde check can refuse it: the request still names a home path the caller cannot have meant literally.
+    const err = await expectCode(resolveLogFile('~/x.log', false, [process.cwd()]), 'not_allowed');
+    assert.match(err.message, new RegExp('not expanded'));
+  });
+
   it('parses a remote argument: slash means a path (relative to the workspace), else a service', () => {
     assert.deepEqual(parseAnalyzeTarget('logs/app.log', workspace), { kind: 'file', path: path.join(workspace, 'logs', 'app.log') });
     assert.deepEqual(parseAnalyzeTarget('/var/log/syslog', workspace), { kind: 'file', path: '/var/log/syslog' });
