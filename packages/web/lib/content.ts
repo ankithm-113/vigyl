@@ -22,13 +22,6 @@ export const INTEGRATIONS = [
   'PagerDuty',
 ] as const;
 
-type Block = string | Link | { heading: string } | { code: string[] } | { quote: string }
-  | { notice: string; text: string } | { rows: [string, string][] };
-
-function chapter(id: string, title: string, blocks: Block[]) {
-  return { id, title, blocks };
-}
-
 const link = (label: string, href: string): Link => ({ label, href });
 const product = [link('How it works', '/works'), link('Security', '/security'), link('Pricing', '/pricing')];
 const resources = [link('Docs', '/docs'), link('About', '/about'), link('Blog', '/blog')];
@@ -37,7 +30,6 @@ const licence = link('Check a licence key', '/activate');
 const purchase = link('Buy Pro, Team or Enterprise', '/checkout');
 const privacy = link('Privacy', '/privacy');
 const terms = link('Terms', '/terms');
-const install = ['npm install -g @vigylx/cli', 'vigyl init', 'vigyl start'];
 const network = 'The app connection has no TLS yet. Use a trusted network or a VPN.';
 const provider = 'The daemon calls your configured model provider, OpenAI (gpt-4o-mini by default) or Anthropic.';
 const example = [
@@ -264,109 +256,6 @@ export const content = {
   },
   legal: { privacy, terms, draft: 'Draft: being written' },
 
-  docs: {
-    label: 'Documentation', title: 'Vigyl X docs', copy: 'Copy', copied: 'Copied', failed: 'Select and copy manually',
-    chapters: [
-      chapter('intro', 'Introduction', [
-        'Pair your phone with a server, check a service, and follow a build without keeping a terminal open. This guide starts with a read-only check on a staging node.',
-        { notice: 'Early beta · v' + VERSION, text: network + ' ' + provider + ' This website does not install a daemon or connect to your machines.' },
-        { heading: 'What runs where?' },
-        'The mobile app sends signed requests. A host daemon runs on each machine you connect. The Supervisor turns a request into a command, the Machine Peer executes it, and the Monitor watches the result. The MCP connector routes requests to external tools.',
-        link('Check the requirements ↓', '#requirements'),
-      ]),
-      chapter('requirements', 'Requirements', [
-        'A node is one machine running the daemon. Start with a test project on a machine where you can inspect the output directly.',
-        { rows: [
-          ['Host', 'Linux, macOS or Windows'],
-          ['Runtime', 'Node.js 20 or newer'],
-          ['Credentials', 'A model provider key and a Telegram test bot token for the setup wizard.'],
-          ['Phone', 'Android from source, or iPhone via Expo Go.'],
-          ['Connection', 'WebSocket on port 8472 by default. ' + network],
-        ] },
-        link('View the source on GitHub →', REPO_URL),
-      ]),
-      chapter('install', 'Install the daemon', [
-        'Use a non-root account with access to the staging project. From the project directory, install the CLI and initialize the daemon.',
-        { code: install.slice(0, 2) },
-        'The wizard checks your credentials and writes vigyl.config.json. Keep it private. Check workspace_root and the approval rules. Set ws.enabled to true and ws.host to the server’s trusted LAN or VPN address for a phone on that network.',
-      ]),
-      chapter('connect', 'Connect your phone', [
-        'On the host, run the device command from the project directory.',
-        { code: ['vigyl device add "my phone"'] },
-        'The command prints a device ID and shows the secret once. Keep both private. Start the daemon after adding your phone.',
-        { code: install.slice(2) },
-        'The daemon starts in the background. Use vigyl status to check it or vigyl logs -f to follow its log.',
-        'In the app, tap SERVERS → ADD SERVER. Enter the host, port, device ID and secret.',
-        'Register each phone separately. If a phone is lost or replaced, revoke that device using its registered ID.',
-        { code: ['vigyl device list', 'vigyl device revoke <deviceId>'] },
-        'After adding or revoking a device from the CLI, restart a running daemon with vigyl stop and vigyl start. This closes existing connections and reloads the device list.',
-      ]),
-      chapter('first-command', 'Your first command', [
-        'Choose the staging node. Ask for a read-only check in the command bar.',
-        { quote: 'Show the current Git branch and working tree status.' },
-        'Compare the output on your phone with git status on the host. For a read-only view of command history, open the local dashboard on the host at 127.0.0.1 using the link printed by this command.',
-        { code: ['vigyl dashboard'] },
-        { heading: 'Try a staging build' },
-        { quote: 'Run the test suite.' },
-        'A failed test is useful information. Review the changes before deploying. A passing build alone does not confirm that production is healthy.',
-      ]),
-      chapter('loop', 'Self-healing loop', [
-        'For a staging project with automatic fixes enabled, this example shows how a missing import moves through the agents.',
-        { code: example },
-        'The Monitor classifies the failure. For a code error, the model can propose a patch to one existing workspace file. Vigyl backs it up before writing and retries up to three times by default. Review the diff and rerun tests before promoting a release.',
-      ]),
-      chapter('config', 'vigyl.config.json', [
-        'Merge these example settings into the file created by vigyl init. Replace the example paths and address with your own. Keep your existing credentials.',
-        { code: [JSON.stringify({
-          workspace_root: '/workspace/your-app',
-          ws: { enabled: true, host: '192.168.1.20', port: 8472 },
-          hitl: { require_for: ['production', 'env', 'delete', 'migrate', 'push'], timeout_seconds: 300 },
-          self_heal: { enabled: true, max_retries: 3 },
-          mcp_servers: [],
-        }, null, 2)] },
-        { rows: [
-          ['workspace_root', 'Absolute path to the project directory.'],
-          ['ws.host', 'Defaults to 127.0.0.1 for local connections only.'],
-          ['ws.port', 'WebSocket listener used by the phone.'],
-          ['self_heal', 'Controls automatic fixes and the retry limit.'],
-        ] },
-        'Restart the daemon after editing the configuration.',
-        { code: ['vigyl stop', 'vigyl start'] },
-      ]),
-      chapter('hitl-config', 'Approval rules', [
-        'Human-in-the-loop (HITL) rules tell Vigyl when to pause for confirmation. The app uses your fingerprint or Face ID. A command waits if it matches a configured keyword or the model flags it as destructive.',
-        { heading: 'Review a request' },
-        'Check the target node, environment and proposed change. Reject the request if the target or command is unfamiliar. If a request expires, check the current state of the node before submitting it again.',
-        'Slack is optional and off by default. Allow-listed members can run commands and approve their own requests. Live workspace testing is pending.',
-        { code: ['vigyl slack connect', 'vigyl slack status'] },
-      ]),
-      chapter('mcp-setup', 'MCP server setup', [
-        'Model Context Protocol (MCP) servers expose tools to the connector. Start with a read-only request. Install the servers on the host and check that vigyl-mcp-github is on the daemon’s PATH.',
-        { code: ['npm install -g @vigylx/mcp-servers'] },
-        'For GitHub, set mcp_servers in vigyl.config.json using this example. Replace the repository name with your own.',
-        { code: [JSON.stringify({ mcp_servers: [{ name: 'github', command: 'vigyl-mcp-github', env: {
-          GITHUB_REPO: 'ankithm-113/vigyl',
-        } }] }, null, 2)] },
-        'This example uses a public repository. For private access, pass GITHUB_TOKEN through the environment. Keep its value out of the project file. Restart the daemon. MCP writes require approval.',
-        { quote: 'Show the latest workflow result for the staging branch.' },
-      ]),
-      chapter('data', 'Data and cloud calls', [
-        'Terminal events are processed on the host. Vigyl uses fast classification rules. The optional local model package is off by default.',
-        provider + ' Your request goes to the model. For a fix, it can also receive error output, the failing file and local files it imports.',
-        'Review the data each connected service receives before using it with sensitive projects.',
-      ]),
-      chapter('troubleshooting', 'Troubleshooting', [
-        { heading: 'The phone cannot connect' },
-        'Confirm the daemon is running, the phone can reach the configured host and port, and the device registration is current. Check ws.host and your trusted network or VPN.',
-        { heading: 'The build stopped at approval' },
-        'Check the pending request and its timeout. Review the proposed change on your phone. If you see no request, reconnect to the same node and inspect its command history.',
-        { heading: 'The model cannot respond' },
-        'Check your provider and model name. Run vigyl doctor to test credentials. Live checks may incur charges.',
-        { heading: 'An integration is missing' },
-        'Confirm the connector command is available and the daemon can see the environment variable by name. Keep token values out of shared logs.',
-      ]),
-    ],
-  },
   activate: {
     meta: {
       title: 'Check a licence key: Vigyl',

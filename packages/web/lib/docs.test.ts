@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { groups, pages, searchIndex } from './docs';
+import { search } from './docs/search';
+
+const topics = {
+  'getting-started': ['installation', 'phone-app', 'first-command'],
+  configuration: ['config-file', 'environment'],
+  agents: ['overview', 'supervisor', 'monitor', 'mcp-hub'],
+  integrations: ['slack', 'datadog', 'pagerduty', 'github', 'firebase', 'database'],
+  features: ['self-healing', 'approvals', 'dashboard', 'webhooks', 'teams', 'plans-and-licences'],
+  reference: ['cli', 'troubleshooting'],
+};
+
+test('the sidebar and static page registry cover every topic once', () => {
+  const expected = ['/docs/', ...Object.entries(topics).flatMap(([section, names]) =>
+    names.map(name => '/docs/' + section + '/' + name + '/'))];
+  assert.deepEqual(groups.flatMap(group => group.pages.map(page => page.href)), expected);
+  assert.deepEqual(pages.map(page => page.href), expected);
+});
+
+test('internal references and fragment links resolve, including old footer targets', () => {
+  const links = ['/docs/#config', '/docs/#requirements'];
+  for (const page of pages) {
+    const ids = page.sections.map(section => section.id);
+    assert.equal(new Set(ids).size, ids.length, page.href);
+    for (const block of page.sections.flatMap(section => section.blocks)) {
+      if (typeof block !== 'string' && 'href' in block) links.push(block.href);
+    }
+  }
+  for (const href of links) {
+    if (href === '/pricing/') continue;
+    const [path, anchor] = href.split('#');
+    const target = pages.find(page => page.href === path);
+    assert.ok(target, href);
+    if (anchor) assert.ok(target.sections.some(section => section.id === anchor), href);
+  }
+});
+
+test('the index includes every title and ranks exact title matches first', () => {
+  assert.equal(searchIndex.length, pages.length);
+  for (const page of pages) {
+    assert.equal(search(searchIndex, page.title)[0]?.href, page.href);
+  }
+});
+
+test('search finds headings, prose, code and reference rows with anchored results', () => {
+  const find = (query: string) => search(searchIndex, query).map(result => result.href);
+  assert.equal(find('SIGN the exact body')[0], '/docs/features/webhooks/#sign');
+  assert.ok(find('clock').includes('/docs/reference/troubleshooting/#phone'));
+  assert.ok(find('expo start').includes('/docs/getting-started/phone-app/#expo'));
+  assert.ok(find('monitor.cooldown_seconds').includes('/docs/configuration/config-file/#monitor'));
+  assert.deepEqual(find('    '), []);
+  assert.deepEqual(find('nonexistent-expression'), []);
+});
+
+test('every documented vigyl command exists in CLI help and the reference covers them all', () => {
+  const allowed = new Set('init doctor start stop status logs dashboard device license team slack webhook slm help'.split(' '));
+  const documented = new Set<string>();
+  for (const page of pages) {
+    for (const match of JSON.stringify(page).matchAll(/(^|[^a-zA-Z0-9])vigyl +([a-zA-Z0-9_-]+)/g)) {
+      const command = match[2]!;
+      if (command === '--version' || command === '--help') continue;
+      assert.ok(allowed.has(command), page.href + ' mentions ' + match[0]);
+      if (page.slug === 'cli') documented.add(command);
+    }
+    assert.doesNotMatch(JSON.stringify(page), /--approved|vigyl[.]dev[/]terminal/i);
+  }
+  assert.deepEqual(documented, allowed);
+});
+
+test('the environment reference covers the variables the daemon loader reads', () => {
+  const source = readFileSync('../daemon/src/config.ts', 'utf8');
+  const names = source.split("process.env['").slice(1).map(part => part.split("'")[0]);
+  const environment = pages.find(page => page.slug === 'environment')!;
+  const variables = environment.sections.flatMap(section => section.blocks.flatMap(block =>
+    typeof block === 'object' && 'rows' in block ? block.rows.map(([name]) => name) : []));
+  // VIGYL_SHELL is a runtime shell override documented in CONFIGURATION.md.
+  assert.deepEqual(new Set(variables), new Set([...names, 'VIGYL_SHELL']));
+});
+
+test('the docs state the approval, webhook, terminal and plan limits', () => {
+  function feature(slug: string) {
+    return JSON.stringify(pages.find(page => page.slug === slug)).toLowerCase();
+  }
+  assert.match(feature('approvals'), /approvals cannot be bypassed/);
+  for (const term of ['allow-destructive on', 'x-vigyl-signature', 'x-vigyl-timestamp', 'timestamp.body', 'off by default']) {
+    assert.ok(feature('webhooks').includes(term), term);
+  }
+  for (const term of ['127.0.0.1', 'dashboard.terminal', 'off by default']) assert.ok(feature('dashboard').includes(term));
+  for (const term of ['100 commands per month', '10 seats', 'unlimited seats', 'priority email support']) {
+    assert.ok(feature('plans-and-licences').includes(term));
+  }
+});

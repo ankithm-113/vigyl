@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { content, INTEGRATIONS, PLAN_NAMES, REPO_URL } from './content';
+import { pages } from './docs';
 import { billingUrl, DEFAULT_BILLING_URL } from './config';
 
-const serialised = JSON.stringify(content);
+const serialised = JSON.stringify({ content, pages });
 
 /** Every string value anywhere in the content tree. */
 function strings(value: unknown, out: string[] = []): string[] {
@@ -37,17 +38,25 @@ const FORBIDDEN = [
 
 test('only approved dollar amounts may appear', () => {
   const prices = new Set(['$0', '$49', '$149', '$392', '$1,192', '$499', '$3,990']);
-  for (const text of strings(content)) {
-    for (const amount of text.match(/[$][ ]*[0-9,]*([.][0-9]+)?[a-zA-Z]*/g) ?? []) {
+  for (const text of strings([content, pages])) {
+    const prose = text.replace(/[$][{][A-Z_]+[}]/g, '');
+    for (const amount of prose.match(/[$][ ]*[0-9,]*([.][0-9]+)?[a-zA-Z]*/g) ?? []) {
       assert.ok(prices.has(amount), 'unexpected price ' + amount);
     }
   }
 });
 
 test('content makes no unsupported claims', () => {
+  // Only these two defaults may name the exact Anthropic model identifier.
+  const claims = JSON.stringify({ content, pages }, (_, value) => {
+    if (Array.isArray(value) && ['anthropic.model', 'VIGYL_MODEL'].includes(value[0]) && typeof value[1] === 'string') {
+      return [value[0], value[1].replace('claude-haiku-4-5', ''), ...value.slice(2)];
+    }
+    return value;
+  });
   for (const phrase of FORBIDDEN) {
     // Match the acronym without flagging the Slack integration.
-    const found = phrase === 'SLA' ? /(^|[^a-z])slas?([^a-z]|$)/i.test(serialised) : serialised.toLowerCase().includes(phrase.toLowerCase());
+    const found = phrase === 'SLA' ? /(^|[^a-z])slas?([^a-z]|$)/i.test(claims) : claims.toLowerCase().includes(phrase.toLowerCase());
     assert.ok(!found, `content must not contain ${JSON.stringify(phrase)}`);
   }
 });
@@ -58,7 +67,7 @@ test('the install command is the scoped package, never an unscoped "vigyl"', () 
   assert.doesNotMatch(serialised, /@vigyl[/]|npmjs[.]com[/]package[/]vigyl/i);
   assert.ok(!unscoped.test(serialised), 'found an unscoped npm install of vigyl');
   assert.ok(serialised.includes('@vigylx/cli'));
-  assert.ok(strings(content.docs).includes('npm install -g @vigylx/cli'));
+  assert.ok(strings(pages).includes('npm install -g @vigylx/cli'));
 });
 
 test('content links the real repository', () => {
@@ -70,7 +79,7 @@ const ALLOWED_HOSTS = new Set(['github.com', 'billing.vigyl.dev', 'www.npmjs.com
 
 test('every external link is https and on the allowlist', () => {
   const external = strings(content).filter((s) => s.includes('://'));
-  external.push(...hrefs(content).filter((h) => !h.startsWith('#') && !isInternal(h)));
+  external.push(...hrefs([content, pages]).filter((h) => !h.startsWith('#') && !isInternal(h)));
   external.push(billingUrl(content.plans.pricingPath));
   assert.ok(external.length >= 3);
   for (const link of external) {
@@ -185,7 +194,7 @@ test('only the two footer strings name the company', () => {
 });
 
 test('the docs explain transport and model access and use real commands', () => {
-  const docs = strings(content.docs);
+  const docs = strings(pages);
   for (const command of ['vigyl init', 'vigyl start', 'vigyl dashboard', 'vigyl device list']) {
     assert.ok(docs.includes(command));
   }
