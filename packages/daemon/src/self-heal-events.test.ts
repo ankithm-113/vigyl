@@ -56,6 +56,7 @@ function makeConfig(): VigylConfig {
     webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
     analyze: { paths: [], watch: { enabled: false, files: [], max_alerts_per_minute: 3 } },
     escalation: { pagerduty: { enabled: false, max_per_hour: 10, routing_key: '' } },
+    metrics: { datadog: { enabled: true, cache_seconds: 60, queries: [{ name: 'CPU', query: 'avg:system.cpu.user{*}', unit: '%', lower_is_worse: false }] } },
     slack: {
       enabled: false, bot_token: '', app_token: '', allowed_user_ids: [], allowed_channel_ids: [],
       team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '',

@@ -566,6 +566,74 @@ describe('analyze config (Month 7)', () => {
   });
 });
 
+describe('metrics config (Month 7)', () => {
+  const DEFAULTS = [
+    { name: 'CPU', query: 'avg:system.cpu.user{*}', unit: '%', warn: 80, critical: 95, lower_is_worse: false },
+    { name: 'Memory', query: 'avg:system.mem.pct_usable{*} * 100', unit: '%', warn: 20, critical: 10, lower_is_worse: true },
+    { name: 'Load', query: 'avg:system.load.1{*}', unit: '', warn: 4, critical: 8, lower_is_worse: false },
+  ];
+
+  it('defaults to on, 60 seconds, and the CPU, Memory and Load queries', () => {
+    write(validConfig());
+    assert.deepEqual(loadConfig(configPath).metrics, { datadog: { enabled: true, cache_seconds: 60, queries: DEFAULTS } });
+  });
+
+  it('takes queries from the file, filling unit and lower_is_worse', () => {
+    const queries = [...Array(8)].map((_, i) => ({ name: 'M' + i, query: 'avg:m' + i + '{*}' }));
+    write({ ...validConfig(), metrics: { datadog: { enabled: false, cache_seconds: 3600, queries } } });
+    const loaded = loadConfig(configPath).metrics.datadog;
+    assert.equal(loaded.enabled, false);
+    assert.equal(loaded.cache_seconds, 3600);
+    assert.equal(loaded.queries.length, 8);
+    assert.deepEqual(loaded.queries[0], { name: 'M0', query: 'avg:m0{*}', unit: '', lower_is_worse: false });
+  });
+
+  it('accepts one threshold alone, and thresholds in either direction', () => {
+    write({ ...validConfig(), metrics: { datadog: { queries: [
+      { name: 'A', query: 'a', warn: 5 },
+      { name: 'B', query: 'b', critical: 5, lower_is_worse: true },
+      { name: 'C', query: 'c', warn: 50, critical: 10, lower_is_worse: true },
+    ] } } });
+    assert.equal(loadConfig(configPath).metrics.datadog.queries.length, 3);
+  });
+
+  it('refuses 0 or 9 queries, cache bounds, bad text, bad thresholds, duplicates and unknown keys', () => {
+    const q = (extra: Record<string, unknown> = {}) => ({ name: 'CPU', query: 'avg:system.cpu.user{*}', ...extra });
+    const tab = String.fromCharCode(9);
+    for (const datadog of [
+      { queries: [] },
+      { queries: [...Array(9)].map((_, i) => q({ name: 'M' + i })) },
+      { cache_seconds: 9 },
+      { cache_seconds: 3601 },
+      { cache_seconds: 30.5 },
+      { queries: [q({ name: '' })] },
+      { queries: [q({ name: 'x'.repeat(33) })] },
+      { queries: [q({ unit: 'x'.repeat(9) })] },
+      { queries: [q({ query: '' })] },
+      { queries: [q({ query: 'x'.repeat(501) })] },
+      { queries: [q({ query: 'avg:a{*}' + tab + 'b' })] },
+      { queries: [q({ name: 'C' + String.fromCharCode(0x2028) })] },
+      { queries: [q({ warn: 90, critical: 80 })] },
+      { queries: [q({ warn: 10, critical: 20, lower_is_worse: true })] },
+      { queries: [q({ warn: '80' })] },
+      { queries: [q(), q()] },
+      { queries: [q({ source: 'x' })] },
+      { url: 'https://example.com' },
+    ]) {
+      resetConfig();
+      write({ ...validConfig(), metrics: { datadog } });
+      assert.throws(() => loadConfig(configPath), ConfigError, JSON.stringify(datadog));
+    }
+    resetConfig();
+    write({ ...validConfig(), metrics: { prometheus: {} } });
+    assert.throws(() => loadConfig(configPath), ConfigError);
+  });
+
+  it('is in the init skeleton, queries left to their defaults', () => {
+    assert.deepEqual(getDefaultConfig(tmpDir)['metrics'], { datadog: { enabled: true, cache_seconds: 60 } });
+  });
+});
+
 describe('escalation config (Month 7)', () => {
   // Built at run time, so no token-shaped literal sits in the source.
   const routingKey = (): string => [...Array(32)].map(() => Math.floor(Math.random() * 16).toString(16)).join('');

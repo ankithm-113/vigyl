@@ -109,6 +109,18 @@ variables always beat `.env`.
     }
   },
 
+  "metrics": {
+    "datadog": {
+      "enabled": true,                // the app's metrics widget; used only with a Datadog server in mcp_servers
+      "cache_seconds": 60,            // one snapshot shared by every device for this long (10-3600)
+      "queries": [                    // 1-8; these three are the default
+        { "name": "CPU", "query": "avg:system.cpu.user{*}", "unit": "%", "warn": 80, "critical": 95 },
+        { "name": "Memory", "query": "avg:system.mem.pct_usable{*} * 100", "unit": "%", "warn": 20, "critical": 10, "lower_is_worse": true },
+        { "name": "Load", "query": "avg:system.load.1{*}", "unit": "", "warn": 4, "critical": 8 }
+      ]
+    }
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -453,6 +465,24 @@ call, which gets the same request with `onCall: true` and who asked. Nobody
 else can claim it, the first answer wins, and a device removed from the team
 loses its shifts and cannot claim. Telegram, Slack, dashboard and webhook
 approvals are unchanged.
+
+**`metrics.datadog`** feeds the metrics widget on the app's Agents screen,
+which asks `/metrics` over the WebSocket. It needs the Datadog MCP server in
+`mcp_servers` (a server whose name, command or arguments say `datadog`);
+without one, or with `enabled: false`, the app is told metrics are not
+configured and hides the widget. For each query the daemon calls the server's
+read-only `datadog_query_metrics` itself over the last 15 minutes and shows the
+newest value of the first series, rounded to one decimal, with the `name` and
+`unit` written here (name at most 32 characters, unit at most 8, query at most
+500). Status is `critical` when the value reaches `critical`, `warn` when it
+reaches `warn` (at or below them with `lower_is_worse: true`), `ok` otherwise
+or with no thresholds, and `unknown` with no data or when that query failed.
+No model is called, nothing is written to history and `/metrics` does not count
+against the free tier. One snapshot is kept for `cache_seconds` and shared by
+every device, and requests that arrive during a fetch wait for it; if every
+query fails the app is told metrics are unavailable, and that is cached for the
+same time so an outage is not retried by each phone. Each query costs one
+Datadog API call per refresh.
 
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed
