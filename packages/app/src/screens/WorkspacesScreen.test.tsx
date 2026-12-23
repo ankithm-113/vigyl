@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react-native';
 import { WorkspaceStorage, WORKSPACES_KEY, type KeyValueStore } from '../lib/storage';
+import { sampleServer } from '../lib/serverInfo.fixture';
 import { Navigation } from '../navigation';
 import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -207,6 +208,20 @@ test('the secret field never offers to save the secret to a password manager', a
   await render(<AddWorkspaceScreen navigation={{ goBack }} />);
   expect(screen.getByLabelText('SECRET').props).toMatchObject({ textContentType: 'none', importantForAutofill: 'no' });
   expect(screen.getByLabelText('DEVICE ID').props).toMatchObject({ textContentType: 'none', importantForAutofill: 'no' });
+});
+
+test('INFO opens the active server in the Servers stack and is hidden without one', async () => {
+  const serverInfo = jest.fn().mockResolvedValue(sampleServer);
+  await render(<Navigation actions={{ send: jest.fn(), approve: jest.fn(), deny: jest.fn(), serverInfo }} />);
+  await fireEvent.press(screen.getByTestId('tab-servers'));
+  expect(await screen.findByText('No servers added yet')).toBeTruthy();
+  expect(screen.queryByText('INFO')).toBeNull();
+  await act(seed);
+  expect(screen.getAllByText('INFO')).toHaveLength(1);
+  await fireEvent.press(screen.getByRole('button', { name: 'INFO' }));
+  expect(await screen.findByRole('header', { name: sampleServer.name })).toBeTruthy();
+  expect(serverInfo).toHaveBeenCalledTimes(1);
+  expect(screen.getAllByTestId(/^tab-/)).toHaveLength(4);
 });
 
 test('TEAM is a Servers stack route, not a fifth bottom tab', async () => {

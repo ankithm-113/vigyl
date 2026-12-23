@@ -1,10 +1,12 @@
 import { renderHook } from '@testing-library/react-native';
+import { sampleServer } from '../lib/serverInfo.fixture';
 import type { ConnectionController } from '../lib/connectionController';
 import { useWebSocket } from './useWebSocket';
 
 function fakeController(): jest.Mocked<ConnectionController> {
   return {
     send: jest.fn(), approve: jest.fn(), deny: jest.fn(), dispose: jest.fn(),
+    serverInfo: jest.fn(),
     team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
     billing: { billing: jest.fn() },
   } as jest.Mocked<ConnectionController>;
@@ -54,6 +56,17 @@ test('the actions report whether the controller accepted them', async () => {
   controller.deny.mockImplementation(() => { throw new Error('Not connected'); });
   expect(result.current.send('npm test')).toBe(false);
   expect(result.current.deny('entry-1', 'approval-1')).toBe(false);
+});
+
+test('server info follows the live controller and rejects after disposal', async () => {
+  const controller = fakeController();
+  controller.serverInfo.mockResolvedValue(sampleServer);
+  const { result, unmount } = await renderHook(() => useWebSocket(() => controller));
+  const { serverInfo } = result.current;
+  await expect(serverInfo()).resolves.toBe(sampleServer);
+  await unmount();
+  await expect(serverInfo()).rejects.toThrow('Not connected');
+  expect(controller.serverInfo).toHaveBeenCalledTimes(1);
 });
 
 test('team actions go to the live controller, and reject once it is gone', async () => {

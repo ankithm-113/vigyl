@@ -8,8 +8,10 @@ import { EventEmitter } from 'eventemitter3';
 import { WebSocket } from 'ws';
 import { AgentStateTracker, VigylWebSocketServer, addDevice, type WsServerOptions } from '@vigylx/daemon';
 import { WorkspaceStorage, type KeyValueStore, type Workspace } from './storage';
-import { VIGYLWSClient, type SentRequest, type WebSocketConstructor } from './wsClient';
+import { VIGYLWSClient, type SentRequest, type TerminalEvent, type WebSocketConstructor } from './wsClient';
 import { CONNECTION_LOST, createConnectionController, type ClientLike } from './connectionController';
+import { ServerInfoRequestError } from './serverInfo';
+import { sampleServer } from './serverInfo.fixture';
 import type { NotifyEvent } from './notifyEvents';
 import { createNotifier, type NotificationApi } from './notifications';
 import { createWorkspaceStore } from '../stores/workspaceStore';
@@ -228,12 +230,12 @@ class FakeClient extends EventEmitter {
   constructor(readonly workspace: Workspace) { super(); }
   connect() { return Promise.resolve(); }
   disconnect() { this.disconnected = true; }
-  readonly replies = new Map<string, (event: never) => void>();
+  readonly replies = new Map<string, (event: TerminalEvent) => void>();
   private request(type: string, arg: string, beforeSend?: (id: string) => void): SentRequest {
     const id = this.workspace.id + '-' + type + '-' + ++this.seq;
     beforeSend?.(id);
     this.sent.push({ type, id, arg });
-    const result = new Promise((resolve) => this.replies.set(id, resolve)) as SentRequest['result'];
+    const result = new Promise<TerminalEvent>((resolve) => this.replies.set(id, resolve));
     return { id, result };
   }
   command(text: string, beforeSend?: (id: string) => void) { return this.request('command', text, beforeSend); }
@@ -629,6 +631,42 @@ async function connectedNotify() {
   f.clients[0]!.emit('connected');
   return f;
 }
+
+test('serverInfo sends exactly /server and reads its reply outside history and notifications', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const result = f.controller.serverInfo();
+  const { id } = client.sent[0]!;
+  assert.deepEqual(client.sent, [{ id, type: 'command', arg: '/server' }]);
+  const event: TerminalEvent = { id, type: 'success', payload: { message: 'Server', data: sampleServer } };
+  client.emit('success', event);
+  client.replies.get(id)!(event);
+  assert.deepEqual(await result, sampleServer);
+  assert.deepEqual(f.commands.getState().commands, []);
+  assert.deepEqual(f.events, []);
+  f.controller.dispose();
+});
+
+test('serverInfo preserves a daemon refusal and rejects malformed successes and offline calls', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const refused = f.controller.serverInfo();
+  const { id } = client.sent[0]!;
+  const message = 'Server information is unavailable.';
+  const event: TerminalEvent = { id, type: 'error', payload: { message, data: { status: 'refused' } } };
+  client.emit('error', event);
+  client.replies.get(id)!(event);
+  await assert.rejects(refused, (e: unknown) => e instanceof ServerInfoRequestError && e.message === message);
+  const malformed = f.controller.serverInfo();
+  const second = client.sent[1]!.id;
+  client.replies.get(second)!({ id: second, type: 'success', payload: { data: { ...sampleServer, extra: true } } });
+  await assert.rejects(malformed, /Unexpected reply/);
+  assert.deepEqual(f.commands.getState().commands, []);
+  assert.deepEqual(f.events, []);
+  f.controller.dispose();
+  await assert.rejects(f.controller.serverInfo(), /Not connected/);
+  assert.equal(client.sent.length, 2);
+});
 
 test('an approval notifies once per daemon approvalId, naming what will run', async () => {
   const f = await connectedNotify();

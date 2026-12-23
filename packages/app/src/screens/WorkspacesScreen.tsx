@@ -40,6 +40,17 @@ export function WorkspacesScreen({ navigation }: Props) {
           <View style={styles.header}>
             <Text accessibilityRole="header" style={styles.title}>SERVERS</Text>
             <View style={styles.headerActions}>
+              {activeId !== null && (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="INFO"
+                  accessibilityHint="Show information for the active server"
+                  onPress={() => navigation.navigate('ServerInfo')}
+                  style={styles.teamButton}
+                >
+                  <Text style={styles.teamText}>INFO</Text>
+                </Pressable>
+              )}
               <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Team')} style={styles.teamButton}>
                 <Text style={styles.teamText}>TEAM</Text>
               </Pressable>
@@ -74,8 +85,8 @@ export function WorkspacesScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
   list: { padding: 16 },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
-  headerActions: { flexDirection: 'row', gap: 8 },
+  header: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', justifyContent: 'space-between', marginBottom: 16 },
+  headerActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   teamButton: { borderWidth: 1, borderColor: '#333', padding: 10, borderRadius: 8 },
   teamText: { color: '#fff', fontFamily: 'SpaceMono', fontSize: 11 },
   title: { fontFamily: 'SpaceMono', fontSize: 18, letterSpacing: 2, color: '#fff' },
