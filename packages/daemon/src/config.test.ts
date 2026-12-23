@@ -41,6 +41,8 @@ const ENV_KEYS = [
   'VIGYL_SLACK_ALLOWED_CHANNEL_IDS',
   'VIGYL_SLACK_TEAM_ID',
   'VIGYL_DASHBOARD_TERMINAL',
+  'VIGYL_WEBHOOKS_ENABLED',
+  'VIGYL_WEBHOOKS_PORT',
 ] as const;
 
 let tmpDir: string;
@@ -463,5 +465,50 @@ describe('dashboard terminal switch', () => {
     write(validConfig());
     process.env['VIGYL_DASHBOARD_TERMINAL'] = 'yes';
     assert.throws(() => loadConfig(configPath), ConfigError);
+  });
+});
+
+describe('webhooks block', () => {
+  it('is off by default on loopback port 8474, so an upgrade adds no listener', () => {
+    write(validConfig());
+    assert.deepEqual(loadConfig(configPath).webhooks, { enabled: false, host: '127.0.0.1', port: 8474 });
+  });
+
+  it('takes host, port and enabled from the file', () => {
+    write({ ...validConfig(), webhooks: { enabled: true, host: '0.0.0.0', port: 9000 } });
+    assert.deepEqual(loadConfig(configPath).webhooks, { enabled: true, host: '0.0.0.0', port: 9000 });
+  });
+
+  it('takes true/1 and false/0 from VIGYL_WEBHOOKS_ENABLED, over the file', () => {
+    for (const [raw, expected] of [['true', true], ['1', true], ['TRUE', true], ['false', false], ['0', false]] as const) {
+      write({ ...validConfig(), webhooks: { enabled: !expected } });
+      process.env['VIGYL_WEBHOOKS_ENABLED'] = raw;
+      resetConfig();
+      assert.equal(loadConfig(configPath).webhooks.enabled, expected, raw);
+    }
+  });
+
+  it('refuses any other VIGYL_WEBHOOKS_ENABLED value instead of guessing', () => {
+    write(validConfig());
+    process.env['VIGYL_WEBHOOKS_ENABLED'] = 'yes';
+    assert.throws(() => loadConfig(configPath), (err: unknown) => err instanceof ConfigError && err.message.includes('VIGYL_WEBHOOKS_ENABLED'));
+  });
+
+  it('takes VIGYL_WEBHOOKS_PORT and refuses a port out of range', () => {
+    write(validConfig());
+    process.env['VIGYL_WEBHOOKS_PORT'] = '9100';
+    assert.equal(loadConfig(configPath).webhooks.port, 9100);
+    process.env['VIGYL_WEBHOOKS_PORT'] = '70000';
+    resetConfig();
+    assert.throws(() => loadConfig(configPath), ConfigError);
+  });
+
+  it('rejects unknown keys in the block', () => {
+    write({ ...validConfig(), webhooks: { secret: 'x' } });
+    assert.throws(() => loadConfig(configPath), /Unrecognized key/);
+  });
+
+  it('is in the init skeleton, off', () => {
+    assert.deepEqual(getDefaultConfig(tmpDir)['webhooks'], { enabled: false, host: '127.0.0.1', port: 8474 });
   });
 });

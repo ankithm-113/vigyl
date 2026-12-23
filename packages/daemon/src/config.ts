@@ -314,6 +314,22 @@ export const VigylConfigSchema = z
 
     slack: SlackConfigSchema.prefault({}),
 
+    /**
+     * Incoming webhooks (Month 6): POST /webhook/<id> lets Zapier, n8n or Make
+     * run a request. Off by default, a listener of its own (the dashboard stays
+     * 127.0.0.1-only), and the host is a setting because a cloud caller needs
+     * an address it can reach. Webhooks themselves live in
+     * .vigyl/webhooks.json, managed with `vigyl webhook`.
+     */
+    webhooks: z
+      .object({
+        enabled: z.boolean().default(false),
+        host: z.string().min(1).default('127.0.0.1'),
+        port: z.number().int().min(1).max(65535).default(8474),
+      })
+      .strict()
+      .prefault({}),
+
     mcp_servers: z
       .array(
         z
@@ -423,6 +439,8 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'monitor.interval_seconds': 'VIGYL_MONITOR_INTERVAL_SECONDS',
   'dashboard.port': 'VIGYL_DASHBOARD_PORT',
   'dashboard.terminal': 'VIGYL_DASHBOARD_TERMINAL',
+  'webhooks.enabled': 'VIGYL_WEBHOOKS_ENABLED',
+  'webhooks.port': 'VIGYL_WEBHOOKS_PORT',
   'slack.bot_token': 'SLACK_BOT_TOKEN',
   'slack.app_token': 'SLACK_APP_TOKEN',
   'slack.allowed_user_ids': 'VIGYL_SLACK_ALLOWED_USER_IDS',
@@ -544,6 +562,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   const billing = isRecord(base['billing']) ? { ...base['billing'] } : {};
   const dashboard = isRecord(base['dashboard']) ? { ...base['dashboard'] } : {};
   const slack = isRecord(base['slack']) ? { ...base['slack'] } : {};
+  const webhooks = isRecord(base['webhooks']) ? { ...base['webhooks'] } : {};
 
   const workspace = process.env['VIGYL_WORKSPACE'];
   if (workspace !== undefined && workspace !== '') merged['workspace_root'] = workspace;
@@ -601,6 +620,18 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
     dashboard['terminal'] = value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : dashboardTerminal;
   }
 
+  // Same rule as VIGYL_DASHBOARD_TERMINAL: a typo is reported, never read as off.
+  const webhooksEnabled = process.env['VIGYL_WEBHOOKS_ENABLED'];
+  if (webhooksEnabled !== undefined && webhooksEnabled !== '') {
+    const value = webhooksEnabled.trim().toLowerCase();
+    webhooks['enabled'] = value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : webhooksEnabled;
+  }
+
+  const webhooksPort = process.env['VIGYL_WEBHOOKS_PORT'];
+  if (webhooksPort !== undefined && webhooksPort !== '') {
+    webhooks['port'] = Number(webhooksPort);
+  }
+
   // Slack tokens are secrets: they belong in .env, which reaches process.env.
   const slackBotToken = process.env['SLACK_BOT_TOKEN'];
   if (slackBotToken !== undefined && slackBotToken !== '') slack['bot_token'] = slackBotToken;
@@ -627,6 +658,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   if (Object.keys(billing).length > 0) merged['billing'] = billing;
   if (Object.keys(dashboard).length > 0) merged['dashboard'] = dashboard;
   if (Object.keys(slack).length > 0) merged['slack'] = slack;
+  if (Object.keys(webhooks).length > 0) merged['webhooks'] = webhooks;
 
   return merged;
 }
@@ -738,6 +770,7 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
       trigger_prefix: '!vigyl',
       notify_channel_id: '',
     },
+    webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
     monitor: {
       enabled: true,

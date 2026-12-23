@@ -280,6 +280,39 @@ export {
 } from './ws-server';
 
 export {
+  DEFAULT_WEBHOOK_NAME,
+  WEBHOOKS_FILENAME,
+  WEBHOOK_SECRET_PREFIX,
+  WEBHOOK_SIGNATURE_HEADER,
+  WEBHOOK_TIMESTAMP_HEADER,
+  WebhookStore,
+  isWebhookId,
+  signWebhookPayload,
+  validWebhookName,
+  verifyWebhookSignature,
+  webhooksPath,
+  type WebhookRecord,
+  type WebhookSummary,
+} from './webhooks';
+
+export {
+  DEFAULT_WEBHOOK_PORT,
+  MAX_WEBHOOK_BODY_BYTES,
+  WEBHOOK_APPROVAL_MESSAGE,
+  WEBHOOK_PATH_PREFIX,
+  WEBHOOK_RESPONSE_TIMEOUT_MS,
+  WEBHOOK_TOLERANCE_SECONDS,
+  WebhookServer,
+  startWebhookServer,
+  webhookBindingWarning,
+  webhookOwner,
+  webhookResponse,
+  type WebhookCommands,
+  type WebhookLookup,
+  type WebhookServerOptions,
+} from './webhook-server';
+
+export {
   SecurityError,
   SecurityLayer,
   isContained,
