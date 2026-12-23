@@ -1429,3 +1429,50 @@ thing that didn't work the way you expected.
 
 Unsubscribe — [unsubscribe link]
 ```
+
+# v0.6.0 launch copy
+
+## 0. Before posting
+
+- Enterprise checkout only works once vigyl.dev, the billing server and the two
+  Enterprise prices in Stripe are live. Until then, offer a call, not a link to buy.
+- Do not promise an SLA or uptime: Vigyl runs on the customer's own servers.
+- Send each message yourself, one person at a time. Only write to people who have
+  already talked to you about Vigyl (replies, issues, waitlist sign-ups).
+
+## 1. Enterprise outreach - direct message
+
+Replace the parts in brackets. Keep it short; send it from your own account.
+
+```
+Hi [name], thanks for [trying Vigyl / your issue / joining the waitlist].
+
+v0.6.0 is out, with an Enterprise plan for teams:
+- unlimited seats and commands for your on-call team
+- signed webhooks, so Zapier, n8n or Make can trigger Vigyl
+- a local web terminal, with the same approval checks as the phone
+- priority email support (I answer it myself)
+
+Vigyl runs on your own servers; destructive commands still need an approval.
+If your team handles incidents from Slack or a phone, would a 15-minute call be useful?
+
+Ankith
+```
+
+Who to send it to: people who already use or asked about Vigyl and work in a team
+of roughly 5 to 50 engineers. Not cold lists.
+
+## 2. X / Twitter - one post
+
+```
+Vigyl v0.6.0 is out.
+
+- a terminal in the local dashboard, same approvals as the phone
+- signed webhooks: Zapier, n8n or Make can run Vigyl requests
+- an Enterprise plan: unlimited seats, priority email support
+- 24 pages of docs
+
+npm install -g @vigylx/cli
+https://github.com/ankithm-113/vigyl/releases/tag/v0.6.0
+```
+
