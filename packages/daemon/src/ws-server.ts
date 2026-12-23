@@ -39,7 +39,7 @@ import * as path from 'node:path';
 
 import { logger } from './logger';
 import type { TeamManager } from './team';
-import type { BillingStatus } from './daemon';
+import type { AnalysisOutcome, BillingStatus } from './daemon';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
 import {
   NO_INTERFACES,
@@ -491,6 +491,8 @@ export interface WsDaemonLike {
   readonly agentState?: AgentStateSource;
   /** Model, start time and connected MCP server names for /server; absent means not offered. */
   serverFacts?(): DaemonServerFacts;
+  /** "/analyze <path or service>" (Month 7); absent means not offered. */
+  analyze?(argument: string, options: { owner?: string; onProgress?: (message: string) => void }): Promise<AnalysisOutcome>;
 }
 
 export interface WsServerOptions {
@@ -695,6 +697,39 @@ export class VigylWebSocketServer {
       return;
     }
     this.send(socket, { id, type: 'success', payload: { message: 'Server', data: info } });
+  }
+
+  /**
+   * /analyze for an authenticated device. The device id owns the history
+   * entry; paths are limited to the workspace and analyze.paths by the daemon.
+   */
+  private async sendAnalysis(
+    client: Connected,
+    id: string,
+    argument: string,
+    onProgress: (message: string) => void,
+  ): Promise<void> {
+    const analyze = this.daemon.analyze?.bind(this.daemon);
+    if (!analyze) {
+      this.send(client.socket, { id, type: 'error', payload: { message: 'Log analysis is not available on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    const outcome = await analyze(argument, { owner: client.deviceId, onProgress });
+    if (outcome.status === 'analysis') {
+      this.send(client.socket, { id, type: 'success', payload: { message: outcome.text, data: { status: 'analysis', ...outcome.result } } });
+      return;
+    }
+    if (outcome.code === 'limit_reached' && outcome.billing) {
+      this.send(client.socket, { id, type: 'billing_limit', payload: { message: outcome.message, ...outcome.billing } });
+    }
+    this.send(client.socket, {
+      id,
+      type: 'error',
+      payload: {
+        message: outcome.message,
+        data: { status: outcome.code === 'limit_reached' ? 'limit_reached' : 'refused', code: outcome.code },
+      },
+    });
   }
 
   private sendTeam(socket: import('ws').WebSocket, id: string, deviceId: string): void {
@@ -917,6 +952,12 @@ export class VigylWebSocketServer {
       }
       if (words[0]?.toLowerCase() === '/team' && words.length === 1) {
         this.sendTeam(client.socket, message.id, client.deviceId);
+        return;
+      }
+      // Log analysis (Month 7): answered here like /team, outside the command
+      // runner and its log; the daemon records it in this device's history.
+      if (words[0]?.toLowerCase() === '/analyze') {
+        await this.sendAnalysis(client, message.id, (message.payload.text ?? '').trim().slice(words[0].length), onProgress);
         return;
       }
       if (words[0]?.toLowerCase() === '/team' && words[1]?.toLowerCase() === 'remove' && words.length === 3) {

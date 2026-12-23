@@ -43,6 +43,8 @@ export interface HistoryEntry {
   attempts?: number;
   /** Links to the stored full output, when there is one. */
   commandId?: string;
+  /** Set for a /analyze request (Month 7): it ran no command and is never repeated. */
+  kind?: 'analysis';
 }
 
 interface HistoryFile {
@@ -199,6 +201,7 @@ export class HistoryStore {
       ...(entry.exitCode === undefined ? {} : { exitCode: entry.exitCode }),
       ...(entry.attempts === undefined ? {} : { attempts: entry.attempts }),
       ...(entry.commandId === undefined ? {} : { commandId: entry.commandId }),
+      ...(entry.kind === undefined ? {} : { kind: entry.kind }),
     });
 
     while (existing.length > this.maxPerChat) existing.shift();

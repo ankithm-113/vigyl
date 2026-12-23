@@ -45,6 +45,8 @@ export {
   isSlackTeamId,
   isSlackUserId,
   type SlackConfig,
+  AnalyzeConfigSchema,
+  type AnalyzeConfig,
 } from './config';
 
 export {
@@ -90,6 +92,37 @@ export {
 } from './dashboard';
 
 export { DASHBOARD_OWNER } from './dashboard-shared';
+
+export {
+  LogAnalysisError,
+  LogAnalysisReplySchema,
+  MAX_LINES as LOG_ANALYSIS_MAX_LINES,
+  NOT_RUN_NOTE,
+  SERVICE_NAME_PATTERN,
+  analyzeLogs,
+  analyzeLogsCounted,
+  cleanLogLine,
+  defaultRunner as defaultLogCommandRunner,
+  formatAnalysis,
+  isValidServiceName,
+  parseAnalyzeTarget,
+  readLogFileTail,
+  readServiceLogs,
+  realAllowedPaths,
+  resolveLogFile,
+  validateModelReply,
+  type AnalysisBilling,
+  type AnomalySeverity,
+  type CommandRunner as LogCommandRunner,
+  type LLMProvider,
+  type LogAnalysisErrorCode,
+  type LogAnalysisResult,
+  type LogAnalyzerOptions,
+  type LogSource,
+  type RunOutcome as LogRunOutcome,
+} from './log-analyzer';
+
+export { LogWatcher, alertMessage, type LogAlert, type LogWatcherOptions, type WatchedLogFile } from './log-watcher';
 export {
   TerminalController,
   type TerminalCommands,
@@ -132,6 +165,7 @@ export {
   renderHealthAlert,
   renderHealthSnapshot,
   renderHistory,
+  renderAnalysisOutcome,
   renderResult,
   truncateOutput,
   type RenderedMessage,
@@ -153,6 +187,8 @@ export {
   parseTrigger,
   renderApprovalRequest,
   renderSlackResult,
+  renderSlackAnalysis,
+  analyzeArgument as slackAnalyzeArgument,
   sanitizeOutput as sanitizeSlackOutput,
   selfHealNotice,
   slackOptionsFromConfig,
@@ -192,6 +228,8 @@ export {
   type HandleOptions,
   type LimitReachedResult,
   type BillingStatus,
+  type AnalysisOutcome,
+  type AnalyzeOptions,
   type RejectedResult,
   type SelfHealEvent,
 } from './daemon';

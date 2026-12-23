@@ -92,6 +92,15 @@ variables always beat `.env`.
     // the webhooks themselves are in .vigyl/webhooks.json: see `vigyl webhook`
   },
 
+  "analyze": {
+    "paths": [],                      // absolute files or folders a REMOTE /analyze may read, beyond the workspace
+    "watch": {
+      "enabled": false,               // the log watcher; off until you turn it on, and only here
+      "files": [],                    // [{ "path": "/var/log/app.log", "name": "app", "level": "error" }]
+      "max_alerts_per_minute": 3      // per file; the rest are summarised as "and N more"
+    }
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -386,6 +395,25 @@ nginx) in front of it, and give the service the public **https** URL with the
 same `/webhook/<id>` path. Setting `host` to anything other than loopback
 (`0.0.0.0`, a LAN address) is allowed and logged as a warning when the server
 starts.
+
+**`analyze`** is log analysis. `/analyze <file path or service name>` from the
+app, Telegram or Slack (in Slack, `!vigyl /analyze ...`) reads the newest 500
+lines, counts errors and warnings, and asks the configured model what is wrong.
+An argument with a `/` is a file (relative paths are inside the workspace);
+anything else is a systemd unit or pm2 process, read with `journalctl` and then
+`pm2`, never through a shell. A remote request may read only regular files
+inside the workspace or under `analyze.paths`, symlinks resolved first; `~` is
+not expanded. `vigyl analyze --file <path>` on the server itself reads any file
+you can. Every line is stripped of terminal codes and secrets are redacted
+before the model or your phone sees it. Each analysis counts as one command on
+the free plan (given back if the model fails). Suggested commands are shown,
+never run.
+
+`analyze.watch` follows the listed files and alerts on new error lines (or
+warnings too, with `"level": "warning"`) in the chats that sent `/monitor on`,
+and in `slack.notify_channel_id` when it is set. It is off by default and only
+this file turns it on. A missing file is logged and checked again; a rotated or
+truncated file is read from its start.
 
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed

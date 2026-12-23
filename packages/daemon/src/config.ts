@@ -214,6 +214,44 @@ export const SlackConfigSchema = z
 
 export type SlackConfig = z.infer<typeof SlackConfigSchema>;
 
+/** An absolute path, as the analyze section requires: relative ones would depend on the cwd. */
+const AbsolutePathSchema = z
+  .string()
+  .min(1, 'must not be empty')
+  .refine((value) => path.isAbsolute(value), 'must be an absolute path');
+
+/**
+ * Log analysis (Month 7). `paths` widens what a REMOTE /analyze may read
+ * beyond the workspace root (files or directories, resolved with realpath when
+ * used); the local `vigyl analyze` reads any file its user can. The watcher is
+ * off by default and only this file turns it on: no remote command changes it.
+ */
+export const AnalyzeConfigSchema = z
+  .object({
+    paths: z.array(AbsolutePathSchema).default([]),
+    watch: z
+      .object({
+        enabled: z.boolean().default(false),
+        files: z
+          .array(
+            z
+              .object({
+                path: AbsolutePathSchema,
+                name: z.string().min(1, 'needs a name').max(64),
+                level: z.enum(['error', 'warning']).default('error'),
+              })
+              .strict(),
+          )
+          .default([]),
+        max_alerts_per_minute: z.number().int().min(1).max(60).default(3),
+      })
+      .strict()
+      .prefault({}),
+  })
+  .strict();
+
+export type AnalyzeConfig = z.infer<typeof AnalyzeConfigSchema>;
+
 // Object prefaults are parsed so that omitted sections still receive every field default.
 export const VigylConfigSchema = z
   .object({
@@ -329,6 +367,8 @@ export const VigylConfigSchema = z
       })
       .strict()
       .prefault({}),
+
+    analyze: AnalyzeConfigSchema.prefault({}),
 
     mcp_servers: z
       .array(
@@ -771,6 +811,7 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
       notify_channel_id: '',
     },
     webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
+    analyze: { paths: [], watch: { enabled: false, files: [], max_alerts_per_minute: 3 } },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
     monitor: {
       enabled: true,

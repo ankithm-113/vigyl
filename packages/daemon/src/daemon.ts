@@ -49,6 +49,17 @@ import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } fro
 import { resolveLlm, type VigylConfig } from './config';
 import { BillingManager } from './billing';
 import type { DaemonServerFacts } from './server-identity';
+import { createProvider, type LlmProvider } from './llm';
+import {
+  LogAnalysisError,
+  analyzeLogsCounted,
+  formatAnalysis,
+  parseAnalyzeTarget,
+  realAllowedPaths,
+  type LogAnalysisErrorCode,
+  type LogAnalysisResult,
+} from './log-analyzer';
+import { LogWatcher, type LogAlert } from './log-watcher';
 
 export const DAEMON_VERSION = '0.6.0';
 
@@ -193,6 +204,17 @@ export interface DaemonStatus {
   startedAt?: number;
 }
 
+/** What a remote /analyze gets back. Never a command result: nothing ran. */
+export type AnalysisOutcome =
+  | { status: 'analysis'; result: LogAnalysisResult; text: string }
+  | { status: 'refused'; code: LogAnalysisErrorCode; message: string; billing?: BillingStatus };
+
+export interface AnalyzeOptions {
+  /** The chat, device or Slack user asking; scopes the history entry. */
+  owner?: ChatKey;
+  onProgress?: (message: string) => void;
+}
+
 export interface HandleOptions {
   /** Scopes the approval so one chat cannot approve another chat's command. */
   owner?: ApprovalOwner;
@@ -263,6 +285,10 @@ export class VigylDaemon {
   private readonly monitor: HealthMonitor;
   private onHealthAlert: ((chatIds: readonly number[], alerts: readonly HealthAlert[]) => void) | undefined;
   private readonly selfHealListeners: Array<(event: SelfHealEvent) => void> = [];
+  private readonly logAlertListeners: Array<(alert: LogAlert) => void> = [];
+  /** The model for /analyze; the same provider settings the Supervisor uses. */
+  private readonly llm: LlmProvider;
+  private readonly logWatcher: LogWatcher | undefined;
 
   private running = false;
   private startedAt: number | undefined;
@@ -281,6 +307,8 @@ export class VigylDaemon {
       stateDir?: string;
       billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
         Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand'>>;
+      /** The model /analyze calls; tests pass a fake. */
+      llm?: LlmProvider;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -322,6 +350,17 @@ export class VigylDaemon {
       // Indirection so the bot can register a sender after construction.
       notify: (chatIds, alerts) => this.onHealthAlert?.(chatIds, alerts),
     });
+    this.llm = parts.llm ?? createProvider(resolveLlm(config));
+    // Only the config file turns the watcher on; no remote request reaches this.
+    const watch = config.analyze?.watch;
+    this.logWatcher =
+      watch?.enabled === true && watch.files.length > 0
+        ? new LogWatcher({
+            files: watch.files,
+            maxAlertsPerMinute: watch.max_alerts_per_minute,
+            notify: (alerts) => this.deliverLogAlerts(alerts),
+          })
+        : undefined;
   }
 
   // -------------------------------------------------------------------------
@@ -340,6 +379,7 @@ export class VigylDaemon {
     this.running = true;
     this.startedAt = Date.now();
     if (this.config.monitor.enabled) this.monitor.start();
+    await this.logWatcher?.start();
 
     // Connecting is best-effort: a missing Firebase key must not stop the
     // daemon, it just means those tools are not offered.
@@ -363,6 +403,7 @@ export class VigylDaemon {
     // Before anything else: an interval that outlives stop() keeps the libuv
     // loop alive and the process never exits.
     this.monitor.stop();
+    this.logWatcher?.stop();
     const dropped = this.approvals.clear() + this.toolApprovals.clear();
     await this.mcp.close();
     this.sessions.clearAll();
@@ -766,6 +807,88 @@ export class VigylDaemon {
         listener(event);
       } catch (err) {
         logger.warn('Self-heal listener failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
+
+  /**
+   * A remote "/analyze <path or service>" (WebSocket, Telegram, Slack). Read
+   * only from the workspace and analyze.paths, counted as one command, kept
+   * out of the command log and the session context, and recorded in this
+   * owner's history as an analysis. Nothing it suggests is run.
+   */
+  async analyze(argument: string, options: AnalyzeOptions = {}): Promise<AnalysisOutcome> {
+    if (!this.running) throw new DaemonNotStartedError();
+    const userMessage = ('/analyze ' + argument.trim()).trim();
+    let outcome: AnalysisOutcome;
+    try {
+      const source = parseAnalyzeTarget(argument, this.security.workspaceRoot);
+      const result = await analyzeLogsCounted(
+        source,
+        {
+          llm: this.llm,
+          allowAnyPath: false,
+          allowedPaths: realAllowedPaths([this.security.workspaceRoot, ...(this.config.analyze?.paths ?? [])]),
+          onProgress: (stage, lines) =>
+            options.onProgress?.(stage === 'reading' ? 'Reading the logs...' : `Analysing ${lines ?? 0} lines...`),
+        },
+        this.billing,
+      );
+      outcome = { status: 'analysis', result, text: formatAnalysis(result) };
+    } catch (err) {
+      if (!(err instanceof LogAnalysisError)) throw err;
+      outcome = {
+        status: 'refused',
+        code: err.code,
+        message: err.message,
+        ...(err.code === 'limit_reached' ? { billing: this.billingStatus() } : {}),
+      };
+    }
+    if (options.owner !== undefined) {
+      this.commands.record(options.owner, {
+        userMessage,
+        kind: 'analysis',
+        status:
+          outcome.status === 'analysis'
+            ? 'completed'
+            : outcome.code === 'limit_reached'
+              ? 'limit_reached'
+              : outcome.code === 'model_failed'
+                ? 'error'
+                : 'rejected',
+      });
+    }
+    return outcome;
+  }
+
+  /**
+   * Hear about log watcher alerts (Month 7), for Slack's notify channel.
+   * Returns a function that stops it.
+   */
+  onLogAlert(listener: (alert: LogAlert) => void): () => void {
+    this.logAlertListeners.push(listener);
+    return () => {
+      const index = this.logAlertListeners.indexOf(listener);
+      if (index !== -1) this.logAlertListeners.splice(index, 1);
+    };
+  }
+
+  /** Log alerts go where health alerts go: the chats that sent /monitor on. */
+  private deliverLogAlerts(alerts: readonly LogAlert[]): void {
+    const chatIds = this.monitor.subscribedChatIds;
+    if (chatIds.length > 0) {
+      this.onHealthAlert?.(
+        chatIds,
+        alerts.map((alert) => ({ metric: `log:${alert.name}`, message: alert.message })),
+      );
+    }
+    for (const alert of alerts) {
+      for (const listener of [...this.logAlertListeners]) {
+        try {
+          listener(alert);
+        } catch (err) {
+          logger.warn('Log alert listener failed', { reason: err instanceof Error ? err.message : String(err) });
+        }
       }
     }
   }
