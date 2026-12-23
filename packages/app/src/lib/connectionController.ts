@@ -5,6 +5,7 @@ import { parseInvite, parseTeamSnapshot, TeamRequestError, type TeamActions } fr
 import {
   addShiftCommand, onCallCommand, removeShiftCommand, parseOnCallSnapshot, OnCallRequestError, type OnCallActions,
 } from './oncallProtocol';
+import { parseMetricsReply, type MetricsActions, type MetricsResult } from './metricsProtocol';
 import { parseServerInfo, ServerInfoRequestError, type ServerInfoActions } from './serverInfo';
 import { parseBillingStatus, type BillingActions } from './billing';
 import type { PaywallState } from '../stores/paywallStore';
@@ -60,7 +61,7 @@ export interface ControllerDeps {
   paywall?: Store<PaywallState>;
 }
 
-export interface ConnectionController extends ServerInfoActions, OnCallActions {
+export interface ConnectionController extends ServerInfoActions, OnCallActions, MetricsActions {
   /** Send a command. Returns its request id. Throws if not connected. */
   send(text: string): string;
   approve(entryId: string, approvalId: string): string;
@@ -91,6 +92,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   // Panel requests share the authenticated connection but are not commands:
   // their replies must not reach the command log or notifications.
   const panelRequests = new Set<string>();
+  let metricsRequest: Promise<MetricsResult> | null = null;
   let token: number | null = null;
   let current: Workspace | null = null;
   let revision = -1;
@@ -134,6 +136,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   function teardown(): void {
     const old = client;
     client = null;
+    metricsRequest = null;
     token = null;
     if (old) {
       // Detach first: an intentional disconnect must not be reported as a loss.
@@ -151,7 +154,9 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     const mine = () => !disposed && client === c && token === t;
 
     c.on('connected', () => {
-      if (mine()) connection().setStatus(t, 'connected');
+      if (!mine()) return;
+      metricsRequest = null;
+      connection().setStatus(t, 'connected');
     });
     c.on('hello', (event) => {
       const serverTime = event.payload.serverTime;
@@ -303,20 +308,46 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     return watch(request, c);
   }
 
-  /** Send a panel request and wait for its own reply, with a time limit. */
-  async function panelRequest(text: string): Promise<TerminalEvent> {
-    const c = connectedClient();
-    const request = c.command(text, (id) => { panelRequests.add(id); });
+  async function withTimeout<T>(result: Promise<T>): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('The server did not answer.')), TEAM_TIMEOUT_MS);
     });
     try {
-      return await Promise.race([request.result, timeout]);
+      return await Promise.race([result, timeout]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  async function panelRequest(text: string, { timeout = true } = {}): Promise<TerminalEvent> {
+    const request = connectedClient().command(text, id => panelRequests.add(id));
+    try {
+      return await (timeout ? withTimeout(request.result) : request.result);
+    } finally {
       panelRequests.delete(request.id);
     }
+  }
+
+  async function metrics(): Promise<MetricsResult> {
+    connectedClient();
+    // Share the actual socket request even if the UI times out or remounts.
+    // Only a not_configured refusal survives until the next connection.
+    if (!metricsRequest) {
+      const request = panelRequest('/metrics', { timeout: false }).then(event => {
+        const result = parseMetricsReply(event);
+        if (result === null) throw new Error('Unexpected reply from the server.');
+        return result;
+      });
+      metricsRequest = request;
+      const clear = () => {
+        if (metricsRequest === request) metricsRequest = null;
+      };
+      request.then(result => {
+        if (result !== 'not_configured') clear();
+      }, clear);
+    }
+    return withTimeout(metricsRequest);
   }
 
   function expect<T>(event: TerminalEvent, parse: (data: unknown) => T | null, RequestError = TeamRequestError): T {
@@ -363,6 +394,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     oncall: () => schedule(onCallCommand()),
     addShift: async (deviceId, start, end) => schedule(addShiftCommand(deviceId, start, end, connection().serverNow())),
     removeShift: async id => schedule(removeShiftCommand(id)),
+    metrics,
     serverInfo: async () => expect(await panelRequest('/server'), parseServerInfo, ServerInfoRequestError),
     billing,
     dispose() {

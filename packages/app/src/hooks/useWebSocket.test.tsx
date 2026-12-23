@@ -6,7 +6,7 @@ import { useWebSocket } from './useWebSocket';
 function fakeController(): jest.Mocked<ConnectionController> {
   return {
     send: jest.fn(), approve: jest.fn(), deny: jest.fn(), dispose: jest.fn(),
-    serverInfo: jest.fn(), oncall: jest.fn(), addShift: jest.fn(), removeShift: jest.fn(),
+    metrics: jest.fn(), serverInfo: jest.fn(), oncall: jest.fn(), addShift: jest.fn(), removeShift: jest.fn(),
     team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
     billing: { billing: jest.fn() },
   } as jest.Mocked<ConnectionController>;
@@ -56,6 +56,17 @@ test('the actions report whether the controller accepted them', async () => {
   controller.deny.mockImplementation(() => { throw new Error('Not connected'); });
   expect(result.current.send('npm test')).toBe(false);
   expect(result.current.deny('entry-1', 'approval-1')).toBe(false);
+});
+
+test('metrics forwards only to the live controller', async () => {
+  const controller = fakeController();
+  controller.metrics.mockResolvedValue('not_configured');
+  const { result, unmount } = await renderHook(() => useWebSocket(() => controller));
+  const { metrics } = result.current;
+  await expect(metrics()).resolves.toBe('not_configured');
+  await unmount();
+  await expect(metrics()).rejects.toThrow('Not connected');
+  expect(controller.metrics).toHaveBeenCalledTimes(1);
 });
 
 test('server info follows the live controller and rejects after disposal', async () => {

@@ -8,6 +8,7 @@ import { WorkspacesScreen } from '../screens/WorkspacesScreen';
 import { AddWorkspaceScreen } from '../screens/AddWorkspaceScreen';
 
 import { ServerInfoScreen } from '../screens/ServerInfoScreen';
+import type { MetricsActions } from '../lib/metricsProtocol';
 import type { ServerInfoActions } from '../lib/serverInfo';
 import { OnCallScreen } from '../screens/OnCallScreen';
 import type { OnCallActions } from '../lib/oncallProtocol';
@@ -53,7 +54,7 @@ const theme: Theme = {
   },
 };
 
-type WorkspaceActions = { actions: HomeActions & Partial<ServerInfoActions & OnCallActions>; team?: TeamActions; billing?: BillingActions };
+type WorkspaceActions = { actions: HomeActions & Partial<ServerInfoActions & OnCallActions & MetricsActions>; team?: TeamActions; billing?: BillingActions };
 
 function WorkspacesStack({ actions, team, billing }: WorkspaceActions) {
   const { serverInfo, oncall, addShift, removeShift } = actions;
@@ -100,7 +101,9 @@ export function Navigation({ actions, team, billing }: WorkspaceActions) {
         <Tab.Screen name="Home" options={{ tabBarLabel: 'CMD', tabBarButtonTestID: 'tab-cmd' }}>
           {() => <HomeScreen actions={actions} />}
         </Tab.Screen>
-        <Tab.Screen name="Pipeline" component={PipelineScreen} options={{ tabBarLabel: 'AGENTS', tabBarButtonTestID: 'tab-agents' }} />
+        <Tab.Screen name="Pipeline" options={{ tabBarLabel: 'AGENTS', tabBarButtonTestID: 'tab-agents' }}>
+          {() => <PipelineScreen metrics={actions.metrics} />}
+        </Tab.Screen>
         <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarLabel: 'HISTORY', tabBarButtonTestID: 'tab-history' }} />
         <Tab.Screen name="Workspaces" options={{ tabBarLabel: 'SERVERS', tabBarButtonTestID: 'tab-servers' }}>
           {() => <WorkspacesStack actions={actions} team={team} billing={billing} />}
