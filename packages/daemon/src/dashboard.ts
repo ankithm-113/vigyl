@@ -11,8 +11,13 @@
  *     token out of the address bar.
  *   - the Host header must name loopback and this port, which is what stops a
  *     DNS-rebinding page in the browser from reading it.
- *   - GET and HEAD only, no JavaScript, no CORS headers, a CSP that forbids
- *     scripts and forms. Nothing here can run, approve or change anything.
+ *   - the history and output pages: GET and HEAD only, no JavaScript, no CORS
+ *     headers, a CSP that forbids scripts and forms. They cannot run, approve
+ *     or change anything.
+ *   - the terminal (/terminal, /api/terminal/*, Month 6) is the one part that
+ *     runs commands. It has its own CSP allowing one same-origin script, and
+ *     every POST to it also needs an exact Origin and the session's CSRF token.
+ *     See dashboard-terminal.ts.
  *
  * It reads the history and output the daemon already keeps; it stores nothing
  * of its own beyond the token file.
@@ -21,9 +26,26 @@ import { randomBytes, timingSafeEqual } from 'crypto';
 import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
-import { logger, redactSecrets } from './logger';
+import { logger } from './logger';
 import { isValidCommandId } from './log-store';
 import type { HistoryEntry } from './history';
+import {
+  DASHBOARD_OWNER,
+  OUTPUT_TAIL_BYTES,
+  SECURITY_HEADERS,
+  escapeHtml,
+  renderableOutput,
+} from './dashboard-shared';
+import { TerminalController, type TerminalCommands, type TerminalOptions } from './dashboard-terminal';
+
+export {
+  DASHBOARD_OWNER,
+  OUTPUT_TAIL_BYTES,
+  SECURITY_HEADERS,
+  TERMINAL_SECURITY_HEADERS,
+  escapeHtml,
+  renderableOutput,
+} from './dashboard-shared';
 
 /** The only address this server ever binds. */
 export const DASHBOARD_HOST = '127.0.0.1';
@@ -32,26 +54,11 @@ const SESSION_COOKIE = 'vigyl_dashboard';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_SESSIONS = 50;
 const HISTORY_LIMIT = 100;
-/** Show at most this much of one command's output: the tail is what matters. */
-export const OUTPUT_TAIL_BYTES = 64 * 1024;
 const LOGIN_WINDOW_MS = 60_000;
 const LOGIN_MAX_FAILURES = 10;
 const LOGIN_LOCKOUT_MS = 60_000;
 
 const NL = String.fromCharCode(10);
-const TAB = String.fromCharCode(9);
-const ESC = String.fromCharCode(27);
-/** ANSI colour and cursor sequences, which a pty leaves in the output. */
-const ANSI_PATTERN = new RegExp(ESC + '[[][0-9;?]*[A-Za-z]', 'g');
-
-export const SECURITY_HEADERS: Readonly<Record<string, string>> = {
-  'Content-Security-Policy':
-    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
-  'X-Content-Type-Options': 'nosniff',
-  'Referrer-Policy': 'no-referrer',
-  'X-Frame-Options': 'DENY',
-  'Cache-Control': 'no-store',
-};
 
 /** One history row, with whoever sent it. */
 export interface DashboardCommand {
@@ -65,6 +72,11 @@ export interface DashboardSource {
   readLog(commandId: string): { text: string } | undefined;
   /** Devices on file, so a row can show "my phone" instead of an id. */
   devices?(): ReadonlyArray<{ deviceId: string; label?: string }>;
+  /**
+   * The daemon calls behind the terminal page. Without them there is no
+   * terminal: its routes answer 404 and the history page does not link it.
+   */
+  terminal?: TerminalCommands;
 }
 
 export interface DashboardOptions {
@@ -73,6 +85,13 @@ export interface DashboardOptions {
   /** Where the token file goes: the workspace's .vigyl directory. */
   stateDir: string;
   source: DashboardSource;
+  /**
+   * Serve the terminal (when the source has the daemon calls). Default true.
+   * Not in config.ts yet; a `dashboard.terminal` key can be wired to this.
+   */
+  terminal?: boolean;
+  /** Rate limit and clock for the terminal (tests). */
+  terminalOptions?: TerminalOptions;
 }
 
 export interface DashboardTokenFile {
@@ -111,41 +130,13 @@ export function readDashboardToken(stateDir: string): DashboardTokenFile | undef
   }
 }
 
-/** Escape text for HTML element and attribute content. Everything dynamic goes through here. */
-export function escapeHtml(value: unknown): string {
-  return String(value)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-/** Drop terminal escapes and control bytes, keeping newlines and tabs. */
-function stripControl(text: string): string {
-  const noAnsi = text.replace(ANSI_PATTERN, '');
-  let out = '';
-  for (const char of noAnsi) {
-    const code = char.charCodeAt(0);
-    if (char === NL || char === TAB || (code >= 32 && code !== 127)) out += char;
-  }
-  return out;
-}
-
-/** Redact secrets first, then keep the tail, so a cut never exposes half a key. */
-export function renderableOutput(text: string, maxBytes = OUTPUT_TAIL_BYTES): { text: string; truncated: boolean } {
-  const redacted = String(redactSecrets(stripControl(text)));
-  const bytes = Buffer.from(redacted, 'utf-8');
-  if (bytes.length <= maxBytes) return { text: redacted, truncated: false };
-  return { text: bytes.subarray(bytes.length - maxBytes).toString('utf-8'), truncated: true };
-}
-
 function formatTime(at: number): string {
   const iso = new Date(at).toISOString();
   return iso.slice(0, 10) + ' ' + iso.slice(11, 19) + ' UTC';
 }
 
 function senderName(owner: string, devices: ReadonlyArray<{ deviceId: string; label?: string }>): string {
+  if (owner === DASHBOARD_OWNER) return 'this computer (dashboard)';
   if (/^-?[0-9]+$/.test(owner)) return 'Telegram chat ' + owner;
   const device = devices.find((d) => d.deviceId === owner);
   if (device?.label !== undefined && device.label !== '') return device.label;
@@ -177,7 +168,7 @@ function page(title: string, body: string): string {
   ].join(NL);
 }
 
-export function renderHistoryPage(source: DashboardSource): string {
+export function renderHistoryPage(source: DashboardSource, terminalLink = false): string {
   const devices = source.devices?.() ?? [];
   const rows = [...source.recentCommands(HISTORY_LIMIT)]
     .sort((a, b) => b.entry.at - a.entry.at)
@@ -205,6 +196,7 @@ export function renderHistoryPage(source: DashboardSource): string {
   const body = [
     '<h1>Vigyl command history</h1>',
     '<p class="note">Read-only. Newest first, up to ' + HISTORY_LIMIT + '.</p>',
+    terminalLink ? '<p><a href="/terminal">Open the terminal &rarr;</a></p>' : '',
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
@@ -258,12 +250,19 @@ export class DashboardServer {
   private server: http.Server | undefined;
   private boundPort = 0;
   private token = '';
-  private readonly sessions = new Map<string, number>();
+  /** Session id to its expiry and its CSRF token (the terminal's POSTs need it). */
+  private readonly sessions = new Map<string, { expiresAt: number; csrfToken: string }>();
+  private readonly terminal: TerminalController | undefined;
   private failures: number[] = [];
   private lockedUntil = 0;
 
   constructor(options: DashboardOptions) {
     this.options = options;
+    const commands = options.source.terminal;
+    this.terminal =
+      options.terminal !== false && commands !== undefined
+        ? new TerminalController(commands, options.terminalOptions)
+        : undefined;
   }
 
   get port(): number {
@@ -315,6 +314,7 @@ export class DashboardServer {
     const server = this.server;
     this.server = undefined;
     this.sessions.clear();
+    this.terminal?.close();
     // Remove the file only while it still holds our token: another daemon may
     // have written its own since.
     if (this.token !== '' && readDashboardToken(this.options.stateDir)?.token === this.token) {
@@ -348,16 +348,25 @@ export class DashboardServer {
     return host === DASHBOARD_HOST + ':' + this.boundPort || host === 'localhost:' + this.boundPort;
   }
 
-  private validSession(req: http.IncomingMessage): boolean {
+  /** The exact Origin values a browser sends for this server's own pages. */
+  private origins(): string[] {
+    return ['http://' + DASHBOARD_HOST + ':' + this.boundPort, 'http://localhost:' + this.boundPort];
+  }
+
+  private session(req: http.IncomingMessage): { id: string; csrfToken: string } | undefined {
     const id = parseCookies(req.headers.cookie).get(SESSION_COOKIE);
-    if (id === undefined) return false;
-    const expires = this.sessions.get(id);
-    if (expires === undefined) return false;
-    if (expires < Date.now()) {
+    if (id === undefined) return undefined;
+    const record = this.sessions.get(id);
+    if (record === undefined) return undefined;
+    if (record.expiresAt < Date.now()) {
       this.sessions.delete(id);
-      return false;
+      return undefined;
     }
-    return true;
+    return { id, csrfToken: record.csrfToken };
+  }
+
+  private validSession(req: http.IncomingMessage): boolean {
+    return this.session(req) !== undefined;
   }
 
   private loginLocked(now: number): boolean {
@@ -390,7 +399,10 @@ export class DashboardServer {
     }
 
     const session = randomBytes(32).toString('base64url');
-    this.sessions.set(session, now + SESSION_TTL_MS);
+    this.sessions.set(session, {
+      expiresAt: now + SESSION_TTL_MS,
+      csrfToken: randomBytes(32).toString('base64url'),
+    });
     while (this.sessions.size > MAX_SESSIONS) {
       const oldest = this.sessions.keys().next().value;
       if (oldest === undefined) break;
@@ -409,12 +421,28 @@ export class DashboardServer {
         this.send(res, 403, 'Forbidden.');
         return;
       }
+
+      const url = new URL(req.url ?? '/', 'http://' + DASHBOARD_HOST);
+      if (this.terminal !== undefined && TerminalController.handles(url.pathname)) {
+        const session = this.session(req);
+        if (session === undefined) {
+          req.resume();
+          this.send(res, 401, 'Unauthorized. Run: vigyl dashboard');
+          return;
+        }
+        this.terminal.handle(req, res, url, {
+          sessionId: session.id,
+          csrfToken: session.csrfToken,
+          origins: this.origins(),
+        });
+        return;
+      }
+
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         this.send(res, 405, 'Method not allowed.', { Allow: 'GET, HEAD' });
         return;
       }
 
-      const url = new URL(req.url ?? '/', 'http://' + DASHBOARD_HOST);
       if (url.pathname === '/login') {
         this.login(url, res);
         return;
@@ -425,7 +453,7 @@ export class DashboardServer {
       }
 
       if (url.pathname === '/') {
-        this.send(res, 200, renderHistoryPage(this.options.source));
+        this.send(res, 200, renderHistoryPage(this.options.source, this.terminal !== undefined));
         return;
       }
       const prefix = '/command/';
