@@ -10,6 +10,7 @@ import chalk from 'chalk';
 import {
   ConfigError,
   type DashboardServer,
+  OnCallStore,
   SlackInterface,
   TeamManager,
   TelegramInterface,
@@ -72,11 +73,14 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       seatLimit: () => daemon.seatLimit(),
     });
     team.sync(listDevices(config.workspace_root));
+    // On-call (Month 7): beside team.json; routes team approvals to whoever is on call.
+    const onCall = new OnCallStore({ stateDir: path.join(config.workspace_root, '.vigyl'), team });
     ws = new VigylWebSocketServer(daemon, {
       port: config.ws.port,
       host: config.ws.host,
       workspaceRoot: config.workspace_root,
       team,
+      onCall,
       // For /server: which interfaces are actually up right now.
       interfaces: () => ({
         telegram: telegramRunning,
@@ -139,6 +143,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         // Log watcher alerts (Month 7, analyze.watch): the same channel.
         daemon.onLogAlert((alert) => {
           void candidate.notify(':rotating_light: ' + alert.message).catch(() => undefined);
+        });
+        // PagerDuty escalations (Month 7, escalation.pagerduty): the same line, here too.
+        daemon.onEscalation((summary) => {
+          void candidate.notify(':rotating_light: ' + summary).catch(() => undefined);
         });
       }
     } catch (err) {
