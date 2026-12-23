@@ -64,6 +64,41 @@ export function openDatabase(path: string): DatabaseSync {
       sent_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS portal_resends_key ON portal_resends (key_hash, sent_at);
+    -- Referrals (Month 7). New tables only, so an older database gains them
+    -- on start and nothing existing changes. One code per subscription.
+    CREATE TABLE IF NOT EXISTS referral_codes (
+      code TEXT PRIMARY KEY,
+      subscription_id TEXT UNIQUE NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    -- One row per referred subscription: it can be attached to one code only.
+    -- qualified_at is set when its first invoice is paid with an amount above
+    -- zero; attempted_at when a credit was first sent to Stripe.
+    CREATE TABLE IF NOT EXISTS referrals (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL,
+      referrer_subscription_id TEXT NOT NULL,
+      referred_subscription_id TEXT UNIQUE NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','credited','not_credited')),
+      reason TEXT CHECK(reason IS NULL OR reason IN ('cap','refund','self','cancelled','unpaid')),
+      created_at TEXT NOT NULL,
+      qualified_at TEXT,
+      attempted_at TEXT,
+      credited_at TEXT,
+      amount INTEGER,
+      currency TEXT,
+      balance_transaction_id TEXT
+    );
+    CREATE INDEX IF NOT EXISTS referrals_referrer ON referrals (referrer_subscription_id, status, credited_at);
+    -- The first invoice of each subscription, as invoice.paid reported it.
+    -- Stripe does not order events, so this may arrive before the checkout
+    -- that creates the referral row; the row then reads it from here.
+    CREATE TABLE IF NOT EXISTS first_invoices (
+      subscription_id TEXT PRIMARY KEY,
+      invoice_id TEXT NOT NULL,
+      amount_paid INTEGER NOT NULL,
+      paid_at TEXT NOT NULL
+    );
   `);
   try {
     if (migrateLicensePlans(db)) console.log('Migrated the licenses table to accept the enterprise plan');

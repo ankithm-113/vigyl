@@ -8,8 +8,14 @@ import { createAdminHandler } from './admin';
 import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
 import { activatedPage, checkoutFailurePage, createPriceCache, html, pricingPage } from './pages';
 import { createPortalHandler, type PortalHooks } from './portal';
+import { checkReferralCoupon, checkoutReferral, isReferralCode } from './referrals';
 
 const SIGNATURE_ERROR = { error: 'Invalid webhook signature' };
+// GET /r/<code> does no database or Stripe work, but it is public, so it gets
+// one rolling window for all clients like the admin route: behind the host's
+// proxy every request shares an address anyway.
+export const REFERRAL_REDIRECT_LIMIT = 120;
+const REFERRAL_REDIRECT_WINDOW_MS = 60_000;
 
 class BodyTooLarge extends Error {}
 
@@ -68,20 +74,26 @@ export function createServer(deps: Dependencies & PortalHooks) {
     return new URLSearchParams(type === 'application/x-www-form-urlencoded' ? raw.toString('utf8') : '');
   });
 
-  async function checkoutSession(plan: PaidPlan, email: string, price: string, billing: Billing): Promise<string> {
+  async function checkoutSession(plan: PaidPlan, email: string, price: string, billing: Billing,
+      referral?: string): Promise<string> {
+    const coupon = referral ? config.stripeReferralCoupon : undefined;
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
       customer_email: email,
       line_items: [{ price, quantity: 1 }],
       success_url: config.publicUrl + '/activated?session_id={CHECKOUT_SESSION_ID}',
-      cancel_url: config.publicUrl + '/pricing',
+      cancel_url: config.publicUrl + '/pricing' + (coupon ? '?ref=' + referral : ''),
       // Monthly sessions keep today's metadata exactly. The webhook decides the
       // plan from the price id; this is a readable label in the dashboard only.
-      metadata: billing === 'annual' ? { plan, billing } : { plan },
-      // Without this Stripe Checkout shows no promotion-code field, so the
-      // waitlist code (WAITLIST40) could never be entered (found writing
-      // the Week 4 campaign). Which codes exist is still Stripe's to say.
-      allow_promotion_codes: true,
+      // referral_code is read back by the webhook to attach the referral.
+      metadata: { plan, ...(billing === 'annual' ? { billing } : {}), ...(coupon ? { referral_code: referral! } : {}) },
+      // A Checkout Session takes at most one discount, and Stripe refuses
+      // `discounts` together with `allow_promotion_codes`. A referral checkout
+      // therefore carries the referral coupon and no promotion-code field;
+      // every other checkout keeps the field, without which the waitlist code
+      // (WAITLIST40) could never be entered (found writing the Week 4
+      // campaign). Stripe does the discount maths either way.
+      ...(coupon ? { discounts: [{ coupon }] } : { allow_promotion_codes: true }),
     });
     if (!session.url) throw new Error();
     return session.url;
@@ -98,6 +110,13 @@ export function createServer(deps: Dependencies & PortalHooks) {
     response.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     response.setHeader('Access-Control-Max-Age', '600');
   }
+
+  // Referral links work only while the referral coupon is configured; the
+  // ref field is otherwise ignored everywhere. Pages keep only a well-formed
+  // code and never say whether it exists.
+  const referrals = !!config.stripeReferralCoupon;
+  const refField = (value: unknown) => referrals && isReferralCode(value) ? value : undefined;
+  let redirects: number[] = [];
 
   return httpServer(async (request, response) => {
     try {
@@ -132,7 +151,29 @@ export function createServer(deps: Dependencies & PortalHooks) {
           return;
         }
         if (pathname === '/pricing') {
-          html(response, 200, pricingPage(await prices.get()), 'public, max-age=300');
+          const ref = refField(new URL(path ?? '', 'http://x').searchParams.get('ref'));
+          html(response, 200, pricingPage(await prices.get(), undefined, ref), 'public, max-age=300');
+          return;
+        }
+        // GET /r/<code>: format only, then always our own fixed path. No
+        // database read or write, no cookie and no outside redirect target.
+        if (referrals && pathname?.startsWith('/r/')) {
+          const code = pathname.slice(3);
+          if (!isReferralCode(code)) {
+            json(response, 404, { error: 'Not found' });
+            return;
+          }
+          const time = clock().getTime();
+          redirects = redirects.filter(at => at > time - REFERRAL_REDIRECT_WINDOW_MS);
+          if (redirects.length >= REFERRAL_REDIRECT_LIMIT) {
+            response.setHeader('Retry-After', Math.ceil((redirects[0]! + REFERRAL_REDIRECT_WINDOW_MS - time) / 1000));
+            json(response, 429, { error: 'Too many requests' });
+            return;
+          }
+          redirects.push(time);
+          response.writeHead(303, { Location: '/pricing?ref=' + code, 'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer' });
+          response.end();
           return;
         }
         if (pathname === '/activated') {
@@ -186,9 +227,10 @@ export function createServer(deps: Dependencies & PortalHooks) {
         return;
       }
 
+      const ref = refField(body.ref);
       if (!isPlan(body.plan) || !isEmail(body.email)) {
         if (form) {
-          html(response, 400, pricingPage(await prices.getCached(), 'Enter a valid email address.'));
+          html(response, 400, pricingPage(await prices.getCached(), 'Enter a valid email address.', ref));
         } else {
           json(response, 400, { error: 'Invalid plan or email' });
         }
@@ -206,14 +248,16 @@ export function createServer(deps: Dependencies & PortalHooks) {
         const message = !billing ? 'Invalid billing period'
           : !offered ? 'This plan is not available' : 'Annual billing is not available for this plan';
         if (form) {
-          html(response, 400, pricingPage(await prices.getCached(), message + '.'));
+          html(response, 400, pricingPage(await prices.getCached(), message + '.', ref));
         } else {
           json(response, 400, { error: message });
         }
         return;
       }
       try {
-        const url = await checkoutSession(body.plan, body.email, price, billing);
+        // Never a discount from the request: only a code, checked here.
+        const referral = checkoutReferral(db, config, ref, body.email, clock().getTime());
+        const url = await checkoutSession(body.plan, body.email, price, billing, referral);
         if (form) {
           const target = new URL(url);
           if (target.protocol !== 'https:' || target.username || target.password) throw new Error();
@@ -253,6 +297,11 @@ export function main(): void {
   createServer({ config, db, stripe, mailer, clock: () => new Date() }).listen(config.port, () => {
     console.log('Billing server listening on port ' + config.port);
   });
+  if (config.stripeReferralCoupon) {
+    void checkReferralCoupon(stripe, config.stripeReferralCoupon).then(problems => {
+      for (const problem of problems) console.warn('Referrals: ' + problem);
+    });
+  }
 }
 
 if (require.main === module) main();

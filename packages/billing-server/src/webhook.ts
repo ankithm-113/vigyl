@@ -3,12 +3,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import { planForPrice, type Config } from './config';
 import { bySubscription, transaction, type License, type PaidPlan } from './db';
 import { deriveKey, hashKey } from './keys';
+import { attachReferral, cancelReferral, createReferralCrediter, recordFirstInvoice, type ReferralStripe } from './referrals';
 
 // Stripe v23 has item-level period ends; older event payloads may have the
 // subscription-level field instead. Only the fields we consume are required here.
 interface Subscription {
   id: string;
   status: Stripe.Subscription.Status;
+  customer?: Reference;
   current_period_end?: number;
   items: { data: { current_period_end?: number; quantity?: number | null; price: { id: string } }[] };
 }
@@ -24,6 +26,7 @@ export interface StripeClient {
   checkout: { sessions: {
     create(params: Stripe.Checkout.SessionCreateParams): Promise<{ url: string | null }>;
   } };
+  customers?: ReferralStripe['customers'];
 }
 
 export interface Mailer {
@@ -105,6 +108,7 @@ export function sendLicenseEmail(config: Config, mailer: Mailer,
 export function createWebhookHandler(deps: Dependencies) {
   const { db, config, stripe, mailer, clock } = deps;
   const sending = new Set<string>();
+  const creditReferral = createReferralCrediter({ db, config, stripe, clock });
   const seen = (id: string) => !!db.prepare('SELECT 1 FROM stripe_events WHERE event_id = ?').get(id);
 
   async function sendPending(id: string): Promise<void> {
@@ -167,6 +171,9 @@ export function createWebhookHandler(deps: Dependencies) {
               active = excluded.active, updated_at = excluded.updated_at
           `).run(hashKey(deriveKey(config.licenseKeySecret, id)), id, referenceId(session.customer) ?? null,
             email, plan, seats(plan, subscription), until, active(subscription), now, now);
+          // Only this server creates sessions, so the metadata is ours; the
+          // code is still checked against the codes table before it counts.
+          attachReferral(db, session.metadata?.referral_code, id, now);
           return id;
         };
         break;
@@ -179,7 +186,10 @@ export function createWebhookHandler(deps: Dependencies) {
         const ends = invoice.lines?.data.map(line => line.period?.end)
           .filter((end): end is number => typeof end === 'number' && end > 0) ?? [];
         const until = ends.length ? isoPeriod(Math.max(...ends)) : period(await stripe.subscriptions.retrieve(id));
+        // Checkout's first invoice has billing_reason subscription_create.
+        const invoiceId = invoice.billing_reason === 'subscription_create' ? invoice.id : undefined;
         apply = (now) => {
+          if (invoiceId) recordFirstInvoice(db, id, invoiceId, invoice.amount_paid ?? 0, now);
           db.prepare(`
             UPDATE licenses SET valid_until = max(valid_until, ?), active = 1, updated_at = ?
             WHERE subscription_id = ?
@@ -208,6 +218,7 @@ export function createWebhookHandler(deps: Dependencies) {
         const id = event.data.object.id;
         apply = (now) => {
           db.prepare('UPDATE licenses SET active = 0, updated_at = ? WHERE subscription_id = ?').run(now, id);
+          cancelReferral(db, id);
           return undefined;
         };
         break;
@@ -226,6 +237,9 @@ export function createWebhookHandler(deps: Dependencies) {
     // The licence and event are durable even when SMTP is down. A later checkout
     // or paid invoice retries the same key; exact event duplicates do nothing.
     if (result.id) await sendPending(result.id);
+    // After the commit, like the email: a Stripe failure leaves the referral
+    // pending, and the referred subscription's next paid invoice retries it.
+    if (result.id) await creditReferral(result.id);
     return { received: true };
   };
 }
