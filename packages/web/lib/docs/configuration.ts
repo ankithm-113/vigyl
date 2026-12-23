@@ -59,6 +59,11 @@ const groups: Group[] = [
     ['analyze.watch.files', '[]', 'Files to watch, each with a path, a name and a level (error or warning).'],
     ['analyze.watch.max_alerts_per_minute', '3', 'Alerts per file per minute; the rest are summarised.'],
   ]],
+  ['metrics', 'Metrics widget', [
+    ['metrics.datadog.enabled', 'true', 'Answer /metrics from the Datadog MCP server for the Agents screen in the app.'],
+    ['metrics.datadog.cache_seconds', '60', 'Seconds one snapshot is shared by every device, from 10 to 3600.'],
+    ['metrics.datadog.queries', 'CPU, Memory, Load', 'One to eight entries: name, Datadog query, unit, optional warn and critical, lower_is_worse.'],
+  ]],
   ['escalation', 'PagerDuty escalation', [
     ['escalation.pagerduty.enabled', 'false', 'Open a PagerDuty incident when self-heal gives up.'],
     ['escalation.pagerduty.max_per_hour', '10', 'Incidents per hour, from 1 to 60. Repeats of one command share an incident.'],
