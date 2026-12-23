@@ -1,6 +1,6 @@
 /**
  * `vigyl dashboard` — print (and optionally open) the login link for the
- * daemon's local read-only dashboard.
+ * daemon's local dashboard (history, output and a terminal).
  *
  * The link carries a one-time-use-per-session token read from the owner-only
  * file the daemon writes, so only someone who can already read this machine's
@@ -64,7 +64,7 @@ export async function dashboard(options: DashboardCommandOptions = {}): Promise<
   }
 
   const url = `http://127.0.0.1:${record.port}/login?token=${record.token}`;
-  console.log(chalk.green('Dashboard (read-only, this machine only):'));
+  console.log(chalk.green('Dashboard and terminal (this machine only):'));
   console.log(url);
   console.log(chalk.gray('  The link logs you in; keep it private.'));
   console.log(

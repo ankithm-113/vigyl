@@ -101,7 +101,7 @@ program
 
 program
   .command('dashboard')
-  .description('Print the login link for the local read-only dashboard (127.0.0.1 only)')
+  .description('Print the login link for the local dashboard and terminal (127.0.0.1 only)')
   .option('--open', 'also open the link in the default browser')
   .action(async (options: { open?: boolean }) => {
     const { dashboard } = await import('./commands/dashboard');
