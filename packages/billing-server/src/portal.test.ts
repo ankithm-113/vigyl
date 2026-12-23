@@ -520,3 +520,17 @@ test('other routes are unchanged when the portal is on', async t => {
   assert.equal(big.status, 413);
   assert.equal(h.count('portal_states'), 0);
 });
+
+test('the handler stays off with only one GitHub setting, even if a config skipped loadConfig', async t => {
+  // loadConfig already refuses one setting without the other; this pins the
+  // handler's own check, so the portal can never run with half its settings.
+  for (const half of [{ githubClientId: 'Iv1.fixture' }, { githubClientSecret: fakeSecret() }]) {
+    const config = { ...loadConfig(baseEnv), ...half } as Config;
+    const h = await setup(t, config);
+    for (const [method, path] of routes) {
+      const unknown = await snapshot(await h.request('/unknown', { method }));
+      assert.deepEqual(await snapshot(await h.request(path, { method })), unknown, method + ' ' + path);
+    }
+    assert.equal(h.calls.length, 0);
+  }
+});
