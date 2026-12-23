@@ -1,0 +1,119 @@
+import { code, link, page, rows, section } from './format';
+
+const openaiDefault = 'gpt-4o-mini';
+const anthropicDefault = 'claude-haiku-4-5';
+
+type Setting = [field: string, fallback: string, description: string, variable?: string];
+type Group = [id: string, title: string, settings: Setting[]];
+
+// Only variables actually read by the loader belong here. ENV_HINTS also
+// mentions an interval override that applyEnvOverrides does not implement.
+const groups: Group[] = [
+  ['project', 'Workspace and Telegram', [
+    ['workspace_root', 'Required', 'Existing project directory. Symlinks resolve when the config loads.', 'VIGYL_WORKSPACE'],
+    ['telegram.bot_token', 'Required', 'Bot token from @BotFather.', 'TELEGRAM_BOT_TOKEN'],
+    ['telegram.allowed_chat_ids', '[]', 'Integer chat IDs. An empty list rejects every chat.', 'VIGYL_ALLOWED_CHAT_IDS'],
+  ]],
+  ['model', 'Model provider', [
+    ['provider', 'openai', 'Choose openai or anthropic. With no explicit choice, the OpenAI key wins if both keys exist. A lone Anthropic key selects anthropic.', 'VIGYL_PROVIDER'],
+    ['openai.api_key', 'Required for OpenAI', 'Keep the key private.', 'OPENAI_API_KEY'],
+    ['openai.model', openaiDefault, 'Model used when OpenAI is active.'],
+    ['anthropic.api_key', 'Required for Anthropic', 'Omit the provider block if unused.', 'ANTHROPIC_API_KEY'],
+    ['anthropic.model', anthropicDefault, 'Model used when Anthropic is active.'],
+  ]],
+  ['actions', 'Approvals and self-healing', [
+    ['hitl.require_for', '["production", "env", "delete", "migrate", "push"]', 'Case-insensitive substrings checked against command, action and target.'],
+    ['hitl.timeout_seconds', '300', 'Positive integer lifetime of an approval.', 'VIGYL_HITL_TIMEOUT_SECONDS'],
+    ['self_heal.enabled', 'true', 'Allow automatic patches after a failure.'],
+    ['self_heal.max_retries', '3', 'Non-negative integer. The loop caps retries at three.'],
+    ['self_heal.context_lines', '80', 'Positive number of output lines sent for a fix.'],
+  ]],
+  ['phone', 'Phone connection', [
+    ['ws.enabled', 'false', 'Start the WebSocket listener. Register a device before connecting.'],
+    ['ws.host', '127.0.0.1', 'Bind address. Only use a trusted LAN or VPN for remote access.'],
+    ['ws.port', '8472', 'WebSocket port from 1 to 65535.'],
+  ]],
+  ['dashboard', 'Local dashboard', [
+    ['dashboard.enabled', 'true', 'Serve history and output on 127.0.0.1 only.'],
+    ['dashboard.port', '8473', 'Local port from 1024 to 65535.', 'VIGYL_DASHBOARD_PORT'],
+    ['dashboard.terminal', 'false', 'Allow requests and approvals in the local dashboard.', 'VIGYL_DASHBOARD_TERMINAL'],
+  ]],
+  ['slack', 'Slack', [
+    ['slack.enabled', 'false', 'Enable Socket Mode. Both tokens and at least one member are required.'],
+    ['slack.bot_token', '""', 'Bot User OAuth Token. Store in .env.', 'SLACK_BOT_TOKEN'],
+    ['slack.app_token', '""', 'App-level token with connections:write. Store in .env.', 'SLACK_APP_TOKEN'],
+    ['slack.allowed_user_ids', '[]', 'Members who can send requests (U or W IDs).', 'VIGYL_SLACK_ALLOWED_USER_IDS'],
+    ['slack.allowed_channel_ids', '[]', 'C, G or D IDs. Empty allows any conversation the bot is in.', 'VIGYL_SLACK_ALLOWED_CHANNEL_IDS'],
+    ['slack.team_id', '""', 'Optional workspace restriction (T ID).', 'VIGYL_SLACK_TEAM_ID'],
+    ['slack.trigger_prefix', '!vigyl', 'Command prefix of 1 to 32 characters.'],
+    ['slack.notify_channel_id', '""', 'Optional conversation for self-healing notices.'],
+  ]],
+  ['webhooks', 'Incoming webhooks', [
+    ['webhooks.enabled', 'false', 'Start a separate HTTP listener for signed requests.', 'VIGYL_WEBHOOKS_ENABLED'],
+    ['webhooks.host', '127.0.0.1', 'Bind address. Use a tunnel or TLS reverse proxy for cloud callers.'],
+    ['webhooks.port', '8474', 'Listener port from 1 to 65535.', 'VIGYL_WEBHOOKS_PORT'],
+  ]],
+  ['mcp', 'MCP servers', [
+    ['mcp_servers', '[]', 'Array of server entries. Each entry uses the fields below.'],
+    ['mcp_servers[].name', 'Required', 'Non-empty server name.'],
+    ['mcp_servers[].command', 'Required', 'Executable available to the daemon.'],
+    ['mcp_servers[].args', '[]', 'Command arguments as strings.'],
+    ['mcp_servers[].env', '{}', 'Map of environment variable names to strings.'],
+  ]],
+  ['monitor', 'Health monitoring', [
+    ['monitor.enabled', 'true', 'Check host metrics and configured services.'],
+    ['monitor.interval_seconds', '300', 'Positive integer seconds between checks.'],
+    ['monitor.cooldown_seconds', '3600', 'Seconds before repeating an alert. Zero is allowed.'],
+    ['monitor.cpu_percent', '90', 'CPU threshold from 1 to 100.'],
+    ['monitor.memory_percent', '90', 'Memory threshold from 1 to 100.'],
+    ['monitor.disk_percent', '85', 'Disk threshold from 1 to 100.'],
+    ['monitor.services', '[]', 'Service probes. Each needs a name and a URL or port.'],
+    ['monitor.services[].name', 'Required', 'Non-empty service label.'],
+    ['monitor.services[].url', 'Unset', 'HTTP endpoint to check.'],
+    ['monitor.services[].port', 'Unset', 'TCP port from 1 to 65535.'],
+    ['monitor.services[].host', '127.0.0.1', 'Host for a TCP probe.'],
+  ]],
+  ['billing', 'Billing', [
+    ['billing.url', 'https://billing.vigyl.dev', 'Licence endpoint. HTTPS required except on loopback.', 'VIGYL_BILLING_URL'],
+    ['billing.free_command_limit', '100', 'Positive integer monthly Free command limit.'],
+    ['billing.upgrade_url', 'https://vigyl.dev/pricing', 'HTTPS page the app opens for plans.'],
+  ]],
+  ['logs', 'Daemon logs', [
+    ['daemon.log_level', 'info', 'Choose debug, info, warn or error.', 'VIGYL_LOG_LEVEL'],
+    ['daemon.log_retention_days', '7', 'Positive integer number of days to retain logs.'],
+  ]],
+];
+
+export const configuration = [
+  page('config-file', 'vigyl.config.json',
+    'Run vigyl init in your project to create the file. The reference lists each field with its default or requirement. A dot denotes a nested field and [] denotes an array entry.',
+    section('loading', 'Load the file',
+      'Use a single JSON object. Unknown keys fail validation. Keep the generated credentials private. Edit the existing fields, then reload a running daemon from the project directory.',
+      code('vigyl stop', 'vigyl doctor', 'vigyl start'),
+      link('Check environment overrides', '/docs/configuration/environment/')),
+    ...groups.map(([id, title, settings]) => section(id, title,
+      rows(...settings.map(([field, fallback, description]): [string, string] =>
+        [field, fallback + ' — ' + description])))),
+  ),
+  page('environment', 'Environment variables',
+    'The process environment takes precedence over .env in the working directory, then vigyl.config.json, then the defaults below. Empty overrides are ignored.',
+    section('loading', 'Set overrides',
+      'You can supply the required settings entirely through the environment. Use comma-separated IDs for lists. Boolean overrides accept true or 1 and false or 0. Keep .env out of version control.',
+      code('VIGYL_WORKSPACE=/home/you/my-project', 'TELEGRAM_BOT_TOKEN=<your-bot-token>', 'OPENAI_API_KEY=<your-api-key>'),
+      rows(['VIGYL_CONFIG', 'Defaults to vigyl.config.json in the working directory. Set the path to select another file.'],
+        ['VIGYL_SHELL', 'Defaults to automatic shell selection. On Windows the daemon prefers pwsh, then cmd.exe.'])),
+    ...groups.flatMap(([id, title, settings]) => {
+      const entries: [string, string][] = [];
+      for (const [field, fallback, , variable] of settings) {
+        if (variable) entries.push([variable, field + ' — ' + fallback]);
+      }
+      if (id === 'model') {
+        entries.push(['VIGYL_MODEL', 'Active model — ' + openaiDefault + ' for OpenAI or ' + anthropicDefault + ' for Anthropic.']);
+      }
+      return entries.length ? [section(id, title, rows(...entries))] : [];
+    }),
+    section('verify', 'Verify your changes',
+      'VIGYL_PROVIDER takes precedence over the provider in the file. With neither set, the daemon prefers OpenAI when both keys are present. Run vigyl doctor to check the active key.',
+      link('See provider selection rules', '/docs/configuration/config-file/#model')),
+  ),
+];
