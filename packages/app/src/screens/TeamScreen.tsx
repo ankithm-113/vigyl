@@ -117,7 +117,11 @@ function TeamDetails({ team }: { team?: TeamActions }) {
         <>
           <View style={styles.card}>
             <Text style={styles.label}>SEATS</Text>
-            <Text style={styles.seats}>{snapshot.seats.used} / {snapshot.seats.limit}</Text>
+            <Text style={styles.seats}>
+              {snapshot.seats.limit === null
+                ? snapshot.seats.used + ' used · unlimited'
+                : snapshot.seats.used + ' / ' + snapshot.seats.limit}
+            </Text>
           </View>
           <Text style={styles.label}>MEMBERS</Text>
           {snapshot.members.map(member => (

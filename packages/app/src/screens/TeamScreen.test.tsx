@@ -33,6 +33,17 @@ test('loads seats, member roles, own device, last seen and pending expiry; refre
   expect(team.team).toHaveBeenCalledTimes(2);
 });
 
+test('unlimited seats show usage and let an admin create an invite', async () => {
+  const team = actions({ ...admin, seats: { used: 2, limit: null } });
+  const token = 'vgi_' + 'A'.repeat(43);
+  team.invite.mockResolvedValue({ token, expiresAt });
+  await render(<TeamScreen team={team} />);
+  expect(await screen.findByText('2 used · unlimited')).toBeTruthy();
+  await fireEvent.press(screen.getByRole('button', { name: 'INVITE' }));
+  expect(team.invite).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText(token)).toBeTruthy();
+});
+
 test('members see no invite or remove controls', async () => {
   const team = actions({ ...admin, isAdmin: false, members: admin.members.map(m => ({ ...m, you: m.role === 'member' })) });
   await render(<TeamScreen team={team} />);

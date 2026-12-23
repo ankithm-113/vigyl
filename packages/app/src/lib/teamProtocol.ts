@@ -21,7 +21,7 @@ export interface TeamMemberView {
 }
 
 export interface TeamSnapshot {
-  seats: { used: number; limit: number };
+  seats: { used: number; limit: number | null };
   members: TeamMemberView[];
   pendingInvites: Array<{ expiresAt: string }>;
   /** Whether this phone's device may invite and remove. */
@@ -58,7 +58,9 @@ function hexOf(value: unknown, length: number): value is string {
 export function parseTeamSnapshot(data: unknown): TeamSnapshot | null {
   if (!isObject(data) || data['status'] !== 'team') return null;
   const seats = data['seats'];
-  if (!isObject(seats) || !isCount(seats['used']) || !isCount(seats['limit'])) return null;
+  if (!isObject(seats) || !isCount(seats['used'])) return null;
+  const limit = seats['limit'];
+  if (limit !== null && !isCount(limit)) return null;
   const members = data['members'];
   const pending = data['pendingInvites'];
   if (!Array.isArray(members) || members.length > 1000 || !Array.isArray(pending) || pending.length > 1000) return null;
@@ -84,7 +86,7 @@ export function parseTeamSnapshot(data: unknown): TeamSnapshot | null {
     if (!isObject(p) || !isDate(p['expiresAt'])) return null;
     invites.push({ expiresAt: p['expiresAt'] });
   }
-  return { seats: { used: seats['used'], limit: seats['limit'] }, members: parsed, pendingInvites: invites, isAdmin: data['isAdmin'] };
+  return { seats: { used: seats['used'], limit }, members: parsed, pendingInvites: invites, isAdmin: data['isAdmin'] };
 }
 
 /** The `data` of an `/invite` reply, or null. */
