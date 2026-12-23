@@ -130,4 +130,17 @@ describe('doctor --pty', () => {
     assert.ok(lines.some((entry) => entry.includes('PTY support')));
     assert.ok(!lines.some((entry) => entry.includes('Config file')), 'must not load a config');
   });
+
+  it('exits 1 when the PTY self-test fails, so the CI smoke test cannot pass on a broken install', async () => {
+    const original = console.log;
+    console.log = (): void => undefined;
+    let code: number;
+    try {
+      const failing = async (): Promise<PtySelfTestResult> => ({ ok: false, stage: 'spawn', reason: 'posix_spawnp failed.' });
+      code = await doctor({ pty: true }, { ptySelfTest: failing });
+    } finally {
+      console.log = original;
+    }
+    assert.equal(code, 1);
+  });
 });

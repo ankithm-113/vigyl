@@ -250,6 +250,16 @@ describe('ptySelfTest', () => {
     }
   });
 
+  it('needs the marker: a shell that exits 0 without printing it is a failure', async () => {
+    const result = await ptySelfTest({ command: 'exit 0' });
+    assert.equal(result.ok, false);
+  });
+
+  it('needs exit code 0: printing the marker and then failing is a failure', { skip: process.platform === 'win32' }, async () => {
+    const result = await ptySelfTest({ command: 'echo vigyl-pty-ok; exit 3' });
+    assert.equal(result.ok, false);
+  });
+
   it('gives up on a wedged shell and says so', async () => {
     const command = process.platform === 'win32' ? 'ping -n 30 127.0.0.1' : 'sleep 30';
     const startedAt = Date.now();

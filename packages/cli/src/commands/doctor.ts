@@ -186,9 +186,9 @@ function readOsRelease(): string | undefined {
 }
 
 /** The PTY self-test, with what this machine looks like for the fix. */
-async function ptyAvailable(): Promise<CheckOutcome> {
+async function ptyAvailable(selfTest: typeof ptySelfTest = ptySelfTest): Promise<CheckOutcome> {
   // Asked of the daemon package, which is the one that depends on node-pty.
-  const result = await ptySelfTest();
+  const result = await selfTest();
   if (result.ok) {
     return { status: 'pass', detail: `node-pty runs commands (${result.shell}, ${result.durationMs} ms)` };
   }
@@ -273,7 +273,12 @@ function line(name: string, outcome: CheckOutcome): string {
   return [head, ...fix].join(NL);
 }
 
-export async function doctor(options: DoctorOptions = {}): Promise<number> {
+/** Tests only: replace the PTY self-test, to check what doctor does when it fails. */
+export interface DoctorDeps {
+  ptySelfTest?: typeof ptySelfTest;
+}
+
+export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {}): Promise<number> {
   console.log(chalk.white.bold(NL + 'Vigyl doctor' + NL));
 
   const results: Array<{ name: string; outcome: CheckOutcome }> = [];
@@ -284,7 +289,7 @@ export async function doctor(options: DoctorOptions = {}): Promise<number> {
 
   if (options.pty === true) {
     add('Platform', { status: 'pass', detail: `${os.platform()} ${os.arch()}, Node ${process.versions.node}` });
-    const outcome = await ptyAvailable();
+    const outcome = await ptyAvailable(deps.ptySelfTest);
     add('PTY support', outcome);
     console.log('');
     return outcome.status === 'fail' ? 1 : 0;
@@ -293,7 +298,7 @@ export async function doctor(options: DoctorOptions = {}): Promise<number> {
   // --- environment, no config needed ---------------------------------------
   add('Node version', nodeVersion());
   add('Shell', shellAvailable());
-  add('PTY support', await ptyAvailable());
+  add('PTY support', await ptyAvailable(deps.ptySelfTest));
   add('Platform', { status: 'pass', detail: `${os.platform()} ${os.arch()}` });
 
   // --- config ---------------------------------------------------------------
