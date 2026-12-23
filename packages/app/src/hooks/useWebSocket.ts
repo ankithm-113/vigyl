@@ -7,6 +7,7 @@ import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type { HomeActions } from '../screens/HomeScreen';
+import type { ServerInfoActions } from '../lib/serverInfo';
 import type { TeamActions } from '../lib/teamProtocol';
 import type { BillingActions } from '../lib/billing';
 import { usePaywallStore } from '../stores/paywallStore';
@@ -44,7 +45,7 @@ function attempt(action: () => string | undefined): boolean {
  * the controller; HomeScreen keeps the bar disabled then, so this only guards
  * the gap between a drop and the next render.
  */
-export type AppActions = HomeActions & { team: TeamActions; billing: BillingActions };
+export type AppActions = HomeActions & ServerInfoActions & { team: TeamActions; billing: BillingActions };
 
 export function useWebSocket(createController: () => ConnectionController = createAppController): AppActions {
   const controller = useRef<ConnectionController | null>(null);
@@ -61,7 +62,7 @@ export function useWebSocket(createController: () => ConnectionController = crea
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Team calls reject when there is no controller or connection; the screen shows that.
+  // Panel requests reject when there is no controller or connection; the screen shows that.
   const notConnected = (): Promise<never> => Promise.reject(new Error('Not connected'));
   return useMemo<AppActions>(
     () => ({
@@ -70,6 +71,7 @@ export function useWebSocket(createController: () => ConnectionController = crea
       send: (text) => attempt(() => controller.current?.send(text)),
       approve: (entryId, approvalId) => attempt(() => controller.current?.approve(entryId, approvalId)),
       deny: (entryId, approvalId) => attempt(() => controller.current?.deny(entryId, approvalId)),
+      serverInfo: () => controller.current?.serverInfo() ?? notConnected(),
       team: {
         team: () => controller.current?.team.team() ?? notConnected(),
         invite: () => controller.current?.team.invite() ?? notConnected(),

@@ -2,6 +2,7 @@ import type { DeviceCredentials } from './auth';
 import type { Workspace } from './storage';
 import type { BeforeSend, SentRequest, TerminalEvent, VIGYLWSClient } from './wsClient';
 import { parseInvite, parseTeamSnapshot, TeamRequestError, type TeamActions } from './teamProtocol';
+import { parseServerInfo, ServerInfoRequestError, type ServerInfoActions } from './serverInfo';
 import { parseBillingStatus, type BillingActions } from './billing';
 import type { PaywallState } from '../stores/paywallStore';
 import type { CommandState } from '../stores/commandStore';
@@ -56,7 +57,7 @@ export interface ControllerDeps {
   paywall?: Store<PaywallState>;
 }
 
-export interface ConnectionController {
+export interface ConnectionController extends ServerInfoActions {
   /** Send a command. Returns its request id. Throws if not connected. */
   send(text: string): string;
   approve(entryId: string, approvalId: string): string;
@@ -68,7 +69,7 @@ export interface ConnectionController {
   dispose(): void;
 }
 
-/** A team request the daemon has not answered by then is given up on. */
+/** A panel request the daemon has not answered by then is given up on. */
 export const TEAM_TIMEOUT_MS = 15_000;
 
 export const CONNECTION_LOST = 'Connection lost before the server replied.';
@@ -84,9 +85,9 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   const connection = () => deps.connection.getState();
 
   let client: ClientLike | null = null;
-  // Team requests share the authenticated connection but are not commands:
+  // Panel requests share the authenticated connection but are not commands:
   // their replies must not reach the command log or notifications.
-  const teamRequests = new Set<string>();
+  const panelRequests = new Set<string>();
   let token: number | null = null;
   let current: Workspace | null = null;
   let revision = -1;
@@ -162,10 +163,10 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       if (mine()) connection().setStatus(t, 'unauthorized');
     });
     c.on('progress', (event) => {
-      if (mine() && !teamRequests.has(event.id)) commands().appendOutput(event.id, event.payload.message ?? '');
+      if (mine() && !panelRequests.has(event.id)) commands().appendOutput(event.id, event.payload.message ?? '');
     });
     c.on('success', (event) => {
-      if (!mine() || teamRequests.has(event.id)) return;
+      if (!mine() || panelRequests.has(event.id)) return;
       const data = event.payload.data as { status?: unknown; patches?: unknown; output?: unknown } | undefined;
       // The phone test showed only the summary: raw output arrives in the
       // final result, not in progress. Store both in a single update.
@@ -178,7 +179,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       }
     });
     c.on('error', (event) => {
-      if (!mine() || teamRequests.has(event.id)) return;
+      if (!mine() || panelRequests.has(event.id)) return;
       const data = event.payload.data as { status?: unknown; output?: unknown } | undefined;
       commands().setStatus(event.id, 'error', event.payload.message,
         typeof data?.output === 'string' ? data.output : undefined);
@@ -191,7 +192,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       }
     });
     c.on('hitl_request', (event) => {
-      if (!mine() || teamRequests.has(event.id)) return;
+      if (!mine() || panelRequests.has(event.id)) return;
       const p = event.payload;
       commands().markAwaitingApproval(event.id, {
         approvalId: p.approvalId ?? '',
@@ -288,10 +289,10 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     return watch(request, c);
   }
 
-  /** Send a team command and wait for its own reply, with a time limit. */
-  async function teamRequest(text: string): Promise<TerminalEvent> {
+  /** Send a panel request and wait for its own reply, with a time limit. */
+  async function panelRequest(text: string): Promise<TerminalEvent> {
     const c = connectedClient();
-    const request = c.command(text, (id) => { teamRequests.add(id); });
+    const request = c.command(text, (id) => { panelRequests.add(id); });
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => reject(new Error('The server did not answer.')), TEAM_TIMEOUT_MS);
@@ -300,29 +301,29 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       return await Promise.race([request.result, timeout]);
     } finally {
       if (timer !== undefined) clearTimeout(timer);
-      teamRequests.delete(request.id);
+      panelRequests.delete(request.id);
     }
   }
 
-  function expect<T>(event: TerminalEvent, parse: (data: unknown) => T | null): T {
-    if (event.type === 'error') throw new TeamRequestError(event.payload.message ?? 'The server refused.');
+  function expect<T>(event: TerminalEvent, parse: (data: unknown) => T | null, RequestError = TeamRequestError): T {
+    if (event.type === 'error') throw new RequestError(event.payload.message ?? 'The server refused.');
     const parsed = event.type === 'success' ? parse(event.payload.data) : null;
     if (parsed === null) throw new Error('Unexpected reply from the server.');
     return parsed;
   }
 
   const team: TeamActions = {
-    team: async () => expect(await teamRequest('/team'), parseTeamSnapshot),
-    invite: async () => expect(await teamRequest('/invite'), parseInvite),
+    team: async () => expect(await panelRequest('/team'), parseTeamSnapshot),
+    invite: async () => expect(await panelRequest('/invite'), parseInvite),
     removeMember: async (deviceId) => {
       // The id goes into a space-separated command: only a well-formed one.
       if (!/^[0-9a-f]{24}$/.test(deviceId)) throw new TeamRequestError('Invalid device id.');
-      return expect(await teamRequest('/team remove ' + deviceId), parseTeamSnapshot);
+      return expect(await panelRequest('/team remove ' + deviceId), parseTeamSnapshot);
     },
   };
 
   const billing: BillingActions = {
-    billing: async () => expect(await teamRequest('/billing'), (data) =>
+    billing: async () => expect(await panelRequest('/billing'), (data) =>
       typeof data === 'object' && data !== null && (data as { status?: unknown }).status === 'billing' ? parseBillingStatus(data) : null),
   };
 
@@ -341,6 +342,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     approve: (entryId, approvalId) => decide('approve', entryId, approvalId),
     deny: (entryId, approvalId) => decide('deny', entryId, approvalId),
     team,
+    serverInfo: async () => expect(await panelRequest('/server'), parseServerInfo, ServerInfoRequestError),
     billing,
     dispose() {
       if (disposed) return;
