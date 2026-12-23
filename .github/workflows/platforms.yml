@@ -1,0 +1,221 @@
+name: Platforms
+
+# Proves Vigyl installs and runs commands on every platform we claim, ARM64
+# Linux included. It runs beside Publish and never publishes anything.
+#
+# The part that breaks is node-pty, the native module every command runs
+# through. node-pty 1.1.0 ships prebuilt binaries only for macOS and Windows,
+# so on Linux (x64 and arm64 alike) npm compiles it with node-gyp, which needs
+# python3, make and a C++ compiler. On macOS the prebuilt spawn-helper arrives
+# without its execute bit, and every spawn fails with "posix_spawnp failed".
+# The smoke test below installs the packed packages the way a user does and
+# runs `vigyl doctor --pty`, which spawns a real command through node-pty.
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  platform:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            label: linux-x64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+          - os: macos-latest
+            label: macos-arm64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # 22 for the same reason as Publish: node --test needs it to expand
+          # the test glob.
+          node-version: '22'
+
+      - name: Use npm 11
+        # The same upgrade as Publish, so both workflows see the same npm.
+        run: |
+          npm install -g npm@^11.5.1
+          npm --version
+
+      - name: Machine
+        run: |
+          uname -a
+          node -p "process.platform + ' ' + process.arch + ', Node ' + process.versions.node"
+          if [ -f /etc/os-release ]; then grep -E '^(PRETTY_NAME|ID|ID_LIKE)=' /etc/os-release; fi
+
+      - name: Build tools for node-pty (Linux)
+        if: runner.os == 'Linux'
+        # Installed only if the runner image lacks them, and the log says
+        # which, so a user's machine can be compared with what passed here.
+        run: |
+          if command -v g++ >/dev/null && command -v make >/dev/null && command -v python3 >/dev/null; then
+            echo "Build tools already on the runner image."
+          else
+            echo "Installing build tools."
+            sudo apt-get update
+            sudo apt-get install -y build-essential python3
+          fi
+          g++ --version | head -n 1
+          make --version | head -n 1
+          python3 --version
+
+      - name: Install
+        run: npm ci
+
+      - name: node-pty after npm ci
+        run: |
+          NP=node_modules/node-pty
+          if [ -f "$NP/build/Release/pty.node" ]; then
+            echo "Compiled: $NP/build/Release"
+            ls -l "$NP/build/Release"
+          else
+            echo "Not compiled; the prebuild for this machine:"
+            ls -l "$NP/prebuilds/$(node -p "process.platform + '-' + process.arch")" 2>/dev/null || echo "(none: node-pty cannot load)"
+          fi
+
+      - name: Build
+        run: npx turbo run build --filter=@vigylx/daemon --filter=@vigylx/cli --filter=@vigylx/slm --filter=@vigylx/mcp-servers
+
+      # Run one package at a time and print each count: the node test runner
+      # can drop a file's output in CI and still report 0 failures, so the
+      # numbers are what to compare with a local run.
+      - name: Test
+        timeout-minutes: 15
+        run: |
+          FAILED=0
+          for pkg in daemon cli slm mcp-servers; do
+            echo "::group::@vigylx/$pkg"
+            if ! npm test -w "packages/$pkg" > "test-$pkg.log" 2>&1; then FAILED=1; fi
+            tail -n 60 "test-$pkg.log"
+            echo "::endgroup::"
+          done
+          {
+            echo "## Tests on ${{ matrix.label }}"
+            echo ""
+            for pkg in daemon cli slm mcp-servers; do
+              COUNTS=$(grep -E '^(# |ℹ )(tests|pass|fail) [0-9]+' "test-$pkg.log" | sed -E 's/^(# |ℹ )//' | tr '\n' ' ')
+              echo "- @vigylx/$pkg: $COUNTS"
+              echo "@vigylx/$pkg: $COUNTS" >&2
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit $FAILED
+
+      - name: Pack the four public packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/packs"
+          for pkg in daemon slm mcp-servers cli; do
+            npm pack -w "packages/$pkg" --pack-destination "$RUNNER_TEMP/packs" > /dev/null
+          done
+          ls -l "$RUNNER_TEMP/packs"
+
+      # From here on every command runs through `as_user`: a clean environment,
+      # a fresh global prefix, and nothing from the repository on PATH. The npm
+      # commands are typed exactly as docs/ARM.md and `vigyl doctor` print them;
+      # NPM_CONFIG_PREFIX is what points `npm -g` at the fresh prefix.
+      - name: Global install, as a user does it
+        run: |
+          set -o pipefail
+          PREFIX="$RUNNER_TEMP/global"
+          NODE_DIR="$(dirname "$(command -v node)")"
+          mkdir -p "$PREFIX"
+          cd "$RUNNER_TEMP"
+          as_user() { env -i HOME="$HOME" NPM_CONFIG_PREFIX="$PREFIX" PATH="$PREFIX/bin:$NODE_DIR:/usr/bin:/bin" "$@"; }
+          as_user npm --version
+          # No --allow-scripts: this records what plain npm 11 does with
+          # node-pty's install script. Absolute paths: npm reads a bare
+          # packs/x.tgz as a GitHub user/repo and tries to clone it.
+          as_user npm install -g "$RUNNER_TEMP"/packs/*.tgz 2>&1 | tee install.log
+          echo "--- npm's report on install scripts"
+          grep -iE 'install-scripts|allow-scripts' install.log || echo "(npm said nothing about install scripts)"
+
+      - name: node-pty in the global install
+        run: |
+          NP=$(find "$RUNNER_TEMP/global/lib/node_modules" -type d -name node-pty -prune | head -n 1)
+          if [ -z "$NP" ]; then
+            echo "node-pty is NOT installed: npm dropped the optional dependency."
+            exit 0
+          fi
+          echo "node-pty: $NP"
+          if [ -f "$NP/build/Release/pty.node" ]; then
+            echo "Compiled during the global install, so npm ran its install script:"
+            ls -l "$NP/build/Release"
+          else
+            echo "Not compiled; the prebuild for this machine:"
+            ls -l "$NP/prebuilds/$(node -p "process.platform + '-' + process.arch")" 2>/dev/null || echo "(none: node-pty cannot load)"
+          fi
+
+      - name: vigyl --version and the PTY self-test
+        run: |
+          PREFIX="$RUNNER_TEMP/global"
+          NODE_DIR="$(dirname "$(command -v node)")"
+          cd "$RUNNER_TEMP"
+          as_user() { env -i HOME="$HOME" NPM_CONFIG_PREFIX="$PREFIX" PATH="$PREFIX/bin:$NODE_DIR:/usr/bin:/bin" "$@"; }
+
+          EXPECTED=$(node -p "require('$GITHUB_WORKSPACE/packages/cli/package.json').version")
+          ACTUAL=$(as_user vigyl --version)
+          echo "vigyl --version: $ACTUAL"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::vigyl --version printed $ACTUAL, expected $EXPECTED"
+            exit 1
+          fi
+
+          # The daemon makes a non-executable spawn-helper executable itself;
+          # show the mode before and after so the log proves it.
+          HELPER=$(find "$PREFIX/lib/node_modules" -path "*node-pty/prebuilds/darwin-$(node -p process.arch)/spawn-helper" | head -n 1)
+          if [ -n "$HELPER" ]; then ls -l "$HELPER"; fi
+
+          as_user vigyl doctor --pty
+
+          if [ -n "$HELPER" ]; then ls -l "$HELPER"; fi
+
+      - name: The rebuild doctor prints works on this install
+        # The exact command `vigyl doctor` gives for a node-pty that will not
+        # load. Run unconditionally, so it is proven even where nothing broke.
+        run: |
+          PREFIX="$RUNNER_TEMP/global"
+          NODE_DIR="$(dirname "$(command -v node)")"
+          cd "$RUNNER_TEMP"
+          as_user() { env -i HOME="$HOME" NPM_CONFIG_PREFIX="$PREFIX" PATH="$PREFIX/bin:$NODE_DIR:/usr/bin:/bin" "$@"; }
+          as_user npm rebuild -g node-pty --allow-scripts=node-pty
+          as_user vigyl doctor --pty
+
+      - name: A skipped install script is diagnosed and fixed (Linux)
+        if: runner.os == 'Linux'
+        # --ignore-scripts leaves node-pty exactly as a blocked install script
+        # would: unpacked, never compiled, and no Linux prebuild to fall back on.
+        # Doctor must fail, print the rebuild, and the rebuild must fix it.
+        run: |
+          PREFIX="$RUNNER_TEMP/blocked"
+          NODE_DIR="$(dirname "$(command -v node)")"
+          mkdir -p "$PREFIX"
+          cd "$RUNNER_TEMP"
+          as_user() { env -i HOME="$HOME" NPM_CONFIG_PREFIX="$PREFIX" PATH="$PREFIX/bin:$NODE_DIR:/usr/bin:/bin" "$@"; }
+          as_user npm install -g --ignore-scripts "$RUNNER_TEMP"/packs/*.tgz > blocked-install.log 2>&1
+
+          if as_user vigyl doctor --pty > blocked-doctor.log 2>&1; then
+            cat blocked-doctor.log
+            echo "::error::doctor --pty passed with node-pty never compiled"
+            exit 1
+          fi
+          cat blocked-doctor.log
+          if ! grep -qF 'npm rebuild -g node-pty --allow-scripts=node-pty' blocked-doctor.log; then
+            echo "::error::doctor did not print the rebuild command"
+            exit 1
+          fi
+
+          as_user npm rebuild -g node-pty --allow-scripts=node-pty
+          as_user vigyl doctor --pty

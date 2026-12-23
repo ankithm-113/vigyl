@@ -21,9 +21,13 @@ import {
   checkTelegramToken,
   diskUsagePercent,
   loadConfig,
-  ptyStatus,
+  nodePtyDir,
+  nodePtyNativeDir,
+  ptySelfTest,
   resolveShell,
+  spawnHelperPath,
   type CheckResult,
+  type PtySelfTestResult,
   type VigylConfig,
 } from '@vigylx/daemon';
 import { serviceState } from '../service';
@@ -34,14 +38,19 @@ export type Verdict = 'pass' | 'warn' | 'fail';
 export interface CheckOutcome {
   status: Verdict;
   detail: string;
+  /** What to run to fix it, one line each, printed under the check. */
+  fix?: string[];
 }
 
 export interface DoctorOptions {
   /** Skip the checks that cost tokens or need the network. */
   offline?: boolean;
+  /** Run only the PTY self-test: no config needed, exit 0 or 1 (CI smoke test). */
+  pty?: boolean;
 }
 
 const MIN_NODE_MAJOR = 20;
+const NL = String.fromCharCode(10);
 
 const ICON: Readonly<Record<Verdict, string>> = {
   pass: chalk.green('✓'),
@@ -69,12 +78,136 @@ function shellAvailable(): CheckOutcome {
   }
 }
 
-function ptyAvailable(): CheckOutcome {
+/** Rebuilds node-pty inside the global install. Verified on npm 11.21.3, see docs/ARM.md. */
+export const PTY_REBUILD = 'npm rebuild -g node-pty --allow-scripts=node-pty';
+/** Reinstalls Vigyl, for when npm dropped node-pty altogether. */
+export const PTY_REINSTALL = 'npm install -g @vigylx/cli --allow-scripts=node-pty';
+export const APT_BUILD_TOOLS = 'sudo apt install -y build-essential python3';
+export const DNF_BUILD_TOOLS = 'sudo dnf install -y gcc-c++ make python3';
+
+export type LinuxFamily = 'debian' | 'rhel' | 'unknown';
+
+/** Which package manager a Linux machine uses, from the text of /etc/os-release. */
+export function linuxFamily(osRelease: string | undefined): LinuxFamily {
+  if (osRelease === undefined) return 'unknown';
+  const ids: string[] = [];
+  for (const raw of osRelease.split(NL)) {
+    const entry = raw.trim();
+    for (const key of ['ID=', 'ID_LIKE=']) {
+      if (entry.startsWith(key)) {
+        ids.push(...entry.slice(key.length).replace(/["']/g, '').toLowerCase().split(' '));
+      }
+    }
+  }
+  if (ids.some((id) => ['debian', 'ubuntu', 'raspbian'].includes(id))) return 'debian';
+  if (ids.some((id) => ['fedora', 'rhel', 'ol', 'centos', 'rocky', 'almalinux', 'amzn'].includes(id))) {
+    return 'rhel';
+  }
+  return 'unknown';
+}
+
+export interface PtyContext {
+  platform: NodeJS.Platform;
+  /** Contents of /etc/os-release, Linux only. */
+  osRelease?: string;
+  /** Where node-pty is installed; undefined when npm never installed it. */
+  packageDir?: string;
+  /** Where its native binary is; undefined when it was never built. */
+  nativeDir?: string;
+  /** macOS spawn-helper, when there is one. */
+  helperPath?: string;
+}
+
+function buildToolLines(osRelease: string | undefined): string[] {
+  const family = linuxFamily(osRelease);
+  if (family === 'debian') return [APT_BUILD_TOOLS];
+  if (family === 'rhel') return [DNF_BUILD_TOOLS];
+  return [
+    `${APT_BUILD_TOOLS}   (Debian, Ubuntu, Raspberry Pi OS)`,
+    `${DNF_BUILD_TOOLS}   (Oracle Linux, Fedora)`,
+  ];
+}
+
+/**
+ * The one platform-specific fix for a failed PTY self-test. Doctor only
+ * prints these; it never runs anything, and never sudo.
+ */
+export function ptyFix(result: PtySelfTestResult, ctx: PtyContext): string[] {
+  if (result.ok) return [];
+
+  if (result.stage === 'load') {
+    if (ctx.platform === 'linux') {
+      if (ctx.packageDir === undefined) {
+        // An optional dependency whose install script fails is removed by npm,
+        // so a missing node-pty on Linux almost always means it failed to compile.
+        return [
+          'node-pty is not installed: npm drops it when it cannot compile it. Install the build tools, then reinstall:',
+          ...buildToolLines(ctx.osRelease),
+          PTY_REINSTALL,
+        ];
+      }
+      if (ctx.nativeDir === undefined) {
+        return [
+          'node-pty was never compiled (there is no prebuilt binary for Linux). Install the build tools, then rebuild it:',
+          ...buildToolLines(ctx.osRelease),
+          PTY_REBUILD,
+        ];
+      }
+      return ['node-pty was built for a different Node version. Rebuild it:', PTY_REBUILD];
+    }
+    if (ctx.packageDir === undefined) return ['node-pty is not installed. Reinstall:', PTY_REINSTALL];
+    return ['Rebuild node-pty:', PTY_REBUILD];
+  }
+
+  if (result.stage === 'spawn') {
+    if (ctx.platform === 'darwin' && ctx.helperPath !== undefined) {
+      return [
+        "node-pty's spawn-helper is not executable and Vigyl was not allowed to fix it. Run (with sudo if npm's global folder belongs to root):",
+        `chmod +x ${ctx.helperPath}`,
+      ];
+    }
+    return [
+      'The shell would not start through node-pty. Rebuild it, or point VIGYL_SHELL at another shell:',
+      PTY_REBUILD,
+    ];
+  }
+
+  return [
+    'The shell started but did not finish `echo`. Check that it runs without waiting for input, or set VIGYL_SHELL to another shell.',
+  ];
+}
+
+function readOsRelease(): string | undefined {
+  try {
+    return fs.readFileSync('/etc/os-release', 'utf-8');
+  } catch {
+    return undefined;
+  }
+}
+
+/** The PTY self-test, with what this machine looks like for the fix. */
+async function ptyAvailable(selfTest: typeof ptySelfTest = ptySelfTest): Promise<CheckOutcome> {
   // Asked of the daemon package, which is the one that depends on node-pty.
-  const result = ptyStatus();
-  return result.ok
-    ? { status: 'pass', detail: 'node-pty is loadable' }
-    : { status: 'fail', detail: `node-pty could not be loaded: ${result.reason}` };
+  const result = await selfTest();
+  if (result.ok) {
+    return { status: 'pass', detail: `node-pty runs commands (${result.shell}, ${result.durationMs} ms)` };
+  }
+  const packageDir = nodePtyDir();
+  const ctx: PtyContext = {
+    platform: process.platform,
+    ...(packageDir === undefined ? {} : { packageDir }),
+  };
+  const osRelease = process.platform === 'linux' ? readOsRelease() : undefined;
+  if (osRelease !== undefined) ctx.osRelease = osRelease;
+  const nativeDir = nodePtyNativeDir(packageDir);
+  if (nativeDir !== undefined) ctx.nativeDir = nativeDir;
+  const helperPath = spawnHelperPath(packageDir);
+  if (helperPath !== undefined) ctx.helperPath = helperPath;
+  return {
+    status: 'fail',
+    detail: `node-pty failed at ${result.stage}: ${result.reason}`,
+    fix: ptyFix(result, ctx),
+  };
 }
 
 function workspaceWritable(config: VigylConfig): CheckOutcome {
@@ -135,11 +268,18 @@ function fromCheck(result: CheckResult): CheckOutcome {
 
 function line(name: string, outcome: CheckOutcome): string {
   const colour = outcome.status === 'pass' ? chalk.gray : outcome.status === 'warn' ? chalk.yellow : chalk.red;
-  return `  ${ICON[outcome.status]} ${name.padEnd(26)} ${colour(outcome.detail)}`;
+  const head = `  ${ICON[outcome.status]} ${name.padEnd(26)} ${colour(outcome.detail)}`;
+  const fix = (outcome.fix ?? []).map((entry) => `      ${chalk.cyan(entry)}`);
+  return [head, ...fix].join(NL);
 }
 
-export async function doctor(options: DoctorOptions = {}): Promise<number> {
-  console.log(chalk.white.bold('\nVigyl doctor\n'));
+/** Tests only: replace the PTY self-test, to check what doctor does when it fails. */
+export interface DoctorDeps {
+  ptySelfTest?: typeof ptySelfTest;
+}
+
+export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {}): Promise<number> {
+  console.log(chalk.white.bold(NL + 'Vigyl doctor' + NL));
 
   const results: Array<{ name: string; outcome: CheckOutcome }> = [];
   const add = (name: string, outcome: CheckOutcome): void => {
@@ -147,10 +287,18 @@ export async function doctor(options: DoctorOptions = {}): Promise<number> {
     console.log(line(name, outcome));
   };
 
+  if (options.pty === true) {
+    add('Platform', { status: 'pass', detail: `${os.platform()} ${os.arch()}, Node ${process.versions.node}` });
+    const outcome = await ptyAvailable(deps.ptySelfTest);
+    add('PTY support', outcome);
+    console.log('');
+    return outcome.status === 'fail' ? 1 : 0;
+  }
+
   // --- environment, no config needed ---------------------------------------
   add('Node version', nodeVersion());
   add('Shell', shellAvailable());
-  add('PTY support', ptyAvailable());
+  add('PTY support', await ptyAvailable(deps.ptySelfTest));
   add('Platform', { status: 'pass', detail: `${os.platform()} ${os.arch()}` });
 
   // --- config ---------------------------------------------------------------

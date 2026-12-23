@@ -384,6 +384,7 @@ function loadPty(): typeof PtyModule {
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     ptyModule = require('node-pty') as typeof PtyModule;
+    repairSpawnHelperOnce();
     return ptyModule;
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);
@@ -410,6 +411,218 @@ export function ptyStatus(): { ok: true } | { ok: false; reason: string } {
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
+}
+
+// ---------------------------------------------------------------------------
+// node-pty install health: spawn-helper repair and the self-test doctor runs
+// ---------------------------------------------------------------------------
+
+/** The directory node-pty is installed in, resolved from THIS package. */
+export function nodePtyDir(): string | undefined {
+  try {
+    return path.dirname(require.resolve('node-pty/package.json'));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Where node-pty loads its native binary from, in its own search order
+ * (lib/utils.js: build/Release, build/Debug, then the prebuild for this
+ * platform and arch). Undefined when node-pty is missing or has no binary for
+ * this machine: there is no Linux prebuild, so on Linux that means it never
+ * compiled.
+ */
+export function nodePtyNativeDir(root: string | undefined): string | undefined {
+  if (root === undefined) return undefined;
+  const candidates = [
+    path.join(root, 'build', 'Release'),
+    path.join(root, 'build', 'Debug'),
+    path.join(root, 'prebuilds', `${process.platform}-${process.arch}`),
+  ];
+  return candidates.find((dir) => fs.existsSync(path.join(dir, 'pty.node')));
+}
+
+/**
+ * The spawn-helper node-pty will exec, or undefined where there is none
+ * (Windows, and Linux, where node-pty forks directly).
+ */
+export function spawnHelperPath(root: string | undefined): string | undefined {
+  if (process.platform === 'win32') return undefined;
+  const native = nodePtyNativeDir(root);
+  if (native === undefined) return undefined;
+  const helper = path.join(native, 'spawn-helper');
+  return fs.existsSync(helper) ? helper : undefined;
+}
+
+export interface HelperRepair {
+  path: string;
+  /** True when the file was not executable and chmod fixed it. */
+  repaired: boolean;
+  /** Set when the file is not executable and chmod failed (a root-owned prefix, say). */
+  error?: string;
+}
+
+/**
+ * Make a spawn-helper executable if it is not.
+ *
+ * node-pty 1.1.0's registry tarball stores the macOS prebuilt spawn-helper as
+ * mode 0644, so after a plain install every spawn fails with "posix_spawnp
+ * failed." -- whether or not npm ran the install scripts, which never chmod
+ * it. Adding the execute bit is what a user would be told to do by hand, so
+ * the daemon does it and doctor only prints the command when it is not allowed.
+ */
+export function repairSpawnHelper(file: string): HelperRepair {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return { path: file, repaired: false };
+  } catch {
+    // not executable; try to fix it below
+  }
+  try {
+    const mode = fs.statSync(file).mode & 0o777;
+    fs.chmodSync(file, mode | 0o111);
+    fs.accessSync(file, fs.constants.X_OK);
+    return { path: file, repaired: true };
+  } catch (err) {
+    return { path: file, repaired: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+let helperChecked = false;
+
+function repairSpawnHelperOnce(): void {
+  if (helperChecked) return;
+  helperChecked = true;
+  const helper = spawnHelperPath(nodePtyDir());
+  if (helper === undefined) return;
+  const result = repairSpawnHelper(helper);
+  if (result.repaired) logger.info('Made node-pty spawn-helper executable', { path: helper });
+  if (result.error !== undefined) {
+    logger.warn('node-pty spawn-helper is not executable and could not be fixed', {
+      path: helper,
+      error: result.error,
+    });
+  }
+}
+
+export type PtySelfTestStage = 'load' | 'spawn' | 'timeout';
+
+export type PtySelfTestResult =
+  | { ok: true; shell: string; durationMs: number }
+  | { ok: false; stage: PtySelfTestStage; reason: string };
+
+export interface PtySelfTestOptions {
+  timeoutMs?: number;
+  /** Test seam: the command to run instead of printing the marker. */
+  command?: string;
+}
+
+const SELF_TEST_TIMEOUT_MS = 5_000;
+
+/**
+ * Prove node-pty works on this machine by running something through it: load
+ * the native module, spawn the platform shell, wait for a marker.
+ *
+ * Loading is not enough. On macOS node-pty loads fine with a non-executable
+ * spawn-helper and fails only at the first spawn, which would be the first
+ * command a user sends from their phone.
+ */
+export async function ptySelfTest(options: PtySelfTestOptions = {}): Promise<PtySelfTestResult> {
+  const timeoutMs = options.timeoutMs ?? SELF_TEST_TIMEOUT_MS;
+
+  let pty: typeof PtyModule;
+  try {
+    pty = loadPty();
+    if (typeof pty.spawn !== 'function') {
+      return { ok: false, stage: 'load', reason: 'node-pty loaded but has no spawn function.' };
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { ok: false, stage: 'load', reason: message.split(String.fromCharCode(10))[0] ?? message };
+  }
+
+  let shell: ShellSpec;
+  try {
+    shell = resolveShell();
+  } catch (err) {
+    return { ok: false, stage: 'spawn', reason: err instanceof Error ? err.message : String(err) };
+  }
+
+  // Plain echo: the one command bash, sh, pwsh and cmd.exe all agree on.
+  const marker = 'vigyl-pty-ok';
+  const command = options.command ?? `echo ${marker}`;
+  const startedAt = Date.now();
+
+  let scriptDir: string | undefined;
+  let argv: string[];
+  if (shell.script === undefined) {
+    argv = shell.toArgs(command);
+  } else {
+    scriptDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vigyl-pty-test-'));
+    const scriptPath = path.join(scriptDir, 'run' + shell.script.extension);
+    fs.writeFileSync(scriptPath, shell.script.render(command), 'utf-8');
+    argv = shell.script.toArgs(scriptPath);
+  }
+  const cleanup = (): void => {
+    if (scriptDir !== undefined) fs.rmSync(scriptDir, { recursive: true, force: true });
+    scriptDir = undefined;
+  };
+
+  return new Promise<PtySelfTestResult>((resolve) => {
+    let proc: PtyModule.IPty;
+    try {
+      proc = pty.spawn(shell.file, argv, {
+        name: 'xterm-256color',
+        cols: 80,
+        rows: 24,
+        cwd: os.tmpdir(),
+        env: { ...(process.env as Record<string, string>), TERM: 'dumb', NO_COLOR: '1' },
+      });
+    } catch (err) {
+      cleanup();
+      resolve({ ok: false, stage: 'spawn', reason: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+
+    let output = '';
+    let settled = false;
+    const finish = (result: PtySelfTestResult): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      cleanup();
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      try {
+        proc.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
+      } catch {
+        // already gone
+      }
+      finish({
+        ok: false,
+        stage: 'timeout',
+        reason: `${shell.label} did not finish a trivial command within ${timeoutMs} ms.`,
+      });
+    }, timeoutMs);
+
+    proc.onData((chunk: string) => {
+      output += chunk;
+    });
+    proc.onExit(({ exitCode }) => {
+      if (exitCode === 0 && cleanOutput(output).includes(marker)) {
+        finish({ ok: true, shell: shell.label, durationMs: Date.now() - startedAt });
+      } else {
+        finish({
+          ok: false,
+          stage: 'spawn',
+          reason: `${shell.label} exited with code ${exitCode} without printing the test marker.`,
+        });
+      }
+    });
+  });
 }
 
 export class Executor extends EventEmitter {
