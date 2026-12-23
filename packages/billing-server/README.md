@@ -10,7 +10,7 @@ Required: STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_PRO, STRIPE_PRI
 LICENSE_KEY_SECRET, SMTP_HOST, SMTP_USER, SMTP_PASS.
 
 Optional: SMTP_PORT, MAIL_FROM, PUBLIC_URL, DB_PATH, PORT, STRIPE_PRICE_PRO_ANNUAL,
-STRIPE_PRICE_TEAM_ANNUAL, WEB_ORIGINS, ADMIN_KEY.
+STRIPE_PRICE_TEAM_ANNUAL, WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET.
 
 Prices are never in this code. Every STRIPE_PRICE_* value is a Stripe price id
 (price_...); the amount, currency and interval shown on /pricing are read from
@@ -82,6 +82,47 @@ Revenue is in the Stripe dashboard.
 
 Ten failed attempts within a minute block all clients for one minute. A 429
 response gives the remaining wait in seconds in `Retry-After`.
+
+## Customer portal
+
+GET /account lets a customer sign in with GitHub, see their licences and have a
+key emailed again. It is off unless both GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET
+are set; while off, every /account and /auth path is the ordinary 404. Setting only
+one of them, or a PUBLIC_URL that is not https:// (plain http is accepted only for
+http://localhost and http://127.0.0.1), leaves it off with a warning at start-up.
+
+To create the GitHub OAuth App: GitHub, Settings, Developer settings, OAuth Apps,
+New OAuth App.
+
+- Application name: Vigyl
+- Homepage URL: the PUBLIC_URL value, for example https://billing.vigyl.dev
+- Authorization callback URL: PUBLIC_URL followed by /auth/github/callback, for
+  example https://billing.vigyl.dev/auth/github/callback
+- Leave device flow off.
+
+Copy the Client ID into GITHUB_CLIENT_ID, generate a client secret and put it in
+GITHUB_CLIENT_SECRET, then restart the server. The app asks for read:user and
+user:email, only to read the account's email addresses.
+
+What it does:
+
+- Sign-in is a POST form (a link or an image elsewhere cannot start it). The OAuth
+  state is 32 random bytes, kept in an HttpOnly cookie and, hashed, in SQLite for
+  ten minutes, and works once.
+- After sign-in only the emails GitHub marks verified are kept. The GitHub token is
+  used for that one request and never stored. The session is 32 random bytes in an
+  HttpOnly, Secure, SameSite=Lax cookie for one hour; SQLite keeps its hash, the
+  verified emails and a CSRF token.
+- The account page lists each licence bought with one of those emails (matched
+  without regard to case): plan, seats, valid-until date, active or not, and "Team"
+  for a team licence. It never shows a key, its hash, or a subscription, customer
+  or team id. With no match it says so and lists the verified emails.
+- "Email my key again" re-derives the key from LICENSE_KEY_SECRET and sends the same
+  email as after checkout, to the email stored on the licence only. At most three
+  re-sends per licence per hour (a failed send counts). Keys are never displayed.
+- Every form needs the session's CSRF token, and a POST whose Origin is not
+  PUBLIC_URL's is refused. Pages are no-store with Referrer-Policy: no-referrer, so
+  the callback URL and its code never leave in a Referer header.
 
 ## Local run
 
