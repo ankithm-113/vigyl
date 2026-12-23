@@ -100,6 +100,18 @@ program
   });
 
 program
+  .command('analyze')
+  .usage('(--file <path> | --service <name>) [--json]')
+  .description('Analyse the latest log lines from a file or service')
+  .option('--file <path>', 'read a local log file')
+  .option('--service <name>', 'read logs for a systemd unit or pm2 process')
+  .option('--json', 'print the analysis as JSON')
+  .action(async (options: { file?: string; service?: string; json?: boolean }) => {
+    const { analyze } = await import('./commands/analyze');
+    finish(await analyze(options));
+  });
+
+program
   .command('dashboard')
   .description('Print the login link for the local dashboard and terminal (127.0.0.1 only)')
   .option('--open', 'also open the link in the default browser')

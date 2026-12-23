@@ -113,6 +113,7 @@ vigyl start
 | `vigyl device add\|list\|revoke` | Manage the phones allowed to connect |
 | `vigyl start` / `stop` / `status` | Run, stop or check the daemon |
 | `vigyl logs -f` | Follow the daemon log |
+| `vigyl analyze --file <path> [--json]` or `vigyl analyze --service <name> [--json]` | Analyse up to 500 recent log lines and suggest fixes without running them |
 | `vigyl dashboard [--open]` | Link to the local dashboard: history, output and a terminal (127.0.0.1; SSH-tunnel from elsewhere) |
 | `vigyl license status\|activate` | Plan, usage and licence keys |
 | `vigyl slack connect\|status\|disconnect` | Set up Slack: tokens to `.env`, only allow-listed members can command |
