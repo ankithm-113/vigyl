@@ -210,7 +210,7 @@ ${logout}`);
   <h2>${escapeHtml(license.plan.toUpperCase())}${license.team_id === null ? '' : ' | Team'}</h2>
   <dl>
     <dt>Email</dt><dd>${escapeHtml(license.email)}</dd>
-    <dt>Seats</dt><dd>${escapeHtml(String(license.seats))}</dd>
+    <dt>Seats</dt><dd>${license.plan === 'enterprise' ? 'Unlimited' : escapeHtml(String(license.seats))}</dd>
     <dt>Valid until</dt><dd>${escapeHtml(license.valid_until.slice(0, 10))}</dd>
     <dt>Status</dt><dd>${active ? 'Active' : 'Not active'}</dd>
   </dl>

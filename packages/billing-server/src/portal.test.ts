@@ -534,3 +534,22 @@ test('the handler stays off with only one GitHub setting, even if a config skipp
     assert.equal(h.calls.length, 0);
   }
 });
+
+test('an Enterprise licence shows Unlimited seats, and its re-sent email has the priority support line', async t => {
+  const h = await setup(t);
+  const key = h.licence('sub_enterprise', 'owner@example.test', { plan: 'enterprise', seats: 0 });
+  h.licence('sub_team', 'owner@example.test', { plan: 'team', seats: 10, until: now + 20 * 24 * HOUR });
+  const { cookie } = await h.signIn();
+  const { body, csrf, handles } = await h.account(cookie);
+  assert.ok(body.includes('<h2>ENTERPRISE</h2>'));
+  assert.ok(body.includes('<dt>Seats</dt><dd>Unlimited</dd>'));
+  assert.ok(body.includes('<dt>Seats</dt><dd>10</dd>'));
+  assert.ok(!body.includes('<dd>0</dd>'));
+  assert.ok(csrf && handles.length === 2);
+  // Licences are listed newest expiry first, so the Enterprise one is the first handle.
+  assert.equal((await h.request('/account/resend', { cookie, form: { csrf, licence: handles[0]! } })).status, 200);
+  assert.equal(h.mails.length, 1);
+  assert.equal(h.mails[0]!.subject, 'Your Vigyl ENTERPRISE license key');
+  assert.ok(h.mails[0]!.text.includes('vigyl license activate ' + key));
+  assert.ok(h.mails[0]!.text.includes('Priority email support: reply to this email.'));
+});

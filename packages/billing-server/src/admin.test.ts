@@ -125,6 +125,8 @@ test('metrics return only aggregate counts for active, expired and revoked licen
     ['team', 10, 1, 20, 1, -1],
     ['pro', 9, 1, -1, 0, -4],
     ['team', 10, 0, 2, 0, -5],
+    ['enterprise', 0, 1, 30, 1, -3],
+    ['enterprise', 0, 0, 5, 1, -50],
   ] as const;
   rows.forEach(([plan, seats, active, until, sent, created], id) => {
     insert.run(hashKey('fixture' + id), 'sub_' + id, 'cus_' + id, 'owner@example.test', 'team_' + id,
@@ -142,9 +144,10 @@ test('metrics return only aggregate counts for active, expired and revoked licen
     assert.ok(!body.includes(secret));
   }
   assert.deepEqual(JSON.parse(body), {
-    licences: { active: 3, inactive: 2 },
-    by_plan: { pro: { active: 2, seats: 5 }, team: { active: 1, seats: 10 } },
-    expiring_within_7_days: 1, email_not_sent: 1, new_last_30_days: 4, stripe_events_last_24h: 1,
+    licences: { active: 4, inactive: 3 },
+    // Enterprise seats are unlimited: reported as null, never summed.
+    by_plan: { pro: { active: 2, seats: 5 }, team: { active: 1, seats: 10 }, enterprise: { active: 1, seats: null } },
+    expiring_within_7_days: 1, email_not_sent: 1, new_last_30_days: 5, stripe_events_last_24h: 1,
     generated_at: iso(0), note: 'Revenue is in the Stripe dashboard; prices live only in Stripe.',
   });
 });
@@ -152,7 +155,8 @@ test('metrics return only aggregate counts for active, expired and revoked licen
 test('empty plans have zero seats and UTC cutoffs include the last millisecond', async t => {
   const { db, request } = await setup(t, key);
   const empty = await (await request(auth)).json() as { by_plan: object };
-  assert.deepEqual(empty.by_plan, { pro: { active: 0, seats: 0 }, team: { active: 0, seats: 0 } });
+  assert.deepEqual(empty.by_plan, { pro: { active: 0, seats: 0 }, team: { active: 0, seats: 0 },
+    enterprise: { active: 0, seats: null } });
   const insert = db.prepare(`
     INSERT INTO licenses (key_hash, subscription_id, email, plan, seats, valid_until, created_at)
     VALUES (?, ?, 'test@example.test', 'pro', 1, ?, ?)
@@ -166,7 +170,7 @@ test('empty plans have zero seats and UTC cutoffs include the last millisecond',
   event.run('c', iso(1));
   assert.deepEqual(await (await request(auth)).json(), {
     licences: { active: 2, inactive: 1 },
-    by_plan: { pro: { active: 2, seats: 2 }, team: { active: 0, seats: 0 } },
+    by_plan: { pro: { active: 2, seats: 2 }, team: { active: 0, seats: 0 }, enterprise: { active: 0, seats: null } },
     expiring_within_7_days: 1, email_not_sent: 2, new_last_30_days: 1, stripe_events_last_24h: 1,
     generated_at: iso(0), note: 'Revenue is in the Stripe dashboard; prices live only in Stripe.',
   });

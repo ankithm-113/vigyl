@@ -38,7 +38,8 @@ export interface Dependencies {
   clock: () => Date;
 }
 
-export const isPlan = (value: unknown): value is PaidPlan => value === 'pro' || value === 'team';
+export const isPlan = (value: unknown): value is PaidPlan =>
+  value === 'pro' || value === 'team' || value === 'enterprise';
 
 export function isEmail(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 254 || /[^!-~]/.test(value) ||
@@ -62,7 +63,9 @@ function period(subscription: Subscription): string {
   return isoPeriod(subscription.items.data[0]?.current_period_end ?? subscription.current_period_end);
 }
 
+// Enterprise stores 0, which means unlimited: /license/validate turns it into null.
 function seats(plan: PaidPlan, subscription: Subscription): number {
+  if (plan === 'enterprise') return 0;
   const quantity = subscription.items.data[0]?.quantity;
   return plan === 'team' ? 10 : quantity && Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 1;
 }
@@ -91,6 +94,8 @@ export function sendLicenseEmail(config: Config, mailer: Mailer,
       '',
       'Docs: https://vigyl.dev/docs',
       'Support: hello@vigyl.dev',
+      // Support only: Vigyl runs on the customer's own servers, so no uptime is promised.
+      ...(license.plan === 'enterprise' ? ['Priority email support: reply to this email.'] : []),
       '',
       '- Ankith, Nulldesk',
     ].join(String.fromCharCode(10)),

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import Stripe from 'stripe';
 import { BillingManager } from '@vigylx/daemon';
 import { createServer } from './index';
-import { loadConfig, type Config } from './config';
+import { loadConfig, planForPrice, type Config } from './config';
 import { bySubscription, openDatabase } from './db';
 import { deriveKey, hashKey } from './keys';
 import type { Mailer, StripeClient } from './webhook';
@@ -48,6 +48,8 @@ async function setup(t: TestContext, serverConfig: Config = config) {
     price_team: { unit_amount: 7900, currency: 'usd', recurring: { interval: 'month' } },
     price_pro_year: { unit_amount: 29000, currency: 'usd', recurring: { interval: 'year' } },
     price_team_year: { unit_amount: 79000, currency: 'usd', recurring: { interval: 'year' } },
+    price_enterprise: { unit_amount: 12300, currency: 'usd', recurring: { interval: 'month' } },
+    price_enterprise_year: { unit_amount: 45600, currency: 'usd', recurring: { interval: 'year' } },
   };
   const priceRetrievals: string[] = [];
   let checkoutUrl: string | null = 'https://checkout.example.test/session';
@@ -814,4 +816,218 @@ test('config: annual prices optional, duplicate price ids refused, invalid WEB_O
   assert.deepEqual(parsed.webOrigins, ['https://vigyl.dev', 'https://port.test:8443']);
   assert.equal(warnings.length, 1);
   assert.ok(String(warnings[0]?.[0]).includes('Ignoring 8 invalid WEB_ORIGINS entries'));
+});
+
+// Enterprise (Month 6 Day 6): optional, offered only with its monthly price.
+const enterpriseConfig = loadConfig({ ...baseEnv,
+  STRIPE_PRICE_ENTERPRISE: 'price_enterprise', STRIPE_PRICE_ENTERPRISE_ANNUAL: 'price_enterprise_year' });
+const enterpriseMonthlyOnly = loadConfig({ ...baseEnv, STRIPE_PRICE_ENTERPRISE: 'price_enterprise' });
+const keyFor = (id: string) => deriveKey(config.licenseKeySecret, id);
+
+test('config: Enterprise prices are optional, annual needs monthly, and every price id must differ', () => {
+  assert.equal(config.stripePriceEnterprise, undefined);
+  assert.equal(config.stripePriceEnterpriseAnnual, undefined);
+  assert.equal(enterpriseConfig.stripePriceEnterprise, 'price_enterprise');
+  assert.equal(enterpriseConfig.stripePriceEnterpriseAnnual, 'price_enterprise_year');
+  assert.equal(loadConfig({ ...baseEnv, STRIPE_PRICE_ENTERPRISE: ' ' }).stripePriceEnterprise, undefined);
+  assert.throws(() => loadConfig({ ...baseEnv, STRIPE_PRICE_ENTERPRISE_ANNUAL: 'price_enterprise_year' }),
+    /STRIPE_PRICE_ENTERPRISE_ANNUAL needs STRIPE_PRICE_ENTERPRISE/);
+  for (const duplicate of [{ STRIPE_PRICE_ENTERPRISE: 'price_pro' }, { STRIPE_PRICE_ENTERPRISE: 'price_team' },
+    { STRIPE_PRICE_ENTERPRISE: 'price_x', STRIPE_PRICE_ENTERPRISE_ANNUAL: 'price_x' },
+    { STRIPE_PRICE_TEAM_ANNUAL: 'price_y', STRIPE_PRICE_ENTERPRISE: 'price_e', STRIPE_PRICE_ENTERPRISE_ANNUAL: 'price_y' },
+    { STRIPE_PRICE_PRO_ANNUAL: 'price_z', STRIPE_PRICE_ENTERPRISE: 'price_z' }]) {
+    assert.throws(() => loadConfig({ ...baseEnv, ...duplicate }), /different price id/);
+  }
+  assert.deepEqual(planForPrice(enterpriseConfig, 'price_enterprise'), { plan: 'enterprise', billing: 'monthly' });
+  assert.deepEqual(planForPrice(enterpriseConfig, 'price_enterprise_year'), { plan: 'enterprise', billing: 'annual' });
+  assert.deepEqual(planForPrice(enterpriseConfig, 'price_team'), { plan: 'team', billing: 'monthly' });
+  assert.equal(planForPrice(config, 'price_enterprise'), undefined);
+});
+
+test('Enterprise JSON and form checkout use its price ids and metadata, monthly and annual', async t => {
+  const h = await setup(t, enterpriseConfig);
+  const email = 'owner@example.test';
+  for (const [billing, price, metadata] of [
+    ['monthly', 'price_enterprise', { plan: 'enterprise' }],
+    ['annual', 'price_enterprise_year', { plan: 'enterprise', billing: 'annual' }],
+  ] as const) {
+    const expected = sessionParams('enterprise', price, email, metadata);
+    assert.deepEqual(await h.request('/checkout', 'POST', JSON.stringify({ plan: 'enterprise', email, billing })),
+      { status: 200, body: { url: 'https://checkout.example.test/session' } });
+    assert.deepEqual(h.checkouts.at(-1), expected);
+    const response = await postBillingForm(h.url, { plan: 'enterprise', billing, email });
+    assert.equal(response.status, 303);
+    assert.deepEqual(h.checkouts.at(-1), expected);
+  }
+  // No billing field (the mobile app) is monthly, exactly as for PRO and TEAM.
+  await h.request('/checkout', 'POST', JSON.stringify({ plan: 'enterprise', email }));
+  assert.deepEqual(h.checkouts.at(-1), sessionParams('enterprise', 'price_enterprise', email, { plan: 'enterprise' }));
+  assert.equal(h.priceRetrievals.length, 0);
+});
+
+test('Enterprise checkout is a 400 with no Stripe call when it is not configured', async t => {
+  const h = await setup(t);
+  for (const billing of ['monthly', 'annual', undefined]) {
+    assert.deepEqual(await h.request('/checkout', 'POST',
+      JSON.stringify({ plan: 'enterprise', email: 'owner@example.test', billing })),
+    { status: 400, body: { error: 'This plan is not available' } });
+  }
+  const response = await postBillingForm(h.url, { plan: 'enterprise', email: 'unique-enterprise@example.test' });
+  assertHtml(response, 400);
+  const body = await response.text();
+  assert.ok(body.includes('This plan is not available.'));
+  assert.ok(!body.includes('unique-enterprise'));
+  assert.ok(!body.includes('ENTERPRISE'));
+  assert.equal(h.checkouts.length, 0);
+  assert.equal(h.priceRetrievals.length, 0);
+  // Monthly only: annual Enterprise is refused like any plan without an annual price.
+  const monthly = await setup(t, enterpriseMonthlyOnly);
+  assert.deepEqual(await monthly.request('/checkout', 'POST',
+    JSON.stringify({ plan: 'enterprise', email: 'owner@example.test', billing: 'annual' })),
+  { status: 400, body: { error: 'Annual billing is not available for this plan' } });
+  assert.equal(monthly.checkouts.length, 0);
+});
+
+test('an Enterprise subscription issues enterprise with unlimited seats, and its email promises support only', async t => {
+  const h = await setup(t, enterpriseConfig);
+  h.setSubscription(subscription('price_enterprise', 1, 'active', periodEnd));
+  assert.deepEqual(await h.issue('evt_enterprise', checkout({ metadata: { plan: 'enterprise' } })), ok);
+  assert.equal(h.row()?.plan, 'enterprise');
+  assert.equal(h.row()?.seats, 0);
+  assert.deepEqual(await h.validate(key), { status: 200,
+    body: { valid: true, plan: 'enterprise', seats: null, validUntil: new Date(periodEnd * 1000).toISOString() } });
+  assert.equal(h.mails.length, 1);
+  const mail = h.mails[0]!;
+  assert.equal(mail.subject, 'Your Vigyl ENTERPRISE license key');
+  const lines = mail.text.split(String.fromCharCode(10));
+  assert.ok(lines.includes('  ' + key));
+  assert.ok(lines.includes('  vigyl license activate ' + key));
+  assert.ok(lines.includes('Priority email support: reply to this email.'));
+  // The key is random text; check every other word of the email.
+  const words = mail.text.split(key).join('');
+  assert.ok(!words.includes('SLA'));
+  assert.ok(!/uptime/i.test(words));
+  assert.ok(!words.includes('99'));
+  // Metadata saying TEAM cannot turn an Enterprise price into TEAM either.
+  h.setSubscription(subscription('price_enterprise_year', 1, 'active', yearEnd));
+  assert.deepEqual(await h.issue('evt_enterprise_year', checkout({ metadata: { plan: 'team', billing: 'annual' } })), ok);
+  assert.equal(h.row()?.plan, 'enterprise');
+  assert.equal(h.row()?.seats, 0);
+  assert.equal(h.row()?.valid_until, new Date(yearEnd * 1000).toISOString());
+});
+
+test('PRO and TEAM emails have no priority support line', async t => {
+  const h = await setup(t, enterpriseConfig);
+  assert.deepEqual(await h.issue(), ok);
+  assert.ok(!h.mails[0]!.text.includes('Priority'));
+});
+
+test('tampered metadata saying enterprise on a TEAM price stays TEAM with ten seats', async t => {
+  const h = await setup(t, enterpriseConfig);
+  h.setSubscription(subscription('price_team', 1, 'active', periodEnd));
+  assert.deepEqual(await h.issue('evt_tampered_enterprise', checkout({ metadata: { plan: 'enterprise' } })), ok);
+  assert.equal(h.row()?.plan, 'team');
+  assert.equal(h.row()?.seats, 10);
+  assert.equal(((await h.validate(key)).body as { seats: unknown }).seats, 10);
+  assert.ok(!h.mails[0]!.text.includes('Priority'));
+  // Without Enterprise configured, its price id is unknown and issues nothing.
+  const plain = await setup(t);
+  plain.setSubscription(subscription('price_enterprise', 1, 'active', periodEnd));
+  assert.deepEqual(await plain.issue('evt_unconfigured_enterprise', checkout({ metadata: { plan: 'enterprise' } })), ok);
+  assert.equal(plain.count('licenses'), 0);
+});
+
+test('a TEAM subscription moved to the Enterprise price becomes enterprise, and back', async t => {
+  const h = await setup(t, enterpriseConfig);
+  h.setSubscription(subscription('price_team', 1, 'active', periodEnd));
+  await h.issue('evt_team', checkout({ metadata: { plan: 'team' } }));
+  assert.deepEqual(await h.deliver('evt_up', 'customer.subscription.updated',
+    subscription('price_enterprise', 1, 'active', nextEnd)), ok);
+  assert.equal(h.row()?.plan, 'enterprise');
+  assert.equal(h.row()?.seats, 0);
+  assert.equal(((await h.validate(key)).body as { seats: unknown }).seats, null);
+  assert.deepEqual(await h.deliver('evt_down', 'customer.subscription.updated',
+    subscription('price_team', 1, 'active', nextEnd)), ok);
+  assert.equal(h.row()?.plan, 'team');
+  assert.equal(h.row()?.seats, 10);
+});
+
+test('/license/validate shapes for PRO, TEAM and Enterprise', async t => {
+  const h = await setup(t, enterpriseConfig);
+  const until = new Date(periodEnd * 1000).toISOString();
+  for (const [id, price, quantity] of [['sub_pro', 'price_pro', 2], ['sub_team', 'price_team', 1],
+    ['sub_enterprise', 'price_enterprise', 5]] as const) {
+    h.setSubscription(subscription(price, quantity, 'active', periodEnd));
+    assert.deepEqual(await h.issue('evt_' + id, checkout({ subscription: id })), ok);
+  }
+  h.db.prepare('UPDATE licenses SET team_id = ? WHERE subscription_id = ?').run('team_fixture', 'sub_enterprise');
+  assert.deepEqual(await h.validate(keyFor('sub_pro')),
+    { status: 200, body: { valid: true, plan: 'pro', validUntil: until, seats: 2 } });
+  assert.deepEqual(await h.validate(keyFor('sub_team')),
+    { status: 200, body: { valid: true, plan: 'team', validUntil: until, seats: 10 } });
+  assert.deepEqual(await h.validate(keyFor('sub_enterprise')),
+    { status: 200, body: { valid: true, plan: 'enterprise', validUntil: until, seats: null, teamId: 'team_fixture' } });
+  // The PRO reply is byte for byte what it was before Enterprise existed.
+  const raw = await (await fetch(h.url + '/license/validate', { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: keyFor('sub_pro') }) })).text();
+  assert.equal(raw, JSON.stringify({ valid: true, plan: 'pro', validUntil: until, seats: 2 }));
+  h.db.prepare('UPDATE licenses SET active = 0 WHERE subscription_id = ?').run('sub_enterprise');
+  assert.deepEqual(await h.validate(keyFor('sub_enterprise')), invalid);
+});
+
+test('pricing shows the Enterprise card with its Stripe prices only when configured', async t => {
+  const plain = await setup(t);
+  const without = await (await fetch(plain.url + '/pricing')).text();
+  assert.ok(!without.includes('ENTERPRISE'));
+  assert.ok(!without.includes('value="enterprise"'));
+  assert.deepEqual(plain.priceRetrievals, ['price_pro', 'price_team']);
+
+  const h = await setup(t, enterpriseConfig);
+  const body = await (await fetch(h.url + '/pricing')).text();
+  const start = body.indexOf('<h2>ENTERPRISE</h2>');
+  assert.ok(start > 0);
+  const card = body.slice(start, body.indexOf('</section>', start));
+  for (const text of ['USD 123.00 / month', 'Annual: USD 456.00 / year', '<li>Unlimited commands</li>',
+    '<li>Unlimited seats</li>', '<li>Team invites</li>', '<li>Priority email support</li>',
+    '<input type="hidden" name="plan" value="enterprise">', 'Choose ENTERPRISE',
+    '<input type="radio" name="billing" value="annual">']) {
+    assert.ok(card.includes(text), text);
+  }
+  assert.ok(!body.includes('SLA'));
+  assert.ok(!/uptime/i.test(body));
+  assert.ok(!body.includes('99'));
+  assert.deepEqual(h.priceRetrievals.slice().sort(), ['price_enterprise', 'price_enterprise_year', 'price_pro', 'price_team']);
+
+  const monthly = await setup(t, enterpriseMonthlyOnly);
+  const monthlyBody = await (await fetch(monthly.url + '/pricing')).text();
+  const monthlyCard = monthlyBody.slice(monthlyBody.indexOf('<h2>ENTERPRISE</h2>'));
+  assert.ok(monthlyCard.includes('USD 123.00 / month'));
+  assert.ok(!monthlyCard.includes('Annual:'));
+  assert.ok(!monthlyCard.includes('name="billing"'));
+  // A failed price read falls back like the other plans.
+  const failing = await setup(t, enterpriseConfig);
+  failing.flags.failPrices = true;
+  assert.equal((await (await fetch(failing.url + '/pricing')).text()).split('Price shown at checkout').length, 5);
+});
+
+test('live round trip: the real daemon activates an Enterprise key with no seat or command limit', async t => {
+  const h = await setup(t, enterpriseConfig);
+  h.setSubscription(subscription('price_enterprise', 1, 'active', periodEnd));
+  assert.deepEqual(await h.issue('evt_live_enterprise', checkout({ metadata: { plan: 'enterprise' } })), ok);
+  const delivered = h.mails[0]?.text.split(String.fromCharCode(10)).find(line => line.startsWith('  vgl_'))?.trim();
+  assert.ok(delivered);
+  const stateDir = mkdtempSync(join(tmpdir(), 'vigyl-billing-enterprise-'));
+  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  const billing = new BillingManager({ stateDir, billingUrl: h.url, now: () => now });
+  await billing.init();
+  const activated = await billing.activateLicense(delivered);
+  assert.equal(activated.success, true, activated.message);
+  assert.equal(billing.getUsageSummary().plan, 'enterprise');
+  assert.equal(billing.getUsageSummary().limit, null);
+  assert.equal(billing.seatLimit(), null);
+  // The cached file reloads as Enterprise in a fresh manager, without asking the server.
+  const fresh = new BillingManager({ stateDir, billingUrl: 'http://127.0.0.1:1', now: () => now });
+  await fresh.init();
+  assert.equal(fresh.getUsageSummary().plan, 'enterprise');
+  assert.equal(fresh.seatLimit(), null);
 });
