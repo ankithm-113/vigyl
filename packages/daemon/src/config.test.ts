@@ -512,3 +512,55 @@ describe('webhooks block', () => {
     assert.deepEqual(getDefaultConfig(tmpDir)['webhooks'], { enabled: false, host: '127.0.0.1', port: 8474 });
   });
 });
+
+describe('analyze config (Month 7)', () => {
+  it('defaults to no extra paths and the watcher off', () => {
+    write(validConfig());
+    assert.deepEqual(loadConfig(configPath).analyze, {
+      paths: [],
+      watch: { enabled: false, files: [], max_alerts_per_minute: 3 },
+    });
+  });
+
+  it('reads the allow-list and watch files from the file, level defaulting to error', () => {
+    const log = path.join(tmpDir, 'app.log');
+    write({
+      ...validConfig(),
+      analyze: { paths: ['/var/log/app'], watch: { enabled: true, files: [{ path: log, name: 'app' }], max_alerts_per_minute: 5 } },
+    });
+    const analyze = loadConfig(configPath).analyze;
+    assert.deepEqual(analyze.paths, ['/var/log/app']);
+    assert.deepEqual(analyze.watch, { enabled: true, files: [{ path: log, name: 'app', level: 'error' }], max_alerts_per_minute: 5 });
+  });
+
+  it('is set in the file only: environment variables leave it at its defaults', () => {
+    write(validConfig());
+    process.env['VIGYL_WORKSPACE'] = tmpDir;
+    process.env['VIGYL_LOG_LEVEL'] = 'warn';
+    assert.deepEqual(loadConfig(configPath).analyze, {
+      paths: [],
+      watch: { enabled: false, files: [], max_alerts_per_minute: 3 },
+    });
+  });
+
+  it('refuses relative paths, unknown keys, a bad level and a zero alert limit', () => {
+    for (const analyze of [
+      { paths: ['logs/app.log'] },
+      { secret: true },
+      { watch: { enabled: true, files: [{ path: 'relative.log', name: 'x' }] } },
+      { watch: { files: [{ path: '/var/log/x.log', name: 'x', level: 'debug' }] } },
+      { watch: { max_alerts_per_minute: 0 } },
+    ]) {
+      resetConfig();
+      write({ ...validConfig(), analyze });
+      assert.throws(() => loadConfig(configPath), ConfigError, JSON.stringify(analyze));
+    }
+  });
+
+  it('is in the init skeleton, watcher off', () => {
+    assert.deepEqual(getDefaultConfig(tmpDir)['analyze'], {
+      paths: [],
+      watch: { enabled: false, files: [], max_alerts_per_minute: 3 },
+    });
+  });
+});

@@ -24,7 +24,7 @@ import type { Context } from 'grammy';
 import { logger } from './logger';
 import type { HealthAlert, HealthMetrics } from './health';
 import type { HistoryEntry } from './history';
-import type { CommandResult, DaemonStats, DaemonStatus } from './daemon';
+import type { AnalysisOutcome, CommandResult, DaemonStats, DaemonStatus } from './daemon';
 import type { McpTool } from './mcp-guy';
 import type { VigylDaemon } from './daemon';
 import type { StopReason } from './self-heal';
@@ -371,6 +371,12 @@ export function renderHistory(entries: readonly HistoryEntry[]): string {
   return clampMessage(lines.join(String.fromCharCode(10)));
 }
 
+/** A /analyze reply: the plain-text analysis, escaped, or why it was refused. */
+export function renderAnalysisOutcome(outcome: AnalysisOutcome): string {
+  if (outcome.status === 'analysis') return clampMessage(escapeHtml(outcome.text));
+  return clampMessage('⛔ ' + escapeHtml(outcome.message));
+}
+
 /** Plain-English gloss for a StopReason, so the user knows what to do next. */
 export function explainStopReason(reason: StopReason): string {
   switch (reason) {
@@ -642,6 +648,7 @@ export class TelegramInterface {
     this.installHealthAlerts();
     this.installHistoryCommands();
     this.installLogsCommand();
+    this.installAnalyzeCommand();
     this.installApprovalButtons();
     this.installNaturalLanguage();
     this.installErrorHandler();
@@ -817,6 +824,28 @@ export class TelegramInterface {
         await this.reportUnexpected(ctx, err);
       } finally {
         presenter.dispose();
+      }
+    });
+  }
+
+  /**
+   * /analyze <path or service> (Month 7). Behind installAuth like every other
+   * handler, so a chat that is not allowed never gets here. The daemon limits
+   * paths to the workspace and analyze.paths and runs nothing it suggests.
+   */
+  private installAnalyzeCommand(): void {
+    this.bot.command('analyze', async (ctx) => {
+      const argument = ctx.match.trim();
+      if (argument === '') {
+        await ctx.reply('Usage: /analyze <file path or service name>');
+        return;
+      }
+      await ctx.reply('🔎 Reading the logs...').catch(() => undefined);
+      try {
+        const outcome = await this.daemon.analyze(argument, { owner: ctx.chat.id });
+        await ctx.reply(renderAnalysisOutcome(outcome), { parse_mode: 'HTML' });
+      } catch (err) {
+        await this.reportUnexpected(ctx, err);
       }
     });
   }
@@ -1084,6 +1113,7 @@ const HELP = `<b>Vigyl command reference</b>
 /repeat — run the last one again
 /logs — full output of your last command
 /logs &lt;id&gt; — a specific command
+/analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
 
 Anything destructive shows Approve / Deny buttons.
 If a build fails, I will try to fix it and run it again.`;

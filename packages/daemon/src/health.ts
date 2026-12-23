@@ -359,6 +359,11 @@ export class HealthMonitor {
     return this.subscribers.has(chatId);
   }
 
+  /** The chats that opted in, for other alerts that share this path (the log watcher). */
+  get subscribedChatIds(): number[] {
+    return [...this.subscribers];
+  }
+
   start(): void {
     if (this.timer !== undefined) return;
     const intervalMs = Math.max(1_000, this.options.intervalSeconds * 1_000);

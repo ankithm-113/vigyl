@@ -136,6 +136,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         daemon.onSelfHeal((event) => {
           void candidate.notify(selfHealNotice(event)).catch(() => undefined);
         });
+        // Log watcher alerts (Month 7, analyze.watch): the same channel.
+        daemon.onLogAlert((alert) => {
+          void candidate.notify(':rotating_light: ' + alert.message).catch(() => undefined);
+        });
       }
     } catch (err) {
       await candidate.stop().catch(() => undefined);

@@ -40,7 +40,7 @@
  */
 import { logger, redactSecrets } from './logger';
 import { explainStopReason, progressBar } from './bot';
-import type { CommandResult, ApprovalRequiredResult, SelfHealEvent, VigylDaemon } from './daemon';
+import type { AnalysisOutcome, CommandResult, ApprovalRequiredResult, SelfHealEvent, VigylDaemon } from './daemon';
 import type { SlackConfig } from './config';
 
 // ---------------------------------------------------------------------------
@@ -97,8 +97,21 @@ export function slackOptionsFromConfig(slack: SlackConfig): SlackInterfaceOption
   };
 }
 
-/** The three daemon calls this interface makes, and no others. */
-export type SlackDaemon = Pick<VigylDaemon, 'handleCommand' | 'approve' | 'deny'>;
+/** The daemon calls this interface makes, and no others. analyze is optional (Month 7). */
+export type SlackDaemon = Pick<VigylDaemon, 'handleCommand' | 'approve' | 'deny'> & Partial<Pick<VigylDaemon, 'analyze'>>;
+
+/**
+ * The argument of an explicit "/analyze <x>", or undefined when the command is
+ * anything else. An exact first word, never a guess from free text. In a DM
+ * Slack's own client claims a leading "/", so there it is sent as
+ * "!vigyl /analyze <x>".
+ */
+export function analyzeArgument(command: string): string | undefined {
+  const trimmed = command.trim();
+  const first = trimmed.split(' ')[0] ?? '';
+  if (first.toLowerCase() !== '/analyze') return undefined;
+  return trimmed.slice(first.length).trim();
+}
 
 export interface SlackBlock {
   type: string;
@@ -451,6 +464,23 @@ export function renderApprovalRequest(
     },
   ];
   return { text: 'Vigyl: a command needs approval', blocks };
+}
+
+/**
+ * A /analyze reply. The analysis is a code block kept from its START (the
+ * summary comes first), sanitized, escaped and fence-proof like any output.
+ */
+export function renderSlackAnalysis(outcome: AnalysisOutcome): RenderedSlackMessage {
+  if (outcome.status === 'refused') {
+    return { text: 'Vigyl: log analysis refused', blocks: [section(`:no_entry: ${inlineText(outcome.message, 500)}`)] };
+  }
+  const inner = SLACK_OUTPUT_BUDGET - (FENCE.length * 2 + 2);
+  let body = neutraliseFences(escapeMrkdwn(sanitizeOutput(outcome.text).trim()));
+  if (body.length > inner) body = body.slice(0, inner - 2) + ELLIPSIS;
+  return {
+    text: 'Vigyl: log analysis',
+    blocks: [section(':mag: *Log analysis*'), section(FENCE + NL + body + NL + FENCE)],
+  };
 }
 
 /** Turn a CommandResult into a Slack message. Pure; no Slack calls. */
@@ -965,6 +995,12 @@ export class SlackInterface {
       return;
     }
 
+    const toAnalyze = analyzeArgument(command);
+    if (toAnalyze !== undefined) {
+      await this.runAnalysis(web, channel, threadTs, ownerKey, toAnalyze);
+      return;
+    }
+
     const presenter = this.newPresenter(web, channel, threadTs);
     await presenter.open(':hourglass_flowing_sand: Working on it...');
     try {
@@ -973,6 +1009,33 @@ export class SlackInterface {
       });
       await presenter.close();
       await this.deliver(result, presenter, { channel, threadTs, userId, ownerKey });
+    } catch (err) {
+      await presenter.close();
+      await this.reportUnexpected(presenter, err);
+    } finally {
+      this.presenters.delete(presenter);
+    }
+  }
+
+  /** /analyze from an allowed user in an allowed channel (checked by the caller). */
+  private async runAnalysis(
+    web: SlackWebClientLike,
+    channel: string,
+    threadTs: string,
+    ownerKey: string,
+    argument: string,
+  ): Promise<void> {
+    const analyze = this.daemon.analyze?.bind(this.daemon);
+    if (analyze === undefined) {
+      await web.chat.postMessage({ channel, thread_ts: threadTs, text: 'Log analysis is not available on this server.' }).catch(() => undefined);
+      return;
+    }
+    const presenter = this.newPresenter(web, channel, threadTs);
+    await presenter.open(':mag: Reading the logs...');
+    try {
+      const outcome = await analyze(argument, { owner: ownerKey, onProgress: (line) => presenter.push(line) });
+      await presenter.close();
+      await presenter.finish(renderSlackAnalysis(outcome));
     } catch (err) {
       await presenter.close();
       await this.reportUnexpected(presenter, err);
