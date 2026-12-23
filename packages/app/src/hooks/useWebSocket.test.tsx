@@ -6,7 +6,7 @@ import { useWebSocket } from './useWebSocket';
 function fakeController(): jest.Mocked<ConnectionController> {
   return {
     send: jest.fn(), approve: jest.fn(), deny: jest.fn(), dispose: jest.fn(),
-    serverInfo: jest.fn(),
+    serverInfo: jest.fn(), oncall: jest.fn(), addShift: jest.fn(), removeShift: jest.fn(),
     team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
     billing: { billing: jest.fn() },
   } as jest.Mocked<ConnectionController>;
@@ -67,6 +67,29 @@ test('server info follows the live controller and rejects after disposal', async
   await unmount();
   await expect(serverInfo()).rejects.toThrow('Not connected');
   expect(controller.serverInfo).toHaveBeenCalledTimes(1);
+});
+
+test('on-call methods forward the selected device and shift and reject after disposal', async () => {
+  const controller = fakeController();
+  const { result, unmount } = await renderHook(() => useWebSocket(() => controller));
+  const { oncall, addShift, removeShift } = result.current;
+  const snapshot = { status: 'oncall' as const, current: null, upcoming: [], isAdmin: true, members: [] };
+  controller.oncall.mockResolvedValue(snapshot);
+  controller.addShift.mockResolvedValue(snapshot);
+  controller.removeShift.mockResolvedValue(snapshot);
+  const device = 'a'.repeat(24);
+  const id = 'sh_' + 'b'.repeat(12);
+  const start = '2027-01-01T00:00:00Z';
+  const end = '2027-01-02T00:00:00Z';
+  await expect(oncall()).resolves.toBe(snapshot);
+  await expect(addShift(device, start, end)).resolves.toBe(snapshot);
+  await expect(removeShift(id)).resolves.toBe(snapshot);
+  expect(controller.addShift).toHaveBeenCalledWith(device, start, end);
+  expect(controller.removeShift).toHaveBeenCalledWith(id);
+  await unmount();
+  await expect(oncall()).rejects.toThrow('Not connected');
+  await expect(addShift(device, start, end)).rejects.toThrow('Not connected');
+  await expect(removeShift(id)).rejects.toThrow('Not connected');
 });
 
 test('team actions go to the live controller, and reject once it is gone', async () => {

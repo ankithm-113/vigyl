@@ -230,13 +230,17 @@ test('TEAM is a Servers stack route, not a fifth bottom tab', async () => {
     invite: jest.fn(),
     removeMember: jest.fn(),
   };
-  await render(<Navigation actions={{ send: jest.fn(), approve: jest.fn(), deny: jest.fn() }} team={team} />);
+  const oncall = jest.fn().mockResolvedValue({ status: 'oncall', current: null, upcoming: [], members: [], isAdmin: false });
+  await render(<Navigation actions={{ send: jest.fn(), approve: jest.fn(), deny: jest.fn(), oncall }} team={team} />);
   expect(screen.getAllByTestId(/^tab-/).map(tab => tab.props.testID)).toEqual(['tab-cmd', 'tab-agents', 'tab-history', 'tab-servers']);
   await fireEvent.press(screen.getByTestId('tab-servers'));
   await fireEvent.press(await screen.findByRole('button', { name: 'TEAM' }));
   expect(await screen.findByRole('header', { name: 'TEAM' })).toBeTruthy();
   expect(await screen.findByText('1 / 3')).toBeTruthy();
   expect(team.team).toHaveBeenCalledTimes(1);
+  await fireEvent.press(screen.getByRole('button', { name: 'ON CALL' }));
+  expect(await screen.findByText('Nobody is on call')).toBeTruthy();
+  expect(oncall).toHaveBeenCalledTimes(1);
   expect(screen.getAllByTestId(/^tab-/).map(tab => tab.props.testID)).toEqual(['tab-cmd', 'tab-agents', 'tab-history', 'tab-servers']);
 });
 

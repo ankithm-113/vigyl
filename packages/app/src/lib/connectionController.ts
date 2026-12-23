@@ -1,7 +1,10 @@
 import type { DeviceCredentials } from './auth';
 import type { Workspace } from './storage';
-import type { BeforeSend, SentRequest, TerminalEvent, VIGYLWSClient } from './wsClient';
+import type { BeforeSend, OnCallApproval, SentRequest, TerminalEvent, VIGYLWSClient } from './wsClient';
 import { parseInvite, parseTeamSnapshot, TeamRequestError, type TeamActions } from './teamProtocol';
+import {
+  addShiftCommand, onCallCommand, removeShiftCommand, parseOnCallSnapshot, OnCallRequestError, type OnCallActions,
+} from './oncallProtocol';
 import { parseServerInfo, ServerInfoRequestError, type ServerInfoActions } from './serverInfo';
 import { parseBillingStatus, type BillingActions } from './billing';
 import type { PaywallState } from '../stores/paywallStore';
@@ -57,7 +60,7 @@ export interface ControllerDeps {
   paywall?: Store<PaywallState>;
 }
 
-export interface ConnectionController extends ServerInfoActions {
+export interface ConnectionController extends ServerInfoActions, OnCallActions {
   /** Send a command. Returns its request id. Throws if not connected. */
   send(text: string): string;
   approve(entryId: string, approvalId: string): string;
@@ -192,9 +195,20 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       }
     });
     c.on('hitl_request', (event) => {
-      if (!mine() || panelRequests.has(event.id)) return;
+      if (!mine()) return;
       const p = event.payload;
-      commands().markAwaitingApproval(event.id, {
+      let entryId = event.id;
+      let attribution: OnCallApproval = {};
+      if (p.onCall) {
+        // The requester sent the command. Give this phone a separate entry
+        // so a replay cannot reopen a decision or overwrite a local request.
+        attribution = { onCall: true, requestedBy: p.requestedBy };
+        entryId = 'oncall:' + p.approvalId;
+        if (commands().commands.some(entry => entry.id === entryId)) return;
+        commands().addCommand('On call · ' + p.requestedBy, entryId);
+      } else if (panelRequests.has(event.id)) return;
+      commands().markAwaitingApproval(entryId, {
+        ...attribution,
         approvalId: p.approvalId ?? '',
         message: p.message ?? '',
         reasons: p.reasons ?? [],
@@ -312,6 +326,10 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     return parsed;
   }
 
+  async function schedule(command: string) {
+    return expect(await panelRequest(command), parseOnCallSnapshot, OnCallRequestError);
+  }
+
   const team: TeamActions = {
     team: async () => expect(await panelRequest('/team'), parseTeamSnapshot),
     invite: async () => expect(await panelRequest('/invite'), parseInvite),
@@ -342,6 +360,9 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     approve: (entryId, approvalId) => decide('approve', entryId, approvalId),
     deny: (entryId, approvalId) => decide('deny', entryId, approvalId),
     team,
+    oncall: () => schedule(onCallCommand()),
+    addShift: async (deviceId, start, end) => schedule(addShiftCommand(deviceId, start, end, connection().serverNow())),
+    removeShift: async id => schedule(removeShiftCommand(id)),
     serverInfo: async () => expect(await panelRequest('/server'), parseServerInfo, ServerInfoRequestError),
     billing,
     dispose() {

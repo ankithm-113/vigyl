@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import type { OnCallApproval } from '../lib/wsClient';
 import type { ServerEvent } from '@vigylx/daemon';
 
 export const MAX_COMMANDS = 50;
@@ -25,7 +26,7 @@ function mergeResultOutput(previous: string[], output: string | undefined): stri
 }
 
 export type ApprovalMetadata = Required<Pick<ServerEvent['payload'], 'approvalId' | 'message' | 'reasons'>> &
-  Pick<ServerEvent['payload'], 'expiresAt' | 'command'>;
+  Pick<ServerEvent['payload'], 'expiresAt' | 'command'> & OnCallApproval;
 export type ApprovalDecision = 'approved' | 'denied';
 
 export interface CommandEntry {

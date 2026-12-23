@@ -14,14 +14,19 @@ function lastSeen(value?: string): string {
   return Math.floor(minutes / 1440) + 'd ago';
 }
 
-export function TeamScreen({ team }: { team?: TeamActions }) {
+interface TeamProps {
+  team?: TeamActions;
+  openOnCall?: () => void;
+}
+
+export function TeamScreen(props: TeamProps) {
   const activeId = useWorkspaceStore(s => s.activeId);
   // TeamActions follows the active server; never carry one server's rows or
   // invite into another server's screen.
-  return <TeamDetails key={activeId} team={team} />;
+  return <TeamDetails key={activeId} {...props} />;
 }
 
-function TeamDetails({ team }: { team?: TeamActions }) {
+function TeamDetails({ team, openOnCall }: TeamProps) {
   const [snapshot, setSnapshot] = useState<TeamSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,6 +116,11 @@ function TeamDetails({ team }: { team?: TeamActions }) {
           </Pressable>
         )}
       </View>
+      {openOnCall && (
+        <Pressable accessibilityRole="button" onPress={openOnCall} style={styles.secondary}>
+          <Text style={styles.secondaryText}>ON CALL</Text>
+        </Pressable>
+      )}
       {busy && <Text style={styles.muted}>LOADING...</Text>}
       {(!team || error) && <Text accessibilityRole="alert" style={styles.error}>{team ? error : notConnected}</Text>}
       {team && snapshot && (
