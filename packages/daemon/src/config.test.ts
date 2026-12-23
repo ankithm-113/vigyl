@@ -569,7 +569,7 @@ describe('analyze config (Month 7)', () => {
 describe('metrics config (Month 7)', () => {
   const DEFAULTS = [
     { name: 'CPU', query: 'avg:system.cpu.user{*}', unit: '%', warn: 80, critical: 95, lower_is_worse: false },
-    { name: 'Memory', query: 'avg:system.mem.pct_usable{*}', unit: '%', warn: 20, critical: 10, lower_is_worse: true },
+    { name: 'Memory', query: 'avg:system.mem.pct_usable{*} * 100', unit: '%', warn: 20, critical: 10, lower_is_worse: true },
     { name: 'Load', query: 'avg:system.load.1{*}', unit: '', warn: 4, critical: 8, lower_is_worse: false },
   ];
 

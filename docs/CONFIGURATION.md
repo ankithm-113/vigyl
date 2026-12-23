@@ -115,7 +115,7 @@ variables always beat `.env`.
       "cache_seconds": 60,            // one snapshot shared by every device for this long (10-3600)
       "queries": [                    // 1-8; these three are the default
         { "name": "CPU", "query": "avg:system.cpu.user{*}", "unit": "%", "warn": 80, "critical": 95 },
-        { "name": "Memory", "query": "avg:system.mem.pct_usable{*}", "unit": "%", "warn": 20, "critical": 10, "lower_is_worse": true },
+        { "name": "Memory", "query": "avg:system.mem.pct_usable{*} * 100", "unit": "%", "warn": 20, "critical": 10, "lower_is_worse": true },
         { "name": "Load", "query": "avg:system.load.1{*}", "unit": "", "warn": 4, "critical": 8 }
       ]
     }

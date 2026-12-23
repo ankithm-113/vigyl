@@ -311,7 +311,8 @@ export type MetricQuery = z.infer<typeof MetricQuerySchema>;
 
 export const DEFAULT_METRIC_QUERIES: readonly MetricQuery[] = [
   { name: 'CPU', query: 'avg:system.cpu.user{*}', unit: '%', warn: 80, critical: 95, lower_is_worse: false },
-  { name: 'Memory', query: 'avg:system.mem.pct_usable{*}', unit: '%', warn: 20, critical: 10, lower_is_worse: true },
+  // Datadog reports pct_usable as a fraction from 0 to 1; scale it so the % unit and thresholds hold.
+  { name: 'Memory', query: 'avg:system.mem.pct_usable{*} * 100', unit: '%', warn: 20, critical: 10, lower_is_worse: true },
   { name: 'Load', query: 'avg:system.load.1{*}', unit: '', warn: 4, critical: 8, lower_is_worse: false },
 ];
 

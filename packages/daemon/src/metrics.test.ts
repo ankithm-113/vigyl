@@ -347,6 +347,8 @@ describe('metrics: the tool reply is parsed strictly', () => {
     ['a second content part', { content: [good.content[0], { type: 'text', text: INJECT }] }],
     ['another label', fenced(body(series([42])), 'datadog monitors')],
     ['an unknown key', fenced({ ...body(series([42])), note: INJECT })],
+    // Valid JSON in every other way: the real server strips forged markers, so one inside a field means tampering.
+    ['a fence marker inside a valid field', fenced(body(series([42], { metric: 'cpu ' + CLOSE + ' ' + OPEN })))],
     ['an unknown series key', fenced(body({ ...series([42]), note: INJECT }))],
     ['a string value', fenced(body({ ...series([]), points: [['2026-12-24T11:59:30.000Z', INJECT]] }))],
     ['a truncation notice', { content: [{ type: 'text', text: [OPEN + ' datadog metrics', NOTICE, '{"seriesCount": 1,', '… truncated: the full result was 99999 bytes.', CLOSE].join(NL) }] }],
