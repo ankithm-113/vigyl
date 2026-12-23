@@ -84,7 +84,7 @@ test('the docs state the approval, webhook, terminal and plan limits', () => {
   function feature(slug: string) {
     return JSON.stringify(pages.find(page => page.slug === slug)).toLowerCase();
   }
-  assert.match(feature('approvals'), /approvals cannot be bypassed/);
+  assert.match(feature('approvals'), /no flag or setting that skips approvals.*one deliberate exception is a webhook you set to allow-destructive/);
   for (const term of ['allow-destructive on', 'x-vigyl-signature', 'x-vigyl-timestamp', 'timestamp.body', 'off by default']) {
     assert.ok(feature('webhooks').includes(term), term);
   }
