@@ -50,7 +50,7 @@ import { resolveLlm, type VigylConfig } from './config';
 import { BillingManager } from './billing';
 import type { DaemonServerFacts } from './server-identity';
 
-export const DAEMON_VERSION = '0.5.0';
+export const DAEMON_VERSION = '0.6.0';
 
 export type CommandStatus =
   | 'completed'

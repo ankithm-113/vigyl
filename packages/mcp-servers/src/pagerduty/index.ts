@@ -35,7 +35,7 @@ type RegisterTool = (
 type Env = Record<string, string | undefined>;
 
 const SERVER_NAME = 'vigyl-pagerduty';
-const VERSION = '0.5.0';
+const VERSION = '0.6.0';
 const NL = String.fromCharCode(10);
 
 /** The only hosts the token is ever sent to. */
