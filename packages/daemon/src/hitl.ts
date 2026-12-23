@@ -25,8 +25,23 @@ import { logger } from './logger';
 import type { SecurityLayer } from './security';
 import type { ParsedCommand } from './supervisor';
 
-/** Who requested an approval — a Telegram chat id, in practice. */
+/**
+ * Who requested an approval: a Telegram chat id (a number), a WebSocket device
+ * id (the bare id string), or a prefixed key ('slack:...', 'dashboard:local',
+ * 'webhook:...'). Device ids cannot contain ':', so the kinds never collide.
+ */
 export type ApprovalOwner = string | number;
+
+/**
+ * Someone besides the requester who may approve or deny (Month 7: the device
+ * on call). Checked when it acts, not only when the approval is made, so a
+ * device removed from the team in the meantime cannot claim it.
+ */
+export interface ApprovalDelegate {
+  owner: ApprovalOwner;
+  /** False (or throwing) means this delegate may no longer act. */
+  stillAllowed?: () => boolean;
+}
 
 /**
  * What is waiting for a yes.
@@ -43,6 +58,8 @@ export interface PendingApproval<TSubject = ParsedCommand> {
   requestedAt: number;
   expiresAt: number;
   owner?: ApprovalOwner;
+  /** Others who may claim it; only meaningful when there is an owner. */
+  delegates?: readonly ApprovalDelegate[];
 }
 
 export type ClaimFailure = 'unknown' | 'expired' | 'wrong_owner';
@@ -97,10 +114,18 @@ export class ApprovalStore<TSubject = ParsedCommand> {
     return this.pending.size;
   }
 
-  create(subject: TSubject, reasons: string[], owner?: ApprovalOwner): PendingApproval<TSubject> {
+  create(
+    subject: TSubject,
+    reasons: string[],
+    owner?: ApprovalOwner,
+    delegates: readonly ApprovalDelegate[] = [],
+  ): PendingApproval<TSubject> {
     this.expire();
 
     const now = Date.now();
+    // A delegate without an owner would mean nothing: an ownerless approval is
+    // already claimable by any caller, so delegates are kept only with one.
+    const others = owner === undefined ? [] : delegates.filter((d) => d.owner !== owner);
     const approval: PendingApproval<TSubject> = {
       id: randomUUID(),
       subject,
@@ -108,6 +133,7 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       requestedAt: now,
       expiresAt: now + this.timeoutMs,
       ...(owner === undefined ? {} : { owner }),
+      ...(others.length === 0 ? {} : { delegates: others.map((d) => ({ ...d })) }),
     };
 
     this.pending.set(approval.id, approval);
@@ -145,7 +171,8 @@ export class ApprovalStore<TSubject = ParsedCommand> {
 
     this.expire();
 
-    if (approval.owner !== undefined && owner !== undefined && approval.owner !== owner) {
+    const who = this.whoMayAct(approval, owner);
+    if (who === 'nobody') {
       logger.warn('Approval claimed by a different owner', {
         approvalId: id,
         expected: approval.owner,
@@ -154,8 +181,14 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       return { ok: false, failure: 'wrong_owner' };
     }
 
+    // Deleted before returning, whoever claimed it: the requester and the
+    // delegate race for one token, and the loser gets 'unknown'.
     this.pending.delete(id);
-    logger.info('Approval granted', { approvalId: id, command: this.describe(approval.subject) });
+    logger.info('Approval granted', {
+      approvalId: id,
+      command: this.describe(approval.subject),
+      ...(who === 'delegate' ? { by: 'delegate', delegate: owner } : {}),
+    });
     return { ok: true, approval };
   }
 
@@ -165,13 +198,36 @@ export class ApprovalStore<TSubject = ParsedCommand> {
 
     const approval = this.pending.get(id);
     if (approval === undefined) return false;
-    if (approval.owner !== undefined && owner !== undefined && approval.owner !== owner) {
-      return false;
-    }
+    const who = this.whoMayAct(approval, owner);
+    if (who === 'nobody') return false;
 
     this.pending.delete(id);
-    logger.info('Approval denied', { approvalId: id, command: this.describe(approval.subject) });
+    logger.info('Approval denied', {
+      approvalId: id,
+      command: this.describe(approval.subject),
+      ...(who === 'delegate' ? { by: 'delegate', delegate: owner } : {}),
+    });
     return true;
+  }
+
+  /**
+   * The requester, a delegate still allowed to act, or nobody. An approval
+   * with no owner, or a caller that names none (a local caller), keeps the
+   * old rule: anyone.
+   */
+  private whoMayAct(approval: PendingApproval<TSubject>, owner: ApprovalOwner | undefined): 'owner' | 'delegate' | 'nobody' {
+    if (approval.owner === undefined || owner === undefined || approval.owner === owner) return 'owner';
+    for (const delegate of approval.delegates ?? []) {
+      if (delegate.owner !== owner) continue;
+      let allowed = false;
+      try {
+        allowed = delegate.stillAllowed === undefined ? true : delegate.stillAllowed() === true;
+      } catch {
+        allowed = false;
+      }
+      if (allowed) return 'delegate';
+    }
+    return 'nobody';
   }
 
   /** Look without consuming. */

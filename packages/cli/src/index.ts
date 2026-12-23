@@ -201,6 +201,40 @@ team
     finish(await teamRemove(deviceId));
   });
 
+// On-call rotation (Month 7). The machine owner here, or an admin device over
+// the WebSocket, may change it; the device on call may approve teammates' requests.
+const oncall = program
+  .command('oncall')
+  .description('Show or change the on-call schedule');
+
+oncall
+  .command('list')
+  .description('Show who is on call now and every scheduled shift')
+  .action(async () => {
+    const { oncallList } = await import('./commands/oncall');
+    finish(await oncallList());
+  });
+
+oncall
+  .command('add')
+  .description('Schedule a shift for a team member (times in ISO 8601 with a zone)')
+  .argument('<deviceId>', 'the id from vigyl team status')
+  .argument('<start>', 'e.g. 2026-12-25T09:00:00Z')
+  .argument('<end>', 'e.g. 2026-12-26T09:00:00Z')
+  .action(async (deviceId: string, start: string, end: string) => {
+    const { oncallAdd } = await import('./commands/oncall');
+    finish(await oncallAdd(deviceId, start, end));
+  });
+
+oncall
+  .command('remove')
+  .description('Remove a shift')
+  .argument('<shiftId>', 'the id from vigyl oncall list')
+  .action(async (shiftId: string) => {
+    const { oncallRemove } = await import('./commands/oncall');
+    finish(await oncallRemove(shiftId));
+  });
+
 // `vigyl slack ...` — settings for the Slack interface. Tokens go to .env;
 // only the members in slack.allowed_user_ids can command.
 const slack = program

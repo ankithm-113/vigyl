@@ -252,6 +252,27 @@ export const AnalyzeConfigSchema = z
 
 export type AnalyzeConfig = z.infer<typeof AnalyzeConfigSchema>;
 
+/**
+ * PagerDuty escalation (Month 7). Off by default. The routing key is a secret
+ * and comes only from PAGERDUTY_ROUTING_KEY in .env: a routing_key in the
+ * config file is refused, so it never sits in vigyl.config.json. The events
+ * host is fixed in pagerduty-escalation.ts and is deliberately not a setting.
+ */
+export const EscalationConfigSchema = z
+  .object({
+    pagerduty: z
+      .object({
+        enabled: z.boolean().default(false),
+        max_per_hour: z.number().int().min(1).max(60).default(10),
+        routing_key: z.string().default(''),
+      })
+      .strict()
+      .prefault({}),
+  })
+  .strict();
+
+export type EscalationConfig = z.infer<typeof EscalationConfigSchema>;
+
 // Object prefaults are parsed so that omitted sections still receive every field default.
 export const VigylConfigSchema = z
   .object({
@@ -370,6 +391,8 @@ export const VigylConfigSchema = z
 
     analyze: AnalyzeConfigSchema.prefault({}),
 
+    escalation: EscalationConfigSchema.prefault({}),
+
     mcp_servers: z
       .array(
         z
@@ -486,6 +509,7 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'slack.allowed_user_ids': 'VIGYL_SLACK_ALLOWED_USER_IDS',
   'slack.allowed_channel_ids': 'VIGYL_SLACK_ALLOWED_CHANNEL_IDS',
   'slack.team_id': 'VIGYL_SLACK_TEAM_ID',
+  'escalation.pagerduty.routing_key': 'PAGERDUTY_ROUTING_KEY',
 };
 
 /**
@@ -603,6 +627,17 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   const dashboard = isRecord(base['dashboard']) ? { ...base['dashboard'] } : {};
   const slack = isRecord(base['slack']) ? { ...base['slack'] } : {};
   const webhooks = isRecord(base['webhooks']) ? { ...base['webhooks'] } : {};
+  const escalation = isRecord(base['escalation']) ? { ...base['escalation'] } : {};
+  const pagerduty = isRecord(escalation['pagerduty']) ? { ...escalation['pagerduty'] } : {};
+
+  // The routing key lets anyone who holds it page the on-call person, so it
+  // lives in .env only. A copy in the config file is refused, not ignored.
+  if ('routing_key' in pagerduty) {
+    throw new ConfigError(
+      'escalation.pagerduty.routing_key must not be in ' + CONFIG_FILENAME + '. ' +
+        'Remove it and put the key in .env as PAGERDUTY_ROUTING_KEY.',
+    );
+  }
 
   const workspace = process.env['VIGYL_WORKSPACE'];
   if (workspace !== undefined && workspace !== '') merged['workspace_root'] = workspace;
@@ -700,6 +735,11 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   if (Object.keys(slack).length > 0) merged['slack'] = slack;
   if (Object.keys(webhooks).length > 0) merged['webhooks'] = webhooks;
 
+  const routingKey = process.env['PAGERDUTY_ROUTING_KEY'];
+  if (routingKey !== undefined && routingKey.trim() !== '') pagerduty['routing_key'] = routingKey.trim();
+  if (Object.keys(pagerduty).length > 0) escalation['pagerduty'] = pagerduty;
+  if (Object.keys(escalation).length > 0) merged['escalation'] = escalation;
+
   return merged;
 }
 
@@ -716,6 +756,9 @@ function warnOnSuspiciousValues(config: VigylConfig): void {
   }
   if (config.provider === 'openai' && config.openai?.api_key.startsWith('sk-') === false) {
     logger.warn('openai.api_key does not look like an OpenAI key (expected sk-…).');
+  }
+  if (config.escalation.pagerduty.enabled && config.escalation.pagerduty.routing_key === '') {
+    logger.warn('escalation.pagerduty is enabled but PAGERDUTY_ROUTING_KEY is not set in .env; nothing will be sent.');
   }
   if (!/^\d+:/.test(config.telegram.bot_token)) {
     logger.warn('telegram.bot_token does not look like a BotFather token (expected 123456:ABC…).');
@@ -812,6 +855,8 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
     },
     webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
     analyze: { paths: [], watch: { enabled: false, files: [], max_alerts_per_minute: 3 } },
+    // The routing key is not written here: PAGERDUTY_ROUTING_KEY goes in .env.
+    escalation: { pagerduty: { enabled: false, max_per_hour: 10 } },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
     monitor: {
       enabled: true,

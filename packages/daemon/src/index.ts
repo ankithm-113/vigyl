@@ -47,6 +47,8 @@ export {
   type SlackConfig,
   AnalyzeConfigSchema,
   type AnalyzeConfig,
+  EscalationConfigSchema,
+  type EscalationConfig,
 } from './config';
 
 export {
@@ -207,6 +209,7 @@ export {
 export {
   ApprovalStore,
   approvalReasons,
+  type ApprovalDelegate,
   type ApprovalOwner,
   type ClaimFailure,
   type ClaimResult,
@@ -216,7 +219,9 @@ export {
 export {
   DAEMON_VERSION,
   DaemonNotStartedError,
+  GIVE_UP_REASONS,
   VigylDaemon,
+  type Escalator,
   type ApprovalRequiredResult,
   type BusyResult,
   type CommandResult,
@@ -426,3 +431,28 @@ export {
   type TeamMember,
   type TeamRole,
 } from './team';
+
+export {
+  MAX_SHIFTS,
+  ONCALL_FILE,
+  OnCallStore,
+  isOnCallDeviceId,
+  isShiftId,
+  type OnCallSnapshot,
+  type OnCallStoreOptions,
+  type OnCallTeam,
+  type Shift,
+  type ShiftChange,
+  type ShiftView,
+} from './oncall';
+
+export {
+  PAGERDUTY_EVENTS_URL,
+  PagerDutyEscalation,
+  buildTrigger,
+  dedupKey,
+  escalationSummary,
+  type EscalationOutcome,
+  type GiveUpEvent,
+  type PagerDutyEscalationOptions,
+} from './pagerduty-escalation';
