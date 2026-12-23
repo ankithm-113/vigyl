@@ -101,6 +101,14 @@ variables always beat `.env`.
     }
   },
 
+  "escalation": {
+    "pagerduty": {
+      "enabled": false,               // page PagerDuty when self-heal gives up; off until you turn it on
+      "max_per_hour": 10              // at most this many events an hour (1-60)
+      // the routing key comes from .env: PAGERDUTY_ROUTING_KEY (refused here)
+    }
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -162,6 +170,7 @@ of waiting out `cooldown_seconds`.
 | `VIGYL_SLACK_TEAM_ID` | `slack.team_id` |
 | `VIGYL_WEBHOOKS_ENABLED` | `webhooks.enabled` (`true`/`1` or `false`/`0`; anything else is a config error) |
 | `VIGYL_WEBHOOKS_PORT` | `webhooks.port` |
+| `PAGERDUTY_ROUTING_KEY` | `escalation.pagerduty.routing_key` (only from `.env`; a key in the config file is refused) |
 | `VIGYL_CONFIG` | path to the config file itself |
 | `VIGYL_SHELL` | shell used to run commands |
 
@@ -415,6 +424,36 @@ and in `slack.notify_channel_id` when it is set. It is off by default and only
 this file turns it on. A missing file is logged and checked again; a rotated or
 truncated file is read from its start.
 
+**`escalation.pagerduty`** pages a person when self-heal gives up on a
+command: it ran out of retries, the same failure came back, no fix was
+offered, the failure is not one a file edit can fix, or the patch was refused
+or could not be written. Refusals, denied approvals, the free-tier limit, a
+model rate limit and `self_heal.enabled: false` never page. Vigyl sends an
+Events API v2 trigger to `https://events.pagerduty.com/v2/enqueue` (fixed; it
+is not a setting) with the integration key from `PAGERDUTY_ROUTING_KEY` in
+`.env`. Create the key in PagerDuty under your service's Integrations, as
+"Events API V2". The `dedup_key` is `vigyl-<server id>-<16 hex of the
+command's sha256>`, so repeats of one command on one server update one
+incident. The summary is `Vigyl could not fix: <command>` and the details hold
+the command, the last 2 KB of output, the attempts and the server id, all with
+secrets redacted. Each request times out after 10 seconds; a failure is logged
+and never affects the command. The same one-line summary also goes to the
+chats that sent `/monitor on` and to `slack.notify_channel_id` when it is set.
+The routing key is never logged.
+
+**On-call** (`vigyl oncall list|add|remove`, or `/oncall` in the app) keeps a
+schedule of shifts in `.vigyl/oncall.json`. Any team device can read it; only
+an admin device (over the authenticated WebSocket) or the machine owner (the
+CLI) can change it. A shift belongs to a current team member, lasts at most 31
+days, starts at most 365 days ahead, must not have ended, and must not overlap
+another one (overlaps are refused, not merged); times are ISO 8601 with a zone,
+for example `2026-12-25T09:00:00Z`. While a shift is current, an approval a
+teammate's device asks for can also be approved or denied by the device on
+call, which gets the same request with `onCall: true` and who asked. Nobody
+else can claim it, the first answer wins, and a device removed from the team
+loses its shifts and cannot claim. Telegram, Slack, dashboard and webhook
+approvals are unchanged.
+
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed
 one costs a production deploy.
@@ -543,6 +582,7 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── history.json            durable per-chat command history
 ├── dashboard.json          dashboard port and login token (0600, while running)
 ├── webhooks.json           incoming webhooks: ids and signing secrets (0600)
+├── oncall.json             the on-call schedule (0600, under workspace_root)
 ├── server-id               this server's id for the app's server panel (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted

@@ -23,7 +23,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { ApprovalStore, approvalReasons, type ApprovalOwner } from './hitl';
+import { ApprovalStore, approvalReasons, type ApprovalDelegate, type ApprovalOwner } from './hitl';
 import {
   McpHub,
   type McpTool,
@@ -48,7 +48,8 @@ import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
 import { resolveLlm, type VigylConfig } from './config';
 import { BillingManager } from './billing';
-import type { DaemonServerFacts } from './server-identity';
+import { loadOrCreateServerId, type DaemonServerFacts } from './server-identity';
+import { PagerDutyEscalation, escalationSummary, type EscalationOutcome, type GiveUpEvent } from './pagerduty-escalation';
 import { createProvider, type LlmProvider } from './llm';
 import {
   LogAnalysisError,
@@ -218,6 +219,31 @@ export interface AnalyzeOptions {
 export interface HandleOptions {
   /** Scopes the approval so one chat cannot approve another chat's command. */
   owner?: ApprovalOwner;
+  /**
+   * Others who may also approve or deny what this request creates (Month 7:
+   * the device on call). Only the WebSocket server sets it, for team devices.
+   */
+  delegates?: readonly ApprovalDelegate[];
+}
+
+/**
+ * Self-heal stopped without a fix after trying: these page PagerDuty. Not
+ * 'disabled' (self-heal never tried) and not 'rate_limited' (the model's
+ * limit, a retry later may work); refusals, denials and the billing limit
+ * never reach execute() at all.
+ */
+export const GIVE_UP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>([
+  'retries_exhausted',
+  'repeated_failure',
+  'no_patch_offered',
+  'not_auto_fixable',
+  'patch_rejected',
+  'patch_write_failed',
+]);
+
+/** What the daemon needs from an escalation target; tests pass a fake. */
+export interface Escalator {
+  escalate(event: GiveUpEvent): Promise<EscalationOutcome>;
 }
 
 export class DaemonNotStartedError extends Error {
@@ -286,6 +312,9 @@ export class VigylDaemon {
   private onHealthAlert: ((chatIds: readonly number[], alerts: readonly HealthAlert[]) => void) | undefined;
   private readonly selfHealListeners: Array<(event: SelfHealEvent) => void> = [];
   private readonly logAlertListeners: Array<(alert: LogAlert) => void> = [];
+  private readonly escalationListeners: Array<(summary: string) => void> = [];
+  /** PagerDuty, when escalation.pagerduty is on and a routing key is set. */
+  private readonly escalator: Escalator | undefined;
   /** The model for /analyze; the same provider settings the Supervisor uses. */
   private readonly llm: LlmProvider;
   private readonly logWatcher: LogWatcher | undefined;
@@ -309,6 +338,8 @@ export class VigylDaemon {
         Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand'>>;
       /** The model /analyze calls; tests pass a fake. */
       llm?: LlmProvider;
+      /** Where give-ups are escalated; tests pass a fake. Default: PagerDuty when configured. */
+      escalator?: Escalator;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -351,6 +382,18 @@ export class VigylDaemon {
       notify: (chatIds, alerts) => this.onHealthAlert?.(chatIds, alerts),
     });
     this.llm = parts.llm ?? createProvider(resolveLlm(config));
+    // Only the config file and .env turn this on; no remote request reaches it.
+    const pagerduty = config.escalation?.pagerduty;
+    let serverId: string | undefined;
+    this.escalator =
+      parts.escalator ??
+      (pagerduty?.enabled === true && pagerduty.routing_key !== ''
+        ? new PagerDutyEscalation({
+            routingKey: pagerduty.routing_key,
+            maxPerHour: pagerduty.max_per_hour,
+            serverId: () => (serverId ??= loadOrCreateServerId(path.join(config.workspace_root, '.vigyl'))),
+          })
+        : undefined);
     // Only the config file turns the watcher on; no remote request reaches this.
     const watch = config.analyze?.watch;
     this.logWatcher =
@@ -544,7 +587,7 @@ export class VigylDaemon {
 
     const reasons = approvalReasons(parsed, this.config.hitl.require_for, this.security);
     if (reasons.length > 0) {
-      return this.requestApproval(parsed, reasons, options.owner);
+      return this.requestApproval(parsed, reasons, options.owner, options.delegates);
     }
 
     this.counts.commandsRun += 1;
@@ -593,7 +636,7 @@ export class VigylDaemon {
     const gate = toolGate(this.mcp.findTool(call.tool), call, this.config.hitl.require_for);
     if (gate.needsApproval) {
       this.counts.approvalsRequested += 1;
-      const approval = this.toolApprovals.create(call, gate.reasons, options.owner);
+      const approval = this.toolApprovals.create(call, gate.reasons, options.owner, options.delegates);
       return {
         status: 'approval_required',
         approvalId: approval.id,
@@ -660,9 +703,10 @@ export class VigylDaemon {
     parsed: ParsedCommand,
     reasons: string[],
     owner: ApprovalOwner | undefined,
+    delegates: readonly ApprovalDelegate[] = [],
   ): ApprovalRequiredResult {
     this.counts.approvalsRequested += 1;
-    const approval = this.approvals.create(parsed, reasons, owner);
+    const approval = this.approvals.create(parsed, reasons, owner, delegates);
     return {
       status: 'approval_required',
       approvalId: approval.id,
@@ -873,6 +917,39 @@ export class VigylDaemon {
     };
   }
 
+  /**
+   * Hear the one-line summary each time a give-up is escalated (Month 7), for
+   * Slack's notify channel. Returns a function that stops it.
+   */
+  onEscalation(listener: (summary: string) => void): () => void {
+    this.escalationListeners.push(listener);
+    return () => {
+      const index = this.escalationListeners.indexOf(listener);
+      if (index !== -1) this.escalationListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * Self-heal gave up: page PagerDuty and send the same line where health
+   * alerts go. Fire and forget; the escalator never throws, and nothing here
+   * may change the command's result.
+   */
+  private escalate(event: GiveUpEvent): void {
+    const escalator = this.escalator;
+    if (escalator === undefined) return;
+    void escalator.escalate(event).catch(() => 'failed');
+    const summary = escalationSummary(event.command);
+    const chatIds = this.monitor.subscribedChatIds;
+    if (chatIds.length > 0) this.onHealthAlert?.(chatIds, [{ metric: 'escalation', message: summary }]);
+    for (const listener of [...this.escalationListeners]) {
+      try {
+        listener(summary);
+      } catch (err) {
+        logger.warn('Escalation listener failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
+
   /** Log alerts go where health alerts go: the chats that sent /monitor on. */
   private deliverLogAlerts(alerts: readonly LogAlert[]): void {
     const chatIds = this.monitor.subscribedChatIds;
@@ -1002,6 +1079,10 @@ export class VigylDaemon {
           success: heal.success,
           patchedFiles: heal.patches.map((patch) => patch.proposedPath),
         });
+      }
+
+      if (!heal.success && GIVE_UP_REASONS.has(heal.stoppedBecause)) {
+        this.escalate({ command: parsed.command, lastError: heal.output, attempts: heal.attempts });
       }
 
       const commandId = this.logs.write(heal.output, {

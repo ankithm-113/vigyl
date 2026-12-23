@@ -163,6 +163,7 @@ function makeConfig(): VigylConfig {
     dashboard: { enabled: false, port: 8473, terminal: false },
     webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
     analyze: { paths: [], watch: { enabled: false, files: [], max_alerts_per_minute: 3 } },
+    escalation: { pagerduty: { enabled: false, max_per_hour: 10, routing_key: '' } },
     slack: { enabled: false, bot_token: '', app_token: '', allowed_user_ids: [], allowed_channel_ids: [], team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '' },
     billing: { url: 'https://billing.example', free_command_limit: 100, upgrade_url: 'https://vigyl.example/pricing' },
     hitl: { require_for: ['production', 'delete', 'push'], timeout_seconds: 300 },

@@ -43,6 +43,7 @@ const ENV_KEYS = [
   'VIGYL_DASHBOARD_TERMINAL',
   'VIGYL_WEBHOOKS_ENABLED',
   'VIGYL_WEBHOOKS_PORT',
+  'PAGERDUTY_ROUTING_KEY',
 ] as const;
 
 let tmpDir: string;
@@ -562,5 +563,43 @@ describe('analyze config (Month 7)', () => {
       paths: [],
       watch: { enabled: false, files: [], max_alerts_per_minute: 3 },
     });
+  });
+});
+
+describe('escalation config (Month 7)', () => {
+  // Built at run time, so no token-shaped literal sits in the source.
+  const routingKey = (): string => [...Array(32)].map(() => Math.floor(Math.random() * 16).toString(16)).join('');
+
+  it('is off by default, ten an hour, with no routing key', () => {
+    write(validConfig());
+    assert.deepEqual(loadConfig(configPath).escalation, { pagerduty: { enabled: false, max_per_hour: 10, routing_key: '' } });
+  });
+
+  it('takes enabled and max_per_hour from the file and the routing key from PAGERDUTY_ROUTING_KEY', () => {
+    const key = routingKey();
+    write({ ...validConfig(), escalation: { pagerduty: { enabled: true, max_per_hour: 3 } } });
+    process.env['PAGERDUTY_ROUTING_KEY'] = ' ' + key + ' ';
+    assert.deepEqual(loadConfig(configPath).escalation.pagerduty, { enabled: true, max_per_hour: 3, routing_key: key });
+  });
+
+  it('refuses a routing key in the config file, and does not echo it', () => {
+    const key = routingKey();
+    write({ ...validConfig(), escalation: { pagerduty: { enabled: true, routing_key: key } } });
+    assert.throws(
+      () => loadConfig(configPath),
+      (err: unknown) => err instanceof ConfigError && err.message.includes('PAGERDUTY_ROUTING_KEY') && !err.message.includes(key),
+    );
+  });
+
+  it('refuses unknown keys, a zero limit and a limit over 60', () => {
+    for (const escalation of [{ pagerduty: { url: 'https://example.com' } }, { opsgenie: {} }, { pagerduty: { max_per_hour: 0 } }, { pagerduty: { max_per_hour: 61 } }]) {
+      resetConfig();
+      write({ ...validConfig(), escalation });
+      assert.throws(() => loadConfig(configPath), ConfigError, JSON.stringify(escalation));
+    }
+  });
+
+  it('is in the init skeleton, off and without a key', () => {
+    assert.deepEqual(getDefaultConfig(tmpDir)['escalation'], { pagerduty: { enabled: false, max_per_hour: 10 } });
   });
 });

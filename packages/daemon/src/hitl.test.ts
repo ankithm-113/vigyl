@@ -184,3 +184,79 @@ describe('ApprovalStore', () => {
     assert.equal(store.size, 0);
   });
 });
+
+describe('ApprovalStore delegates (Month 7 on-call)', () => {
+  const REQUESTER = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+  const ON_CALL = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const THIRD = 'cccccccccccccccccccccccc';
+
+  it('lets the delegate claim, and refuses a third owner as wrong_owner', () => {
+    const store = new ApprovalStore(300);
+    const approval = store.create(command(), [], REQUESTER, [{ owner: ON_CALL }]);
+    const third = store.claim(approval.id, THIRD);
+    assert.equal(third.ok === false && third.failure, 'wrong_owner');
+    assert.equal(store.claim(approval.id, ON_CALL).ok, true);
+  });
+
+  it('still lets the requester claim', () => {
+    const store = new ApprovalStore(300);
+    const approval = store.create(command(), [], REQUESTER, [{ owner: ON_CALL }]);
+    assert.equal(store.claim(approval.id, REQUESTER).ok, true);
+  });
+
+  it('is single-use across requester and delegate, either way round', () => {
+    const store = new ApprovalStore(300);
+    const first = store.create(command(), [], REQUESTER, [{ owner: ON_CALL }]);
+    assert.equal(store.claim(first.id, ON_CALL).ok, true);
+    const late = store.claim(first.id, REQUESTER);
+    assert.equal(late.ok === false && late.failure, 'unknown');
+
+    const second = store.create(command(), [], REQUESTER, [{ owner: ON_CALL }]);
+    assert.equal(store.claim(second.id, REQUESTER).ok, true);
+    assert.equal(store.claim(second.id, ON_CALL).ok, false);
+    assert.equal(store.deny(second.id, ON_CALL), false);
+  });
+
+  it('expires for both', () => {
+    const store = new ApprovalStore(0);
+    const one = store.create(command(), [], REQUESTER, [{ owner: ON_CALL }]);
+    const byDelegate = store.claim(one.id, ON_CALL);
+    assert.equal(byDelegate.ok === false && byDelegate.failure, 'expired');
+    const two = store.create(command(), [], REQUESTER, [{ owner: ON_CALL }]);
+    const byRequester = store.claim(two.id, REQUESTER);
+    assert.equal(byRequester.ok === false && byRequester.failure, 'expired');
+  });
+
+  it('refuses a delegate that is no longer allowed at claim time, without consuming it', () => {
+    const store = new ApprovalStore(300);
+    let member = true;
+    const approval = store.create(command(), [], REQUESTER, [{ owner: ON_CALL, stillAllowed: () => member }]);
+    member = false;
+    const claim = store.claim(approval.id, ON_CALL);
+    assert.equal(claim.ok === false && claim.failure, 'wrong_owner');
+    assert.equal(store.deny(approval.id, ON_CALL), false);
+    assert.equal(store.claim(approval.id, REQUESTER).ok, true);
+  });
+
+  it('treats a stillAllowed that throws as not allowed', () => {
+    const store = new ApprovalStore(300);
+    const approval = store.create(command(), [], REQUESTER, [
+      { owner: ON_CALL, stillAllowed: () => { throw new Error('team file gone'); } },
+    ]);
+    assert.equal(store.claim(approval.id, ON_CALL).ok, false);
+  });
+
+  it('lets the delegate deny, and a third owner cannot', () => {
+    const store = new ApprovalStore(300);
+    const approval = store.create(command(), [], REQUESTER, [{ owner: ON_CALL }]);
+    assert.equal(store.deny(approval.id, THIRD), false);
+    assert.equal(store.deny(approval.id, ON_CALL), true);
+    assert.equal(store.claim(approval.id, REQUESTER).ok, false);
+  });
+
+  it('keeps no delegates on an ownerless approval', () => {
+    const store = new ApprovalStore(300);
+    const approval = store.create(command(), [], undefined, [{ owner: ON_CALL }]);
+    assert.equal(approval.delegates, undefined);
+  });
+});

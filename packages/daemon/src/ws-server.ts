@@ -39,6 +39,8 @@ import * as path from 'node:path';
 
 import { logger } from './logger';
 import type { TeamManager } from './team';
+import type { ApprovalDelegate } from './hitl';
+import type { OnCallStore } from './oncall';
 import type { AnalysisOutcome, BillingStatus } from './daemon';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
 import {
@@ -165,6 +167,12 @@ export interface ServerEvent {
     upgradeUrl?: string;
     checkoutUrl?: string;
     data?: unknown;
+    /**
+     * On a `hitl_request` sent to the device on call (Month 7): true, with the
+     * requester's team name. The requester's own frame has neither. Additive.
+     */
+    onCall?: boolean;
+    requestedBy?: string;
   };
 }
 
@@ -479,7 +487,7 @@ export interface WsDaemonLike {
   handleCommand(
     text: string,
     onProgress: (message: string) => void,
-    options?: { owner?: string },
+    options?: { owner?: string; delegates?: readonly ApprovalDelegate[] },
   ): Promise<unknown>;
   approve(
     approvalId: string,
@@ -505,6 +513,8 @@ export interface WsServerOptions {
   devices?: Map<string, AuthorizedDevice>;
   /** Team invites (Month 4 Days 15-16). Without it, /invite and redemption are off. */
   team?: TeamManager;
+  /** The on-call schedule (Month 7). Needs `team`; without either, /oncall is off and approvals stay with the requester. */
+  onCall?: OnCallStore;
   /**
    * Which interfaces are up, for /server (Month 6 Day 3). A function because
    * Slack and the dashboard start after this server does. Absent: all false.
@@ -771,6 +781,89 @@ export class VigylWebSocketServer {
     }
   }
 
+  /**
+   * /oncall, /oncall add <deviceId> <startISO> <endISO>, /oncall remove <shiftId>.
+   * Any member may read; only an admin device may change the schedule (the
+   * local CLI is the other way, as 'owner'). The guide's HTTP route with a
+   * licence header is not here: the schedule decides who may approve, so it
+   * changes only over this authenticated connection.
+   */
+  private sendOnCall(socket: import('ws').WebSocket, id: string, deviceId: string, words: readonly string[]): void {
+    const team = this.options.team;
+    const onCall = this.options.onCall;
+    const refuse = (text: string): void => {
+      this.send(socket, { id, type: 'error', payload: { message: text, data: { status: 'refused' } } });
+    };
+    if (!team || !onCall) return refuse('On-call is not enabled on this server.');
+    const action = words[1]?.toLowerCase();
+    const isAdmin = team.isAdmin(deviceId);
+    const reply = (message: string): void => {
+      this.send(socket, { id, type: 'success', payload: { message, data: onCall.snapshot(deviceId, team.isAdmin(deviceId)) } });
+    };
+    if (words.length === 1) return reply('On call');
+    if (action === 'add' && words.length === 5) {
+      if (!isAdmin) return refuse('Only admins can change the on-call schedule.');
+      const result = onCall.add(words[2] ?? '', words[3] ?? '', words[4] ?? '', deviceId);
+      if (!result.ok) return refuse(result.reason);
+      return reply('Shift added');
+    }
+    if (action === 'remove' && words.length === 3) {
+      if (!isAdmin) return refuse('Only admins can change the on-call schedule.');
+      const result = onCall.remove(words[2] ?? '', deviceId);
+      if (!result.ok) return refuse(result.reason);
+      return reply('Shift removed');
+    }
+    refuse('Use /oncall, /oncall add <deviceId> <startISO> <endISO> or /oncall remove <shiftId>.');
+  }
+
+  /**
+   * Who else may approve this device's request: the team member on call now,
+   * when that is someone else. Undefined (the old behaviour) without a team or
+   * schedule, for a requester who is not on the team, or with nobody on call.
+   */
+  private onCallRouting(requester: string): { deviceId: string; requestedBy: string; delegates: ApprovalDelegate[] } | undefined {
+    const team = this.options.team;
+    const onCall = this.options.onCall;
+    if (!team || !onCall) return undefined;
+    try {
+      const members = team.members();
+      const me = members.find((member) => member.deviceId === requester);
+      if (!me) return undefined;
+      const shift = onCall.current();
+      if (!shift || shift.deviceId === requester) return undefined;
+      if (!members.some((member) => member.deviceId === shift.deviceId)) return undefined;
+      const target = shift.deviceId;
+      return {
+        deviceId: target,
+        requestedBy: me.name,
+        // Checked again at claim time: a teammate removed after the request was
+        // made must not be able to approve it.
+        delegates: [{ owner: target, stillAllowed: () => team.isMember(target) }],
+      };
+    } catch (err) {
+      logger.warn('On-call routing failed; the approval stays with the requester', {
+        reason: err instanceof Error ? err.message : String(err),
+      });
+      return undefined;
+    }
+  }
+
+  /** The requester's hitl_request, copied to the on-call device's open connections only. */
+  private forwardToOnCall(event: ServerEvent, routing: { deviceId: string; requestedBy: string }): void {
+    const copy: ServerEvent = { ...event, payload: { ...event.payload, onCall: true, requestedBy: routing.requestedBy } };
+    let delivered = 0;
+    for (const client of this.clients.values()) {
+      if (client.deviceId !== routing.deviceId) continue;
+      this.send(client.socket, copy);
+      delivered++;
+    }
+    logger.info('Approval routed to the device on call', {
+      approvalId: event.payload.approvalId,
+      onCall: routing.deviceId,
+      connected: delivered > 0,
+    });
+  }
+
   /** Five redemption attempts per address per ten minutes. */
   private allowRedeemAttempt(address: string): boolean {
     const now = Date.now();
@@ -964,9 +1057,21 @@ export class VigylWebSocketServer {
         await this.removeTeamMember(client.socket, message.id, client.deviceId, words[2] ?? '');
         return;
       }
+      // On-call (Month 7): answered here like /team, outside the command log.
+      if (words[0]?.toLowerCase() === '/oncall') {
+        this.sendOnCall(client.socket, message.id, client.deviceId, words);
+        return;
+      }
 
       if (message.type === 'command') {
-        const result = await this.daemon.handleCommand(message.payload.text ?? '', onProgress, owner);
+        // Decided before the request is made, so the approval it may create
+        // carries the on-call device as a second owner from the start.
+        const routing = this.onCallRouting(client.deviceId);
+        const result = await this.daemon.handleCommand(
+          message.payload.text ?? '',
+          onProgress,
+          routing === undefined ? owner : { ...owner, delegates: routing.delegates },
+        );
         const limited = result as { status?: unknown; message?: unknown; billing?: BillingStatus };
         if (limited.status === 'limit_reached' && limited.billing) {
           this.send(client.socket, {
@@ -975,7 +1080,9 @@ export class VigylWebSocketServer {
             payload: { message: String(limited.message ?? 'Free tier limit reached.'), ...limited.billing },
           });
         }
-        this.send(client.socket, toEvent(message.id, result));
+        const event = toEvent(message.id, result);
+        this.send(client.socket, event);
+        if (routing !== undefined && event.type === 'hitl_request') this.forwardToOnCall(event, routing);
         return;
       }
 
