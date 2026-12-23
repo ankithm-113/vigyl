@@ -26,6 +26,8 @@ export interface Config {
   // and PUBLIC_URL is safe for its cookies; otherwise its routes are 404s.
   githubClientId?: string;
   githubClientSecret?: string;
+  // Referrals exist only when this Stripe coupon id is set (README: Referrals).
+  stripeReferralCoupon?: string;
 }
 
 export type Billing = 'monthly' | 'annual';
@@ -169,6 +171,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     }
   }
 
+  // A coupon id goes into a Stripe request as is, so anything unusual is
+  // refused here rather than sent: referrals then stay off.
+  let referralCoupon = optional('STRIPE_REFERRAL_COUPON');
+  if (referralCoupon && (referralCoupon.length > 200 || /[^A-Za-z0-9_-]/.test(referralCoupon))) {
+    console.warn('Referrals disabled: STRIPE_REFERRAL_COUPON must be a Stripe coupon id (letters, digits, _ and -)');
+    referralCoupon = undefined;
+  }
+
   return {
     stripeSecretKey: required('STRIPE_SECRET_KEY'),
     stripeWebhookSecret: required('STRIPE_WEBHOOK_SECRET'),
@@ -190,5 +200,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port: port('PORT', '3001'),
     webOrigins: web.origins,
     ...(github ? { githubClientId, githubClientSecret } : {}),
+    ...(referralCoupon ? { stripeReferralCoupon: referralCoupon } : {}),
   };
 }

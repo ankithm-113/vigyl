@@ -4,6 +4,7 @@ import { isLocalDevUrl } from './config';
 import type { License } from './db';
 import { deriveKey, hashKey } from './keys';
 import { escapeHtml } from './pages';
+import { codeFor, CREDIT_CAP, referralStats } from './referrals';
 import { isEmail, sendLicenseEmail, type Dependencies } from './webhook';
 
 // Customer portal: sign in with GitHub, see the licences bought with one of
@@ -192,6 +193,28 @@ export function createPortalHandler(deps: Dependencies & PortalHooks, readForm: 
 
   const isCurrent = (license: License, now: number) => !!license.active && Date.parse(license.valid_until) > now;
 
+  // Shown only inside a licence this session's verified emails already list,
+  // and only while the licence is current and referrals are configured. The
+  // code is made on first view; it is meant to be shared, so it is no secret.
+  function referralSection(license: License, now: number): string {
+    if (!config.stripeReferralCoupon || !isCurrent(license, now)) return '';
+    const code = codeFor(db, license.subscription_id, new Date(now).toISOString());
+    const link = config.publicUrl + '/r/' + code;
+    const stats = referralStats(db, license.subscription_id);
+    return `<h3>Referrals</h3>
+  <dl>
+    <dt>Code</dt><dd><code>${escapeHtml(code)}</code></dd>
+    <dt>Link</dt><dd><code>${escapeHtml(link)}</code></dd>
+    <dt>Referred</dt><dd>${stats.referred}</dd>
+    <dt>Credited</dt><dd>${stats.credited}</dd>
+    <dt>Pending</dt><dd>${stats.pending}</dd>
+    <dt>Not credited</dt><dd>${stats.notCredited}</dd>
+  </dl>
+  <p>A new subscriber through this link gets the referral discount at checkout. When their first invoice is paid,
+  this subscription's Stripe balance is credited one month of its plan, at most ${CREDIT_CAP} credits in any 365 days.</p>
+  `;
+  }
+
   function accountPage(response: ServerResponse, current: Session, now: number): void {
     const found = licences(current);
     const csrf = `<input type="hidden" name="csrf" value="${escapeHtml(current.csrf)}">`;
@@ -214,7 +237,7 @@ ${logout}`);
     <dt>Valid until</dt><dd>${escapeHtml(license.valid_until.slice(0, 10))}</dd>
     <dt>Status</dt><dd>${active ? 'Active' : 'Not active'}</dd>
   </dl>
-  ${active ? `<form method="POST" action="/account/resend">${csrf}<input type="hidden" name="licence" value="${escapeHtml(handle(current, license))}"><button type="submit">Email my key again</button></form>` : ''}
+  ${referralSection(license, now)}${active ? `<form method="POST" action="/account/resend">${csrf}<input type="hidden" name="licence" value="${escapeHtml(handle(current, license))}"><button type="submit">Email my key again</button></form>` : ''}
 </section>`;
     }).join(String.fromCharCode(10));
     send(response, 200, 'Your account', `<h1>Vigyl / Account</h1>

@@ -130,16 +130,19 @@ function billingChoice(annualOffered: boolean): string {
   `;
 }
 
-function checkoutForm(plan: PaidPlan, annual?: string): string {
+// ref is a referral code the caller has checked for format only; the
+// checkout decides whether it counts.
+function checkoutForm(plan: PaidPlan, annual?: string, ref?: string): string {
   return `<form method="POST" action="/checkout" enctype="application/x-www-form-urlencoded">
-  <input type="hidden" name="plan" value="${escapeHtml(plan)}">
+  <input type="hidden" name="plan" value="${escapeHtml(plan)}">${ref === undefined ? '' : `
+  <input type="hidden" name="ref" value="${escapeHtml(ref)}">`}
   ${billingChoice(annual !== undefined)}  <label for="${escapeHtml(plan)}-email">Email address</label>
   <input id="${escapeHtml(plan)}-email" name="email" type="email" required maxlength="254" autocomplete="email">
   <button type="submit">Choose ${escapeHtml(plan.toUpperCase())}</button>
 </form>`;
 }
 
-export function pricingPage(prices: Prices, error?: string): string {
+export function pricingPage(prices: Prices, error?: string, ref?: string): string {
   return page('Pricing', `<h1>Vigyl / Pricing</h1>
 ${error ? `<p role="alert">${escapeHtml(error)}</p>` : ''}
 <div class="plans">
@@ -161,7 +164,7 @@ ${error ? `<p role="alert">${escapeHtml(error)}</p>` : ''}
       <li>Unlimited commands</li>
       <li>Licence seats (default 1)</li>
     </ul>
-    ${checkoutForm('pro', prices.proAnnual)}
+    ${checkoutForm('pro', prices.proAnnual, ref)}
   </section>
   <section>
     <h2>TEAM</h2>
@@ -172,7 +175,7 @@ ${error ? `<p role="alert">${escapeHtml(error)}</p>` : ''}
       <li>Team invites</li>
       <li>Default 10 seats</li>
     </ul>
-    ${checkoutForm('team', prices.teamAnnual)}
+    ${checkoutForm('team', prices.teamAnnual, ref)}
   </section>
 ${prices.enterprise === undefined ? '' : `  <section>
     <h2>ENTERPRISE</h2>
@@ -184,10 +187,13 @@ ${prices.enterprise === undefined ? '' : `  <section>
       <li>Team invites</li>
       <li>Priority email support</li>
     </ul>
-    ${checkoutForm('enterprise', prices.enterpriseAnnual)}
+    ${checkoutForm('enterprise', prices.enterpriseAnnual, ref)}
   </section>
 `}</div>
-<p>Have a promotion code? Enter it on the checkout page.</p>
+${ref === undefined ? '<p>Have a promotion code? Enter it on the checkout page.</p>'
+    : `<p>You came with a referral link: a valid one adds the referral discount at checkout. Stripe takes one discount
+per checkout, so a referral checkout has no promotion-code field. To use a promotion code instead,
+<a href="/pricing">choose a plan without the referral</a>.</p>`}
 <p>Already have a key? On the server run: <code>vigyl license activate &lt;key&gt;</code></p>
 <footer>AGPL-3.0 | <a href="https://github.com/ankithm-113/vigyl">GitHub</a></footer>`);
 }

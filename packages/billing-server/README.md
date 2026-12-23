@@ -11,7 +11,7 @@ LICENSE_KEY_SECRET, SMTP_HOST, SMTP_USER, SMTP_PASS.
 
 Optional: SMTP_PORT, MAIL_FROM, PUBLIC_URL, DB_PATH, PORT, STRIPE_PRICE_PRO_ANNUAL,
 STRIPE_PRICE_TEAM_ANNUAL, STRIPE_PRICE_ENTERPRISE, STRIPE_PRICE_ENTERPRISE_ANNUAL,
-WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET.
+WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, STRIPE_REFERRAL_COUPON.
 
 Prices are never in this code. Every STRIPE_PRICE_* value is a Stripe price id
 (price_...); the amount, currency and interval shown on /pricing are read from
@@ -159,6 +159,106 @@ What it does:
 - Every form needs the session's CSRF token, and a POST whose Origin is not
   PUBLIC_URL's is refused. Pages are no-store with Referrer-Policy: no-referrer, so
   the callback URL and its code never leave in a Referer header.
+
+## Referrals
+
+A customer with an active licence shares a link; a new customer who subscribes
+through it gets 20% off, and once that new subscription's first invoice is paid the
+referrer's Stripe customer balance is credited one month of the referrer's own plan.
+
+Referrals are off unless STRIPE_REFERRAL_COUPON is set to a Stripe coupon id
+(letters, digits, _ and -; anything else is ignored with a warning). While off,
+/r/... is the ordinary 404, a ref field on /checkout is ignored and the portal shows
+no referral section. On start-up the server reads the coupon from Stripe and logs a
+warning if it cannot be read or is not 20% off, repeating, 3 months; it starts
+either way, but referral checkouts fail until the coupon exists.
+
+### Stripe setup (owner)
+
+1. Stripe dashboard, Product catalogue, Coupons, New.
+2. Type: Percentage discount, 20. Duration: Multiple months (API: duration
+   repeating), 3 months (duration_in_months 3). Leave "Apply to specific products"
+   empty, or list the PRO, TEAM and Enterprise products. Do not add a promotion code
+   to it: the server applies the coupon itself.
+3. Optionally set the ID yourself (for example vigyl-referral-20), then create it.
+4. Put the coupon id in STRIPE_REFERRAL_COUPON and restart the server.
+5. The webhook needs no new event types: checkout.session.completed, invoice.paid
+   and customer.subscription.deleted are already sent.
+
+How Stripe applies that coupon (Stripe's coupon docs): a repeating coupon applies to
+every invoice in the duration_in_months window that starts when it is applied. On a
+monthly plan that is the first 3 monthly invoices. On an annual plan the first
+invoice is the year's payment, inside the window, so it is 20% off; the next one is
+a year later, outside the window, so it is full price. The same coupon therefore
+gives exactly "20% off the first year's payment" for annual, and no second coupon is
+needed. Our code never computes a discount: the coupon does.
+
+### Promotion codes (WAITLIST40) and referrals do not stack in one checkout
+
+A Stripe Checkout Session takes at most one discount ("Checkout Sessions currently
+support up to one coupon or promotion code"), and it does not accept a preset
+`discounts` entry together with `allow_promotion_codes`. So:
+
+- a checkout without a referral is unchanged: it shows Stripe's promotion-code
+  field, so WAITLIST40 can be entered;
+- a checkout with a valid referral carries the referral coupon and has no
+  promotion-code field. /pricing says so when opened with ?ref= and links to the
+  plain /pricing for anyone who prefers a promotion code instead.
+
+Adding the referral coupon to the subscription after checkout (so both sit in the
+subscription's discounts array) was considered and not built: discounts added
+after checkout apply from the next invoice, so the referred customer's first
+payment, and on an annual plan the only discounted payment, would miss the 20%.
+
+### Links and checkout
+
+- The portal shows, inside each current licence, its code (ref_ and 8 characters
+  from a-z and 0-9, one per subscription, made on first view), the link
+  PUBLIC_URL/r/<code> and counts: referred, credited, pending, not credited.
+  Nothing else exposes a code or its numbers; there is no stats endpoint and no
+  licence key is ever accepted for one.
+- GET /r/<code> checks the format only and answers 303 to this server's own
+  /pricing?ref=<code>: no database read or write, no cookie, no outside target. It
+  is limited to 120 requests a minute in one window for all clients (429 with
+  Retry-After).
+- /pricing?ref= puts the code in every plan form as a hidden field, and a refused
+  form keeps it. POST /checkout (JSON or form) takes an optional ref. The code
+  counts only when it exists, belongs to a subscription whose licence is active
+  now, and the buyer's email is not the referrer's; otherwise the checkout goes
+  ahead without a discount and the reply is the same, so no request learns which
+  codes exist. A discount in the request is never used. A referral checkout's
+  cancel link returns to /pricing?ref=.
+
+### Crediting
+
+- checkout.session.completed attaches the new subscription to the code (one code
+  per referred subscription; a replay or second checkout cannot re-attach it).
+- Only the subscription's first invoice (invoice.paid with billing_reason
+  subscription_create) decides: amount_paid above zero qualifies it, zero ends it
+  (not credited, reason unpaid). Stripe does not order events, so a first invoice
+  that arrives before the checkout is kept and read when the checkout arrives.
+- Then the referrer must still be current here and active in Stripe (else reason
+  cancelled), must not share the buyer's email (any case) or Stripe customer id
+  (reason self), and must have had fewer than 12 credits in the last 365 days
+  (reason cap; the referral is still recorded). A referred subscription cancelled
+  before its first payment ends with reason cancelled. reason refund is reserved:
+  a refund after the credit does not take the credit back.
+- The amount is the referrer's current plan price from Stripe: the monthly price,
+  or the annual price divided by 12 rounded down to the smallest currency unit
+  (unit price, not times seats). It is a negative customer balance transaction
+  (a credit that Stripe uses up on the next invoices), with the idempotency key
+  vigyl-referral-<row id>-<referred subscription> and the same key in its metadata.
+- The referral rows change inside the webhook event's transaction and its event
+  dedupe; the Stripe call runs after that commit (it cannot run inside a SQLite
+  transaction). If Stripe fails the referral stays pending, and the referred
+  subscription's next paid invoice retries it with the same key. Stripe forgets
+  idempotency keys after a day, so a retry first looks for a balance transaction
+  carrying the key and records it instead of creating a second. Credits for one
+  referrer run one at a time, so two at once cannot both pass the cap.
+- An exact event replay does nothing, and later invoices never credit again.
+
+Tables (created on start, nothing existing is changed): referral_codes,
+referrals (status pending, credited or not_credited with a reason), first_invoices.
 
 ## Local run
 

@@ -104,7 +104,10 @@ test('an old database migrates once: every row and column kept, enterprise accep
   assert.deepEqual(OTHER_TABLES.map(table => dump(db, table)), others);
   assert.deepEqual(OTHER_TABLES.map(table => schemaOf(db, table)), otherSchemas);
   // Same indexes by name, table and definition: the operator's one and the portal's.
-  assert.deepEqual(indexes(db), indexesBefore);
+  // The referral tables are new on this start, so their own indexes are extra.
+  const referralTables = ['referral_codes', 'referrals', 'first_invoices'];
+  assert.deepEqual(indexes(db).filter(index => !referralTables.includes((index as { tbl_name: string }).tbl_name)),
+    indexesBefore);
   assert.ok(schemaOf(db, 'licenses')?.includes("CHECK(plan IN ('pro','team','enterprise'))"));
   assert.equal(schemaOf(db, 'licenses_migrating'), undefined);
   // Constraints still hold after the rebuild.
