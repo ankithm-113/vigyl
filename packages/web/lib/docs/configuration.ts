@@ -53,6 +53,17 @@ const groups: Group[] = [
     ['webhooks.host', '127.0.0.1', 'Bind address. Use a tunnel or TLS reverse proxy for cloud callers.'],
     ['webhooks.port', '8474', 'Listener port from 1 to 65535.', 'VIGYL_WEBHOOKS_PORT'],
   ]],
+  ['analyze', 'Log analysis', [
+    ['analyze.paths', '[]', 'Extra log folders the phone, Telegram and Slack may analyse, besides the workspace.'],
+    ['analyze.watch.enabled', 'false', 'Watch the listed files and alert on new errors.'],
+    ['analyze.watch.files', '[]', 'Files to watch, each with a path, a name and a level (error or warning).'],
+    ['analyze.watch.max_alerts_per_minute', '3', 'Alerts per file per minute; the rest are summarised.'],
+  ]],
+  ['escalation', 'PagerDuty escalation', [
+    ['escalation.pagerduty.enabled', 'false', 'Open a PagerDuty incident when self-heal gives up.'],
+    ['escalation.pagerduty.max_per_hour', '10', 'Incidents per hour, from 1 to 60. Repeats of one command share an incident.'],
+    ['escalation.pagerduty.routing_key', 'Unset', 'Events API v2 routing key. Set it only in the environment, never in the file.', 'PAGERDUTY_ROUTING_KEY'],
+  ]],
   ['mcp', 'MCP servers', [
     ['mcp_servers', '[]', 'Array of server entries. Each entry uses the fields below.'],
     ['mcp_servers[].name', 'Required', 'Non-empty server name.'],
