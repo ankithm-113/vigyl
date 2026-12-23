@@ -314,8 +314,8 @@ describe('dashboard config', () => {
     ...extra,
   });
 
-  it('defaults to enabled on 8473', () => {
-    assert.deepEqual(VigylConfigSchema.parse(base()).dashboard, { enabled: true, port: 8473 });
+  it('defaults to enabled on 8473, with the terminal off', () => {
+    assert.deepEqual(VigylConfigSchema.parse(base()).dashboard, { enabled: true, port: 8473, terminal: false });
   });
 
   it('VIGYL_DASHBOARD_PORT overrides the port', () => {
