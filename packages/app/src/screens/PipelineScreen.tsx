@@ -1,6 +1,8 @@
 import { Fragment } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { AgentCard } from '../components/AgentCard';
+import { MetricsWidget } from '../components/MetricsWidget';
+import type { MetricsActions } from '../lib/metricsProtocol';
 import { StatusBadge } from '../components/StatusBadge';
 import { type ConnectionState, useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
@@ -55,7 +57,9 @@ const AGENTS: {
   },
 ];
 
-export function PipelineScreen() {
+export function PipelineScreen({ metrics }: Partial<MetricsActions>) {
+  const connectionId = useConnectionStore(s => s.connectionId);
+  const workspaceId = useConnectionStore(s => s.workspaceId);
   const agentState = useConnectionStore(s => s.agentState);
   const connected = useConnectionStore(s => s.connected);
   const status = useConnectionStore(s => s.status);
@@ -105,6 +109,9 @@ export function PipelineScreen() {
           );
         })}
       </View>
+      {metrics && connected && workspaceId === workspace?.id && (
+        <MetricsWidget key={connectionId} metrics={metrics} />
+      )}
     </ScrollView>
   );
 }

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react-native';
+import { AppState } from 'react-native';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useCommandStore } from '../stores/commandStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
@@ -89,6 +90,27 @@ test('SERVERS lists workspaces, changes the active workspace and opens AddWorksp
   expect(within(screen.getByRole('button', { name: 'Office server, office.test:8472' })).queryByText('ACTIVE')).toBeNull();
   await fireEvent.press(screen.getByRole('button', { name: '+ ADD SERVER' }));
   expect(await screen.findByRole('button', { name: 'CONNECT SERVER' })).toBeTruthy();
+});
+
+test('AGENTS requests metrics on each visit without invoking the command action', async () => {
+  selectOffice();
+  const metrics = jest.fn().mockResolvedValue('unavailable');
+  const previous = AppState.currentState;
+  AppState.currentState = 'active';
+  try {
+    await render(<Navigation actions={{ ...actions, metrics }} />);
+    expect(metrics).not.toHaveBeenCalled();
+    await fireEvent.press(screen.getByTestId('tab-agents'));
+    expect(await screen.findByText('Metrics unavailable')).toBeTruthy();
+    expect(metrics).toHaveBeenCalledTimes(1);
+    await fireEvent.press(screen.getByTestId('tab-history'));
+    expect(await screen.findByText('No commands yet')).toBeTruthy();
+    await fireEvent.press(screen.getByTestId('tab-agents'));
+    expect(metrics).toHaveBeenCalledTimes(2);
+    expect(actions.send).not.toHaveBeenCalled();
+  } finally {
+    AppState.currentState = previous;
+  }
 });
 
 test('AGENTS displays all four current states and reacts to store updates', async () => {

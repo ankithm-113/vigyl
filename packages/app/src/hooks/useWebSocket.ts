@@ -7,6 +7,7 @@ import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import type { HomeActions } from '../screens/HomeScreen';
+import type { MetricsActions } from '../lib/metricsProtocol';
 import type { OnCallActions } from '../lib/oncallProtocol';
 import type { ServerInfoActions } from '../lib/serverInfo';
 import type { TeamActions } from '../lib/teamProtocol';
@@ -46,7 +47,7 @@ function attempt(action: () => string | undefined): boolean {
  * the controller; HomeScreen keeps the bar disabled then, so this only guards
  * the gap between a drop and the next render.
  */
-export type AppActions = HomeActions & ServerInfoActions & OnCallActions & { team: TeamActions; billing: BillingActions };
+export type AppActions = HomeActions & MetricsActions & ServerInfoActions & OnCallActions & { team: TeamActions; billing: BillingActions };
 
 export function useWebSocket(createController: () => ConnectionController = createAppController): AppActions {
   const controller = useRef<ConnectionController | null>(null);
@@ -72,6 +73,7 @@ export function useWebSocket(createController: () => ConnectionController = crea
       send: (text) => attempt(() => controller.current?.send(text)),
       approve: (entryId, approvalId) => attempt(() => controller.current?.approve(entryId, approvalId)),
       deny: (entryId, approvalId) => attempt(() => controller.current?.deny(entryId, approvalId)),
+      metrics: () => controller.current?.metrics() ?? notConnected(),
       serverInfo: () => controller.current?.serverInfo() ?? notConnected(),
       oncall: () => controller.current?.oncall() ?? notConnected(),
       addShift: (deviceId, start, end) => controller.current?.addShift(deviceId, start, end) ?? notConnected(),

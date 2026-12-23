@@ -9,7 +9,7 @@ import { WebSocket } from 'ws';
 import { AgentStateTracker, VigylWebSocketServer, addDevice, type WsServerOptions } from '@vigylx/daemon';
 import { WorkspaceStorage, type KeyValueStore, type Workspace } from './storage';
 import { VIGYLWSClient, type SentRequest, type TerminalEvent, type WebSocketConstructor } from './wsClient';
-import { CONNECTION_LOST, createConnectionController, type ClientLike } from './connectionController';
+import { CONNECTION_LOST, TEAM_TIMEOUT_MS, createConnectionController, type ClientLike } from './connectionController';
 import { OnCallRequestError } from './oncallProtocol';
 import { ServerInfoRequestError } from './serverInfo';
 import { sampleServer } from './serverInfo.fixture';
@@ -683,6 +683,81 @@ test('a forwarded approval has its own entry and decision even if request ids co
   assert.deepEqual(f.commands.getState().commands.map(c => c.status), ['denied', 'pending']);
   client.emit('error', { id: decision, type: 'error', payload: { message: 'Already used' } });
   assert.equal(f.commands.getState().commands[0]!.message, 'Already used');
+  f.controller.dispose();
+});
+
+test('metrics shares one /metrics request without history or notifications and retries unavailable', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const data = {
+    status: 'metrics', source: 'datadog', fetchedAt: '2026-12-24T09:30:00Z', windowMinutes: 15,
+    cached: false, metrics: [{ name: 'Load', value: 2.4, unit: '', status: 'ok' }],
+  };
+  const first = f.controller.metrics();
+  const second = f.controller.metrics();
+  const { id } = client.sent[0]!;
+  assert.deepEqual(client.sent, [{ id, type: 'command', arg: '/metrics' }]);
+  const event: TerminalEvent = { id, type: 'success', payload: { message: 'Metrics', data } };
+  client.emit('success', event);
+  client.replies.get(id)!(event);
+  assert.deepEqual(await first, data);
+  assert.deepEqual(await second, data);
+
+  const next = f.controller.metrics();
+  const refusal: TerminalEvent = {
+    id: client.sent[1]!.id, type: 'error', payload: { message: 'Offline', data: { status: 'refused', reason: 'unavailable' } },
+  };
+  client.emit('error', refusal);
+  client.replies.get(refusal.id)!(refusal);
+  assert.equal(await next, 'unavailable');
+  const retry = f.controller.metrics();
+  const last = client.sent[2]!.id;
+  client.replies.get(last)!({ id: last, type: 'success', payload: { data: {} } });
+  await assert.rejects(retry, /Unexpected reply/);
+  assert.deepEqual(client.sent.map(x => x.arg), ['/metrics', '/metrics', '/metrics']);
+  assert.deepEqual(f.commands.getState().commands, []);
+  assert.deepEqual(f.events, []);
+  f.controller.dispose();
+  await assert.rejects(f.controller.metrics(), /Not connected/);
+});
+
+test('a panel timeout leaves the outstanding metrics request shared until the socket answers', async t => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const first = f.controller.metrics();
+  t.mock.timers.tick(TEAM_TIMEOUT_MS);
+  await assert.rejects(first, /did not answer/);
+  const retry = f.controller.metrics();
+  assert.equal(client.sent.length, 1);
+  const { id } = client.sent[0]!;
+  client.replies.get(id)!({
+    id, type: 'error', payload: { message: 'Disabled', data: { status: 'refused', reason: 'not_configured' } },
+  });
+  assert.equal(await retry, 'not_configured');
+  f.controller.dispose();
+});
+
+test('metrics remembers not_configured for this socket only', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const first = f.controller.metrics();
+  const { id } = client.sent[0]!;
+  client.replies.get(id)!({
+    id, type: 'error', payload: { message: 'Disabled', data: { status: 'refused', reason: 'not_configured' } },
+  });
+  assert.equal(await first, 'not_configured');
+  assert.equal(await f.controller.metrics(), 'not_configured');
+  assert.equal(client.sent.length, 1);
+  client.emit('disconnected');
+  await assert.rejects(f.controller.metrics(), /Not connected/);
+  client.emit('connected');
+  const next = f.controller.metrics();
+  const second = client.sent[1]!.id;
+  client.replies.get(second)!({
+    id: second, type: 'error', payload: { message: 'Offline', data: { status: 'refused', reason: 'unavailable' } },
+  });
+  assert.equal(await next, 'unavailable');
   f.controller.dispose();
 });
 
