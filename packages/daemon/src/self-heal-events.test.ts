@@ -52,7 +52,7 @@ function makeConfig(): VigylConfig {
     anthropic: { api_key: 'sk-ant-test', model: 'test-model' },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
-    dashboard: { enabled: false, port: 8473 },
+    dashboard: { enabled: false, port: 8473, terminal: false },
     slack: {
       enabled: false, bot_token: '', app_token: '', allowed_user_ids: [], allowed_channel_ids: [],
       team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '',

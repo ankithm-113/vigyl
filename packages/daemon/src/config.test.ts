@@ -40,6 +40,7 @@ const ENV_KEYS = [
   'VIGYL_SLACK_ALLOWED_USER_IDS',
   'VIGYL_SLACK_ALLOWED_CHANNEL_IDS',
   'VIGYL_SLACK_TEAM_ID',
+  'VIGYL_DASHBOARD_TERMINAL',
 ] as const;
 
 let tmpDir: string;
@@ -433,5 +434,34 @@ describe('slack config', () => {
     assert.equal(slack['trigger_prefix'], '!vigyl');
     assert.equal('bot_token' in slack, false);
     assert.equal('app_token' in slack, false);
+  });
+});
+
+describe('dashboard terminal switch', () => {
+  it('is off by default, so an upgrade adds no new way to run commands', () => {
+    write(validConfig());
+    const dashboard = loadConfig(configPath).dashboard;
+    assert.equal(dashboard.enabled, true);
+    assert.equal(dashboard.terminal, false);
+  });
+
+  it('turns on from the file', () => {
+    write({ ...validConfig(), dashboard: { terminal: true } });
+    assert.equal(loadConfig(configPath).dashboard.terminal, true);
+  });
+
+  it('takes true/1 and false/0 from VIGYL_DASHBOARD_TERMINAL, over the file', () => {
+    for (const [raw, expected] of [['true', true], ['1', true], ['TRUE', true], ['false', false], ['0', false]] as const) {
+      write({ ...validConfig(), dashboard: { terminal: !expected } });
+      process.env['VIGYL_DASHBOARD_TERMINAL'] = raw;
+      resetConfig();
+      assert.equal(loadConfig(configPath).dashboard.terminal, expected, raw);
+    }
+  });
+
+  it('refuses any other value instead of guessing', () => {
+    write(validConfig());
+    process.env['VIGYL_DASHBOARD_TERMINAL'] = 'yes';
+    assert.throws(() => loadConfig(configPath), ConfigError);
   });
 });

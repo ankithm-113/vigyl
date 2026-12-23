@@ -70,8 +70,9 @@ variables always beat `.env`.
   },
 
   "dashboard": {
-    "enabled": true,                  // local web page: command history + terminal
-    "port": 8473                      // 1024-65535; always bound to 127.0.0.1
+    "enabled": true,                  // local web page: command history and output
+    "port": 8473,                     // 1024-65535; always bound to 127.0.0.1
+    "terminal": false                 // run commands from the page; off until you turn it on
   },
 
   "slack": {
@@ -137,6 +138,7 @@ of waiting out `cooldown_seconds`.
 | `VIGYL_HITL_TIMEOUT_SECONDS` | `hitl.timeout_seconds` |
 | `VIGYL_BILLING_URL` | `billing.url` |
 | `VIGYL_DASHBOARD_PORT` | `dashboard.port` |
+| `VIGYL_DASHBOARD_TERMINAL` | `dashboard.terminal` (`true`/`1` or `false`/`0`) |
 | `SLACK_BOT_TOKEN` | `slack.bot_token` (keep it in `.env`) |
 | `SLACK_APP_TOKEN` | `slack.app_token` (keep it in `.env`) |
 | `VIGYL_SLACK_ALLOWED_USER_IDS` | `slack.allowed_user_ids` (comma-separated) |
@@ -215,7 +217,9 @@ it in your browser). The security model:
 If the port is taken the daemon logs a warning and runs without the dashboard.
 
 **The terminal** (`/terminal`, linked from the history page) is the one part of
-the dashboard that acts. Type a request as you would in Telegram; progress lines
+the dashboard that acts, so it is **off by default**: set `dashboard.terminal` to
+`true` (or `VIGYL_DASHBOARD_TERMINAL=true`) and restart the daemon. While it is off
+its routes answer 404 and the history page does not link it. Type a request as you would in Telegram; progress lines
 stream into the page and the result follows. It is the same pipeline:
 
 - Requests go through the daemon's normal entry point, so the free-tier limit,

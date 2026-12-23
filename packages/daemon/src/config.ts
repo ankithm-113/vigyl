@@ -296,13 +296,18 @@ export const VigylConfigSchema = z
       .prefault({}),
 
     /**
-     * The local read-only dashboard (Month 5). Always bound to 127.0.0.1;
-     * the host is deliberately not a setting. Remote use is an SSH tunnel.
+     * The local dashboard (Month 5). Always bound to 127.0.0.1; the host is
+     * deliberately not a setting. Remote use is an SSH tunnel.
+     *
+     * `terminal` (Month 6) lets the dashboard RUN commands, so it is off until
+     * the operator turns it on: an upgrade must not quietly add a new way to
+     * run commands. History and output pages need nothing extra.
      */
     dashboard: z
       .object({
         enabled: z.boolean().default(true),
         port: z.number().int().min(1024).max(65535).default(8473),
+        terminal: z.boolean().default(false),
       })
       .strict()
       .prefault({}),
@@ -417,6 +422,7 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'hitl.timeout_seconds': 'VIGYL_HITL_TIMEOUT_SECONDS',
   'monitor.interval_seconds': 'VIGYL_MONITOR_INTERVAL_SECONDS',
   'dashboard.port': 'VIGYL_DASHBOARD_PORT',
+  'dashboard.terminal': 'VIGYL_DASHBOARD_TERMINAL',
   'slack.bot_token': 'SLACK_BOT_TOKEN',
   'slack.app_token': 'SLACK_APP_TOKEN',
   'slack.allowed_user_ids': 'VIGYL_SLACK_ALLOWED_USER_IDS',
@@ -587,6 +593,14 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
     dashboard['port'] = Number(dashboardPort);
   }
 
+  // true/1 and false/0 only; anything else is kept as text so the schema
+  // reports it instead of a typo silently meaning "off".
+  const dashboardTerminal = process.env['VIGYL_DASHBOARD_TERMINAL'];
+  if (dashboardTerminal !== undefined && dashboardTerminal !== '') {
+    const value = dashboardTerminal.trim().toLowerCase();
+    dashboard['terminal'] = value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : dashboardTerminal;
+  }
+
   // Slack tokens are secrets: they belong in .env, which reaches process.env.
   const slackBotToken = process.env['SLACK_BOT_TOKEN'];
   if (slackBotToken !== undefined && slackBotToken !== '') slack['bot_token'] = slackBotToken;
@@ -714,7 +728,7 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
     billing: { url: 'https://billing.vigyl.dev', free_command_limit: 100 },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
-    dashboard: { enabled: true, port: 8473 },
+    dashboard: { enabled: true, port: 8473, terminal: false },
     // Tokens are not written here: SLACK_BOT_TOKEN and SLACK_APP_TOKEN go in .env.
     slack: {
       enabled: false,

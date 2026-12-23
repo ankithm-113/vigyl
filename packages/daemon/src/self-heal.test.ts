@@ -82,7 +82,7 @@ function makeConfig(overrides: Partial<VigylConfig['self_heal']> = {}): VigylCon
     anthropic: { api_key: 'sk-ant-test', model: 'claude-haiku-4-5' },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
-    dashboard: { enabled: false, port: 8473 },
+    dashboard: { enabled: false, port: 8473, terminal: false },
     slack: { enabled: false, bot_token: '', app_token: '', allowed_user_ids: [], allowed_channel_ids: [], team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '' },
     billing: { url: 'https://billing.example', free_command_limit: 100, upgrade_url: 'https://vigyl.example/pricing' },
     hitl: { require_for: ['production'], timeout_seconds: 300 },

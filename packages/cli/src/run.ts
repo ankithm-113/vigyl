@@ -92,13 +92,18 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),
         devices: () => listDevices(workspaceRoot),
-        // The terminal page: the same entry points Telegram and Slack use, so
-        // billing, history and the approval store apply unchanged.
-        terminal: {
-          handleCommand: (text, onProgress, options) => daemon.handleCommand(text, onProgress, options),
-          approve: (approvalId, onProgress, options) => daemon.approve(approvalId, onProgress, options),
-          deny: (approvalId, options) => daemon.deny(approvalId, options),
-        },
+        // The terminal page, only when dashboard.terminal is on: the same entry
+        // points Telegram and Slack use, so billing, history and the approval
+        // store apply unchanged. Without it the terminal routes answer 404.
+        ...(config.dashboard.terminal
+          ? {
+              terminal: {
+                handleCommand: (text, onProgress, options) => daemon.handleCommand(text, onProgress, options),
+                approve: (approvalId, onProgress, options) => daemon.approve(approvalId, onProgress, options),
+                deny: (approvalId, options) => daemon.deny(approvalId, options),
+              },
+            }
+          : {}),
       },
     });
     if (dashboard === undefined) {
@@ -190,7 +195,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     }
   }
   if (dashboard) {
-    console.log(chalk.gray(`  Dashboard: http://127.0.0.1:${dashboard.port} (run: vigyl dashboard)`));
+    console.log(chalk.gray(`  Dashboard: http://127.0.0.1:${dashboard.port} (run: vigyl dashboard)` +
+      (config.dashboard.terminal ? ', terminal on' : ', terminal off (dashboard.terminal)')));
   }
   if (slack) {
     console.log(chalk.gray(`  Slack: connected (${config.slack.allowed_user_ids.length} allowed member(s))`));
