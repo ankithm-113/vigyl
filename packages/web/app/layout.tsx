@@ -1,3 +1,5 @@
+import { Nav } from '@/components/Nav';
+import { Footer } from '@/components/Footer';
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { content } from '@/lib/content';
@@ -9,14 +11,18 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#000000',
+  themeColor: '#040406',
   colorScheme: 'dark',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body className="min-h-screen bg-bg text-fg antialiased">{children}</body>
+      <body className="min-h-screen bg-bg text-fg antialiased">
+        <Nav />
+        {children}
+        <Footer />
+      </body>
     </html>
   );
 }

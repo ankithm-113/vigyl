@@ -20,10 +20,12 @@ const nextConfig: NextConfig = {
   // The monorepo root holds the lockfile; without this Next may pick a
   // lockfile further up the directory tree and warn.
   turbopack: { root: path.join(__dirname, '..', '..') },
-  outputFileTracingRoot: path.join(__dirname, '..', '..'),
-  async headers() {
-    return [{ source: '/:path*', headers: securityHeaders }];
-  },
+  output: 'export',
+  trailingSlash: true,
+  // Production is served by Netlify. Keep the same policy in development.
+  headers: process.env.NODE_ENV === 'development'
+    ? async () => [{ source: '/:path*', headers: securityHeaders }]
+    : undefined,
 };
 
 export default nextConfig;

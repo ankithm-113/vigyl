@@ -1,0 +1,17 @@
+# Set the Netlify package directory to packages/web, with the repo root as base.
+[build]
+  command = "npm run build -w @vigylx/web"
+  publish = "packages/web/out"
+
+[build.environment]
+  NETLIFY_NEXT_PLUGIN_SKIP = "true"
+
+# Match lib/csp.ts. If NEXT_PUBLIC_BILLING_URL changes origin, update both occurrences.
+[[headers]]
+  for = "/*"
+  [headers.values]
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://billing.vigyl.dev; object-src 'none'; base-uri 'self'; form-action 'self' https://billing.vigyl.dev https://checkout.stripe.com; frame-ancestors 'none'"
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    X-Frame-Options = "DENY"
+    Permissions-Policy = "camera=(), microphone=(), geolocation=()"

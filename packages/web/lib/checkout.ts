@@ -3,7 +3,7 @@
  * straight to the billing server's POST /checkout. The billing server
  * validates the plan, email and billing period, and answers 303 to Stripe or
  * 400 with its own pricing page (including when annual billing is not offered
- * for a plan), so this page needs no prices and no script.
+ * for a plan). The client reads the query only to highlight a card.
  */
 import { billingBaseUrl, billingUrl } from './config';
 

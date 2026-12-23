@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { content, INTEGRATIONS, REPO_URL } from './content';
@@ -28,31 +29,33 @@ function hrefs(value: unknown, out: string[] = []): string[] {
 }
 
 const FORBIDDEN = [
-  '$',
-  'Haiku',
-  'nulldesk',
-  'Nulldesk',
-  '5 servers',
-  'TestFlight',
-  'Play Store',
-  'App Store',
-  'no cloud',
-  'never leaves',
-  'seven services',
+  'Haiku', '5 servers', 'TestFlight', 'Play Store', 'App Store', 'no cloud',
+  'never leaves', 'nothing leaves', 'seven services', 'Phi-3', '$15B', '29',
+  'download the app', '3 MCP servers', 'priority support', 'vigyl-x ', 'priority email support',
 ];
+
+test('only approved dollar amounts may appear', () => {
+  const prices = new Set(['$0', '$49', '$149', '$392', '$1,192']);
+  for (const text of strings(content)) {
+    for (const amount of text.match(/[$][ ]*[0-9,]*([.][0-9]+)?[a-zA-Z]*/g) ?? []) {
+      assert.ok(prices.has(amount), 'unexpected price ' + amount);
+    }
+  }
+});
 
 test('content makes none of the claims v0.5.0 cannot back', () => {
   for (const phrase of FORBIDDEN) {
-    assert.ok(!serialised.includes(phrase), `content must not contain ${JSON.stringify(phrase)}`);
+    assert.ok(!serialised.toLowerCase().includes(phrase.toLowerCase()), `content must not contain ${JSON.stringify(phrase)}`);
   }
 });
 
 test('the install command is the scoped package, never an unscoped "vigyl"', () => {
   // Spaces as a character class: escape sequences do not survive saving here.
   const unscoped = new RegExp('npm[ ]+(i|install)[ ]+((-g|--global)[ ]+)?vigyl', 'i');
+  assert.doesNotMatch(serialised, /@vigyl[/]|npmjs[.]com[/]package[/]vigyl/i);
   assert.ok(!unscoped.test(serialised), 'found an unscoped npm install of vigyl');
   assert.ok(serialised.includes('@vigylx/cli'));
-  assert.ok(content.hero.install.lines.includes('npm install -g @vigylx/cli'));
+  assert.ok(strings(content.docs).includes('npm install -g @vigylx/cli'));
 });
 
 test('content links the real repository', () => {
@@ -76,32 +79,32 @@ test('every external link is https and on the allowlist', () => {
 });
 
 /** Root-relative links to pages this site actually has. */
-const ROUTES = ['/', '/activate', '/checkout'];
+const ROUTES = ['/', '/activate', '/checkout', '/docs', '/works', '/security', '/about', '/pricing', '/blog', '/terms', '/privacy'];
 
 function isInternal(href: string): boolean {
   return href.startsWith('/') && !href.startsWith('//');
 }
 
-test('internal links point only at pages that exist (no /docs, /privacy and friends)', () => {
+test('internal links point only at pages that exist', () => {
   for (const href of hrefs(content)) {
     if (href.startsWith('#')) continue;
     if (isInternal(href)) {
-      const path = href.split('#')[0] ?? '';
+      const path = href.split(/[?#]/)[0] ?? '';
       assert.ok(ROUTES.includes(path), `${href} is not a page on this site`);
       continue;
     }
     assert.ok(href.startsWith('https://'), `${href} is neither internal nor an https link`);
   }
-  for (const missing of ['/docs', '/changelog', '/privacy', '/terms', '/dashboard']) {
+  for (const missing of ['/changelog', '/dashboard']) {
     assert.ok(!hrefs(content).some((h) => h.startsWith(missing)), `links to ${missing}`);
   }
-  for (const missing of ['twitter.com', 'x.com/', 'discord']) {
+  for (const missing of ['twitter.com', 'https://x.com/', 'discord']) {
     assert.ok(!serialised.toLowerCase().includes(missing), `mentions ${missing}`);
   }
 });
 
-test('the nav links the licence check', () => {
-  assert.ok(content.nav.anchors.some((a) => a.label === 'licence' && a.href === '/activate'));
+test('the footer links the licence check', () => {
+  assert.ok(hrefs(content.footer).includes('/activate'));
 });
 
 test('the licence page shows no usage counts: the billing server does not know them', () => {
@@ -132,7 +135,7 @@ test('the four agents are named as in the daemon', () => {
   );
 });
 
-test('plans state limits, not prices', () => {
+test('plans state the released limits and monthly prices', () => {
   const [free, pro, team] = content.plans.list;
   assert.equal(free?.name, 'Free');
   assert.ok(free?.features.includes('100 commands a month'));
@@ -142,8 +145,13 @@ test('plans state limits, not prices', () => {
   assert.equal(team?.name, 'Team');
   assert.ok(team?.features.includes('Unlimited commands'));
   assert.ok(team?.features.includes('Team invites'));
-  const plans = JSON.stringify(content.plans).toLowerCase();
-  for (const phrase of ['priority support', 'push notification', 'annual', 'per month', '/mo']) {
+  assert.deepEqual(content.plans.list.map((plan) => plan.price), ['$0', '$49', '$149']);
+  for (const feature of ['All four agents', 'Self-healing loop', 'Nine integrations']) {
+    assert.ok(free?.features.includes(feature));
+  }
+  assert.ok(team?.summary.includes('10 seats by default'));
+  const plans = JSON.stringify(content.plans.list).toLowerCase();
+  for (const phrase of ['priority support', 'push notification', 'server nodes', 'priority email', 'priority and slack']) {
     assert.ok(!plans.includes(phrase), `plans mention ${phrase}`);
   }
 });
@@ -157,11 +165,23 @@ test('the self-heal example is a code error fixed by a patch, not a missing depe
   }
 });
 
-test('there is no company name or copyright holder', () => {
-  assert.ok(!serialised.includes('©'));
-  assert.ok(!serialised.toLowerCase().includes('copyright'));
-  assert.ok(!serialised.includes('Inc.'));
-  assert.ok(!serialised.includes('Ltd'));
+test('only the two footer strings name the company', () => {
+  const { footer: { credit, copyright, ...footer }, ...rest } = content;
+  assert.equal(credit, 'Built by Nulldesk. Made in India.');
+  assert.equal(copyright, '© 2026 Nulldesk');
+  assert.doesNotMatch(JSON.stringify({ ...rest, footer }), /nulldesk|©/i);
+});
+
+test('the docs explain transport and model access and use real commands', () => {
+  const docs = strings(content.docs);
+  for (const command of ['vigyl init', 'vigyl start', 'vigyl dashboard', 'vigyl device list']) {
+    assert.ok(docs.includes(command));
+  }
+  assert.ok(docs.indexOf('vigyl device add "my phone"') > docs.indexOf('vigyl init'));
+  assert.ok(docs.indexOf('vigyl start') > docs.indexOf('vigyl device add "my phone"'));
+  for (const claim of ['no TLS', 'VPN', 'gpt-4o-mini', 'Anthropic', 'off by default', 'Expo Go']) {
+    assert.ok(docs.some((line) => line.includes(claim)));
+  }
 });
 
 test('the checkout copy makes no price or discount claim', () => {
@@ -192,4 +212,19 @@ test('the checkout page says how the key arrives and how promotion codes work', 
 test('the plans section keeps "See prices" and links the checkout page', () => {
   assert.equal(content.plans.pricingLinkLabel, 'See prices');
   assert.deepEqual(content.plans.checkoutLink, { label: 'Buy Pro or Team', href: '/checkout' });
+});
+
+test('Netlify can discover both signup forms and their posted fields', () => {
+  const page = readFileSync('public/__forms.html', 'utf8');
+  const forms = page.split('<form ').slice(1).map((part) => part.split('</form>')[0]!);
+  assert.equal(forms.length, 2);
+  for (const name of ['waitlist', 'newsletter']) {
+    const form = forms.find((part) => part.startsWith('name="' + name + '"'));
+    assert.ok(form);
+    for (const field of [
+      'data-netlify="true"', 'method="post"', 'action="/__forms.html"',
+      'name="form-name" value="' + name + '"', 'name="email" type="email"',
+      'data-netlify-honeypot="bot-field"', 'name="bot-field"',
+    ]) assert.ok(form.includes(field), name + ' missing ' + field);
+  }
 });
