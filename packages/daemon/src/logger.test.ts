@@ -33,6 +33,14 @@ describe('redactSecrets', () => {
     assert.match(String(out['message']), /npm run build/);
   });
 
+  it('scrubs a webhook secret out of free-form text', () => {
+    const secret = 'whsec_' + '3f'.repeat(24);
+    const out = redactSecrets({ message: '[{"secret": "' + secret + '"}] done' }) as Record<string, string>;
+    assert.ok(!out['message']?.includes(secret));
+    assert.ok(out['message']?.includes('whsec_[REDACTED]'));
+    assert.ok(out['message']?.includes('done'));
+  });
+
   it('scrubs a leaked OpenAI key out of free-form text', () => {
     const out = redactSecrets({
       message: 'OPENAI_API_KEY=sk-proj-AbC123dEf456GhI789jKl012MnO345pQr && npm test',

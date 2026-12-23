@@ -221,6 +221,66 @@ slack
     finish(await slackDisconnect(options));
   });
 
+// `vigyl webhook ...` — incoming webhooks (Zapier, n8n, Make). The secret is
+// shown once by create; listing is CLI-only, never over HTTP.
+const webhook = program
+  .command('webhook')
+  .description('Manage incoming webhooks that let Zapier, n8n or Make run Vigyl requests');
+
+webhook
+  .command('create')
+  .description('Create a webhook URL and signing secret (the secret is shown once)')
+  .argument('[name]', 'a name to recognise it by, e.g. "zapier deploys"')
+  .action(async (name?: string) => {
+    const { webhookCreate } = await import('./commands/webhook');
+    finish(webhookCreate(name));
+  });
+
+webhook
+  .command('list')
+  .description('Show webhooks: id, name, enabled, allowDestructive, created (never secrets)')
+  .action(async () => {
+    const { webhookList } = await import('./commands/webhook');
+    finish(webhookList());
+  });
+
+webhook
+  .command('delete')
+  .description('Delete a webhook; requests to it are refused from then on')
+  .argument('<id>', 'the id from vigyl webhook list')
+  .action(async (id: string) => {
+    const { webhookDelete } = await import('./commands/webhook');
+    finish(webhookDelete(id));
+  });
+
+webhook
+  .command('enable')
+  .description('Accept requests to a webhook again')
+  .argument('<id>', 'the id from vigyl webhook list')
+  .action(async (id: string) => {
+    const { webhookEnable } = await import('./commands/webhook');
+    finish(webhookEnable(id));
+  });
+
+webhook
+  .command('disable')
+  .description('Refuse requests to a webhook without deleting it')
+  .argument('<id>', 'the id from vigyl webhook list')
+  .action(async (id: string) => {
+    const { webhookDisable } = await import('./commands/webhook');
+    finish(webhookDisable(id));
+  });
+
+webhook
+  .command('allow-destructive')
+  .description('on: commands that need approval run when the request says approved: true; off (default): refused')
+  .argument('<id>', 'the id from vigyl webhook list')
+  .argument('<on|off>', 'on or off')
+  .action(async (id: string, value: string) => {
+    const { webhookAllowDestructive } = await import('./commands/webhook');
+    finish(webhookAllowDestructive(id, value));
+  });
+
 // `vigyl slm ...` — the local model that classifies failures without a cloud
 // call. Month 2 week 1; nothing depends on it yet.
 const slm = program

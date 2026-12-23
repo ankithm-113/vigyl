@@ -41,6 +41,9 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
   // and app-level (xapp) tokens. First, so no later rule sees half a token.
   // Built from a string: escape sequences do not survive saving in this repo.
   [new RegExp('(xox[a-z]|xapp)-[A-Za-z0-9-]{6,}', 'g'), '$1-[REDACTED]'],
+  // Vigyl webhook secrets (whsec_ + 48 hex), so `cat .vigyl/webhooks.json`
+  // through any interface does not hand one out.
+  [new RegExp('whsec_[0-9a-fA-F]{16,}', 'g'), 'whsec_[REDACTED]'],
   [/sk-ant-[A-Za-z0-9_-]{8,}/g, 'sk-ant-[REDACTED]'],
   // OpenAI: sk-proj-, sk-svcacct-, sk-admin-, or legacy bare sk-. After the
   // Anthropic rule, whose replacement is too short to match this one.
