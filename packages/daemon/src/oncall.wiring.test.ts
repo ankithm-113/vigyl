@@ -42,6 +42,7 @@ let port: number;
 let alice: AuthorizedDevice; // requester, member
 let bob: AuthorizedDevice; // on call, member
 let carol: AuthorizedDevice; // third device, admin
+let dave: AuthorizedDevice;
 const sockets: Array<import('ws').WebSocket> = [];
 
 const PARSE = {
@@ -109,6 +110,8 @@ beforeEach(async () => {
   team = new TeamManager({ stateDir, seatLimit: () => 10 });
   team.sync(listDevices(workspace));
   setRoles({ [alice.deviceId]: 'member', [bob.deviceId]: 'member' });
+  // Paired after the team sync: an authorised device that is not a team member.
+  dave = await addDevice(workspace, 'Dave');
   schedule = new OnCallStore({ stateDir, team });
   daemon = new VigylDaemon(config(), { supervisor: supervisor(), stateDir });
   await daemon.start();
@@ -297,6 +300,23 @@ describe('approvals routed to the device on call', () => {
     assert.match(String(refused.payload.message), /belongs to someone else/);
     assert.equal(schedule.current(), undefined, 'the removed member lost the shift too');
     const approved = await send(a, 'approve', { approvalId });
+    assert.equal(approved.type, 'success');
+  });
+
+  it('a paired device that is not on the team keeps its approvals to itself', async () => {
+    putBobOnCall();
+    assert.equal(team.isMember(dave.deviceId), false);
+    const d = await open(dave);
+    const b = await open(bob);
+    const request = await send(d, 'command', { text: 'deploy to production' });
+    assert.equal(request.type, 'hitl_request');
+    const approvalId = String(request.payload['approvalId']);
+    await quiet();
+    assert.equal(b.frames.some((f) => f.type === 'hitl_request'), false, 'not forwarded to the device on call');
+    const refused = await send(b, 'approve', { approvalId });
+    assert.equal(refused.type, 'error');
+    assert.match(String(refused.payload.message), /belongs to someone else/);
+    const approved = await send(d, 'approve', { approvalId });
     assert.equal(approved.type, 'success');
   });
 
