@@ -5,7 +5,7 @@ import type { ApprovalMetadata } from '../stores/commandStore';
 
 const T0 = 1_764_566_400_000;
 
-function approval(overrides: Partial<ApprovalMetadata> = {}): ApprovalMetadata {
+function approval(overrides: Partial<Omit<ApprovalMetadata, 'onCall' | 'requestedBy'>> = {}): ApprovalMetadata {
   return {
     approvalId: 'appr-7f3c',
     message: 'Clean the build folder.',
@@ -55,6 +55,7 @@ describe('HITLModal', () => {
   it('shows what will run, the message, every reason, and what the user asked', async () => {
     await setup();
     expect(screen.getByText('APPROVAL REQUIRED')).toBeTruthy();
+    expect(screen.queryByText(/You are on call/)).toBeNull();
     expect(screen.getByText('WILL RUN')).toBeTruthy();
     expect(screen.getByLabelText('Will run: rm -rf build')).toBeTruthy();
     // The visible text, not only the label: what is on screen is what the user reads.
@@ -64,6 +65,13 @@ describe('HITLModal', () => {
     expect(screen.getByText('· matches rule: rm -rf')).toBeTruthy();
     expect(screen.getByText('· outside the project directory')).toBeTruthy();
     expect(screen.getByLabelText('You asked: clean up the build folder')).toBeTruthy();
+  });
+
+  it('identifies the requester of a forwarded approval without calling it your request', async () => {
+    await setup({ approval: { ...approval(), onCall: true, requestedBy: 'Kai' } });
+    expect(screen.getByText('You are on call. Requested by Kai.')).toBeTruthy();
+    expect(screen.getByText('rm -rf build')).toBeTruthy();
+    expect(screen.queryByLabelText(/^You asked/)).toBeNull();
   });
 
   it('shows a tool call with its arguments as what will run', async () => {

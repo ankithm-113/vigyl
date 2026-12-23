@@ -10,6 +10,7 @@ import { AgentStateTracker, VigylWebSocketServer, addDevice, type WsServerOption
 import { WorkspaceStorage, type KeyValueStore, type Workspace } from './storage';
 import { VIGYLWSClient, type SentRequest, type TerminalEvent, type WebSocketConstructor } from './wsClient';
 import { CONNECTION_LOST, createConnectionController, type ClientLike } from './connectionController';
+import { OnCallRequestError } from './oncallProtocol';
 import { ServerInfoRequestError } from './serverInfo';
 import { sampleServer } from './serverInfo.fixture';
 import type { NotifyEvent } from './notifyEvents';
@@ -631,6 +632,59 @@ async function connectedNotify() {
   f.clients[0]!.emit('connected');
   return f;
 }
+
+test('on-call requests use panel replies, preserve refusals and never enter history', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const device = 'a'.repeat(24);
+  const shift = 'sh_' + 'b'.repeat(12);
+  const start = new Date(Date.now() + 3600000).toISOString();
+  const end = new Date(Date.now() + 7200000).toISOString();
+  const data = { status: 'oncall', isAdmin: true, current: null, upcoming: [], members: [] };
+  const read = f.controller.oncall();
+  const add = f.controller.addShift(device, start, end);
+  const remove = f.controller.removeShift(shift);
+  assert.deepEqual(client.sent.map(x => x.arg), ['/oncall', ['/oncall add', device, start, end].join(' '), '/oncall remove ' + shift]);
+  for (const { id } of client.sent.slice(0, 2)) {
+    const reply: TerminalEvent = { id, type: 'success', payload: { data, message: 'Schedule' } };
+    client.emit('success', reply);
+    client.replies.get(id)!(reply);
+  }
+  assert.deepEqual(await read, data);
+  assert.deepEqual(await add, data);
+  const { id } = client.sent[2]!;
+  const refusal: TerminalEvent = { id, type: 'error', payload: { message: 'Admin only', data: { status: 'refused' } } };
+  client.emit('error', refusal);
+  client.replies.get(id)!(refusal);
+  await assert.rejects(remove, (e: unknown) => e instanceof OnCallRequestError && e.message === 'Admin only');
+  await assert.rejects(f.controller.removeShift('bad'), OnCallRequestError);
+  await assert.rejects(f.controller.addShift(device, start, 'bad'), OnCallRequestError);
+  assert.equal(client.sent.length, 3);
+  assert.deepEqual(f.commands.getState().commands, []);
+  assert.deepEqual(f.events, []);
+  f.controller.dispose();
+});
+
+test('a forwarded approval has its own entry and decision even if request ids collide', async () => {
+  const f = await connectedNotify();
+  const client = f.clients[0]!;
+  const id = f.controller.send('local request');
+  const event = { id, type: 'hitl_request', payload: {
+    message: 'Check', command: 'build', approvalId: 'approval', reasons: [], onCall: true, requestedBy: 'Kai',
+  } };
+  client.emit('hitl_request', event);
+  const entry = f.commands.getState().commands[0]!;
+  assert.notEqual(entry.id, id);
+  assert.equal(entry.status, 'awaiting_approval');
+  assert.deepEqual(entry.approval, event.payload);
+  const decision = f.controller.deny(entry.id, entry.approval!.approvalId);
+  assert.deepEqual(client.sent[1], { type: 'deny', id: decision, arg: 'approval' });
+  client.emit('hitl_request', event);
+  assert.deepEqual(f.commands.getState().commands.map(c => c.status), ['denied', 'pending']);
+  client.emit('error', { id: decision, type: 'error', payload: { message: 'Already used' } });
+  assert.equal(f.commands.getState().commands[0]!.message, 'Already used');
+  f.controller.dispose();
+});
 
 test('serverInfo sends exactly /server and reads its reply outside history and notifications', async () => {
   const f = await connectedNotify();

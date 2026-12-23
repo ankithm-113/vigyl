@@ -277,6 +277,20 @@ test('hitl_request carries the exact command that will run, and a non-string com
   assert.notEqual(parseServerEvent(JSON.stringify(base)), null);
 });
 
+test('on-call attribution is absent or a complete, strictly typed pair', () => {
+  const parse = (extra: object) => parseServerEvent(JSON.stringify({
+    id: 'request', type: 'hitl_request', payload: { message: 'Check', approvalId, reasons: [], ...extra },
+  }));
+  const name = 'a'.repeat(63) + '📱';
+  const ok = parse({ onCall: true, requestedBy: name });
+  assert.equal(ok?.type === 'hitl_request' && ok.payload.requestedBy, name);
+  assert.ok(parse({}));
+  for (const bad of [{ onCall: true }, { requestedBy: 'Kai' }, { onCall: 'true', requestedBy: 'Kai' },
+    { onCall: false, requestedBy: 'Kai' }, { onCall: true, requestedBy: 1 }, { onCall: true, requestedBy: '' },
+    { onCall: true, requestedBy: 'Kai' + String.fromCharCode(10) + 'Team' },
+    { onCall: true, requestedBy: 'a'.repeat(65) }]) assert.equal(parse(bad), null);
+});
+
 test('the request id is handed out before the frame is sent', async t => {
   // Found in review: ids were private, so the command store could not
   // register an entry before its progress arrived.
@@ -304,6 +318,9 @@ test('the request id is handed out before the frame is sent', async t => {
 
   const { id, result } = client.command('build', registered => { order.push('registered ' + registered); });
   assert.deepEqual(order, ['registered ' + id, 'sent ' + id]);
+  // An unrelated forwarded approval must not settle the local command.
+  messageListener?.({ data: JSON.stringify({ id, type: 'hitl_request',
+    payload: { message: 'Check', approvalId, reasons: [], onCall: true, requestedBy: 'Kai' } }) });
   messageListener?.({ data: JSON.stringify({ id, type: 'success', payload: { message: 'done' } }) });
   assert.equal((await result).type, 'success');
 

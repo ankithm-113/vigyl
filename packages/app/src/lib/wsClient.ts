@@ -2,6 +2,7 @@ import { EventEmitter } from 'eventemitter3';
 import type { ClientMessage, ServerEvent } from '@vigylx/daemon';
 import { AuthConfigError, buildAuthHeaders, makeNonce, type DeviceCredentials, type RandomBytes } from './auth';
 import { validateEndpoint, type Workspace } from './storage';
+import { isOnCallName } from './oncallProtocol';
 import { parseBillingStatus, type BillingStatus } from './billing';
 
 export type { Workspace } from './storage';
@@ -13,7 +14,10 @@ export interface AgentState {
   mcpGuy: 'idle' | 'calling' | 'done';
 }
 
-type ProtocolEvent<T extends ServerEvent['type']> = T extends ServerEvent['type'] ? ServerEvent & { type: T } : never;
+export type OnCallApproval = { onCall: true; requestedBy: string } | { onCall?: never; requestedBy?: never };
+type ProtocolEvent<T extends ServerEvent['type']> = T extends ServerEvent['type']
+  ? ServerEvent & { type: T } & (T extends 'hitl_request' ? { payload: OnCallApproval } : unknown)
+  : never;
 export type AgentStateEvent = { id: 'agent_state'; type: 'agent_state'; payload: AgentState };
 /** Days 19-21: a free-tier refusal, structured. Not terminal: the request's error follows. */
 export type BillingLimitEvent = { id: string; type: 'billing_limit'; payload: BillingStatus & { message: string } };
@@ -102,7 +106,12 @@ export function parseServerEvent(raw: unknown): WSEvent | null {
   if (p.description !== undefined && typeof p.description !== 'string') return null;
   if (p.command !== undefined && typeof p.command !== 'string') return null;
   if (p.serverTime !== undefined && (typeof p.serverTime !== 'number' || !Number.isFinite(p.serverTime))) return null;
-  if (value.type === 'hitl_request' && (!p.approvalId || !Array.isArray(p.reasons))) return null;
+  if (value.type === 'hitl_request') {
+    if (!p.approvalId || !Array.isArray(p.reasons)) return null;
+    if (p.onCall !== undefined || p.requestedBy !== undefined) {
+      if (p.onCall !== true || !isOnCallName(p.requestedBy)) return null;
+    }
+  }
   return value as WSEvent;
 }
 
@@ -283,6 +292,11 @@ export class VIGYLWSClient extends EventEmitter<Events> {
       case 'success':
       case 'error':
       case 'hitl_request': {
+        // A forwarded approval carries the requester's id, not one of our replies.
+        if (event.type === 'hitl_request' && event.payload.onCall) {
+          this.emit('hitl_request', event);
+          break;
+        }
         const request = this.pending.get(event.id);
         this.pending.delete(event.id);
         request?.resolve(event);

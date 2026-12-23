@@ -9,6 +9,8 @@ import { AddWorkspaceScreen } from '../screens/AddWorkspaceScreen';
 
 import { ServerInfoScreen } from '../screens/ServerInfoScreen';
 import type { ServerInfoActions } from '../lib/serverInfo';
+import { OnCallScreen } from '../screens/OnCallScreen';
+import type { OnCallActions } from '../lib/oncallProtocol';
 import { TeamScreen } from '../screens/TeamScreen';
 import { PaywallScreen } from '../screens/PaywallScreen';
 import type { BillingActions } from '../lib/billing';
@@ -26,6 +28,7 @@ export type WorkspacesStackParamList = {
   AddWorkspace: undefined;
   ServerInfo: undefined;
   Team: undefined;
+  OnCall: undefined;
   Paywall: undefined;
 };
 
@@ -50,9 +53,10 @@ const theme: Theme = {
   },
 };
 
-type WorkspaceActions = Partial<ServerInfoActions> & { team?: TeamActions; billing?: BillingActions };
+type WorkspaceActions = { actions: HomeActions & Partial<ServerInfoActions & OnCallActions>; team?: TeamActions; billing?: BillingActions };
 
-function WorkspacesStack({ serverInfo, team, billing }: WorkspaceActions) {
+function WorkspacesStack({ actions, team, billing }: WorkspaceActions) {
+  const { serverInfo, oncall, addShift, removeShift } = actions;
   return (
     <Stack.Navigator
       screenOptions={{
@@ -67,7 +71,10 @@ function WorkspacesStack({ serverInfo, team, billing }: WorkspaceActions) {
         {() => <ServerInfoScreen serverInfo={serverInfo} />}
       </Stack.Screen>
       <Stack.Screen name="Team" options={{ title: 'Team' }}>
-        {() => <TeamScreen team={team} />}
+        {({ navigation }) => <TeamScreen team={team} openOnCall={() => navigation.navigate('OnCall')} />}
+      </Stack.Screen>
+      <Stack.Screen name="OnCall" options={{ title: 'On call' }}>
+        {() => <OnCallScreen oncall={oncall} addShift={addShift} removeShift={removeShift} />}
       </Stack.Screen>
       <Stack.Screen name="Paywall" options={{ title: 'Plans' }}>
         {() => <PaywallScreen billing={billing} />}
@@ -76,7 +83,7 @@ function WorkspacesStack({ serverInfo, team, billing }: WorkspaceActions) {
   );
 }
 
-export function Navigation({ actions, team, billing }: { actions: HomeActions & Partial<ServerInfoActions>; team?: TeamActions; billing?: BillingActions }) {
+export function Navigation({ actions, team, billing }: WorkspaceActions) {
   return (
     <NavigationContainer theme={theme}>
       <Tab.Navigator
@@ -96,7 +103,7 @@ export function Navigation({ actions, team, billing }: { actions: HomeActions & 
         <Tab.Screen name="Pipeline" component={PipelineScreen} options={{ tabBarLabel: 'AGENTS', tabBarButtonTestID: 'tab-agents' }} />
         <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarLabel: 'HISTORY', tabBarButtonTestID: 'tab-history' }} />
         <Tab.Screen name="Workspaces" options={{ tabBarLabel: 'SERVERS', tabBarButtonTestID: 'tab-servers' }}>
-          {() => <WorkspacesStack serverInfo={actions.serverInfo} team={team} billing={billing} />}
+          {() => <WorkspacesStack actions={actions} team={team} billing={billing} />}
         </Tab.Screen>
       </Tab.Navigator>
     </NavigationContainer>

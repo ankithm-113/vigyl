@@ -141,6 +141,9 @@ export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now
           <Text style={styles.label}>APPROVAL REQUIRED</Text>
 
           <ScrollView style={styles.details} contentContainerStyle={styles.detailsContent}>
+            {approval.onCall && (
+              <Text style={styles.message}>You are on call. Requested by {approval.requestedBy}.</Text>
+            )}
             <Text style={styles.caption}>WILL RUN</Text>
             {approval.command ? (
               <Text style={styles.command} accessibilityLabel={'Will run: ' + approval.command} selectable>
@@ -164,9 +167,11 @@ export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now
               </View>
             )}
 
-            <Text style={styles.request} accessibilityLabel={'You asked: ' + request}>
-              {'you asked › ' + request}
-            </Text>
+            {!approval.onCall && (
+              <Text style={styles.request} accessibilityLabel={'You asked: ' + request}>
+                {'you asked › ' + request}
+              </Text>
+            )}
           </ScrollView>
 
           {expiresAt !== undefined && (
