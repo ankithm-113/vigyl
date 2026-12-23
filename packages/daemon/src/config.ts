@@ -273,6 +273,72 @@ export const EscalationConfigSchema = z
 
 export type EscalationConfig = z.infer<typeof EscalationConfigSchema>;
 
+/** Printable text only: no control characters, line separators or lone surrogates. */
+function isPrintableText(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029 || (code >= 0xd800 && code <= 0xdfff)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * One Datadog metric for the app's metrics widget (Month 7). The name and
+ * unit are shown on the phone as written here; the query goes to Datadog's
+ * metric query API through the Datadog MCP server, never to the model.
+ */
+export const MetricQuerySchema = z
+  .object({
+    name: z.string().min(1, 'needs a name').max(32).refine(isPrintableText, 'must be printable text'),
+    query: z.string().min(1, 'needs a Datadog query').max(500).refine(isPrintableText, 'must be printable text'),
+    unit: z.string().max(8).refine(isPrintableText, 'must be printable text').default(''),
+    warn: z.number().optional(),
+    critical: z.number().optional(),
+    lower_is_worse: z.boolean().default(false),
+  })
+  .strict()
+  .refine(
+    (q) =>
+      q.warn === undefined ||
+      q.critical === undefined ||
+      (q.lower_is_worse ? q.warn >= q.critical : q.warn <= q.critical),
+    { error: 'warn must come before critical (below it, or above it with lower_is_worse)' },
+  );
+
+export type MetricQuery = z.infer<typeof MetricQuerySchema>;
+
+export const DEFAULT_METRIC_QUERIES: readonly MetricQuery[] = [
+  { name: 'CPU', query: 'avg:system.cpu.user{*}', unit: '%', warn: 80, critical: 95, lower_is_worse: false },
+  { name: 'Memory', query: 'avg:system.mem.pct_usable{*}', unit: '%', warn: 20, critical: 10, lower_is_worse: true },
+  { name: 'Load', query: 'avg:system.load.1{*}', unit: '', warn: 4, critical: 8, lower_is_worse: false },
+];
+
+/**
+ * The app's metrics widget (Month 7). Used only when a Datadog MCP server is
+ * in mcp_servers; one snapshot is shared by every device for cache_seconds.
+ */
+export const MetricsConfigSchema = z
+  .object({
+    datadog: z
+      .object({
+        enabled: z.boolean().default(true),
+        cache_seconds: z.number().int().min(10).max(3600).default(60),
+        queries: z
+          .array(MetricQuerySchema)
+          .min(1, 'needs at least one query')
+          .max(8, 'at most 8 queries')
+          .refine((list) => new Set(list.map((q) => q.name)).size === list.length, 'query names must be unique')
+          .default(() => DEFAULT_METRIC_QUERIES.map((q) => ({ ...q }))),
+      })
+      .strict()
+      .prefault({}),
+  })
+  .strict();
+
+export type MetricsConfig = z.infer<typeof MetricsConfigSchema>;
+
 // Object prefaults are parsed so that omitted sections still receive every field default.
 export const VigylConfigSchema = z
   .object({
@@ -392,6 +458,8 @@ export const VigylConfigSchema = z
     analyze: AnalyzeConfigSchema.prefault({}),
 
     escalation: EscalationConfigSchema.prefault({}),
+
+    metrics: MetricsConfigSchema.prefault({}),
 
     mcp_servers: z
       .array(
@@ -857,6 +925,8 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
     analyze: { paths: [], watch: { enabled: false, files: [], max_alerts_per_minute: 3 } },
     // The routing key is not written here: PAGERDUTY_ROUTING_KEY goes in .env.
     escalation: { pagerduty: { enabled: false, max_per_hour: 10 } },
+    // Queries are left to their defaults (CPU, Memory, Load); used only with a Datadog MCP server.
+    metrics: { datadog: { enabled: true, cache_seconds: 60 } },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
     monitor: {
       enabled: true,

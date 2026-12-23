@@ -49,6 +49,11 @@ export {
   type AnalyzeConfig,
   EscalationConfigSchema,
   type EscalationConfig,
+  DEFAULT_METRIC_QUERIES,
+  MetricQuerySchema,
+  MetricsConfigSchema,
+  type MetricQuery,
+  type MetricsConfig,
 } from './config';
 
 export {
@@ -445,6 +450,23 @@ export {
   type ShiftChange,
   type ShiftView,
 } from './oncall';
+
+export {
+  METRICS_MESSAGES,
+  METRICS_TOOL,
+  METRICS_WINDOW_MINUTES,
+  MetricsService,
+  isDatadogServer,
+  metricStatus,
+  parseMetricsResult,
+  type MetricReading,
+  type MetricStatus,
+  type MetricsHub,
+  type MetricsOutcome,
+  type MetricsRefusal,
+  type MetricsServiceOptions,
+  type MetricsSnapshot,
+} from './metrics';
 
 export {
   PAGERDUTY_EVENTS_URL,

@@ -41,6 +41,7 @@ import { logger } from './logger';
 import type { TeamManager } from './team';
 import type { ApprovalDelegate } from './hitl';
 import type { OnCallStore } from './oncall';
+import { METRICS_MESSAGES, type MetricsOutcome } from './metrics';
 import type { AnalysisOutcome, BillingStatus } from './daemon';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
 import {
@@ -501,6 +502,8 @@ export interface WsDaemonLike {
   serverFacts?(): DaemonServerFacts;
   /** "/analyze <path or service>" (Month 7); absent means not offered. */
   analyze?(argument: string, options: { owner?: string; onProgress?: (message: string) => void }): Promise<AnalysisOutcome>;
+  /** The Datadog snapshot for /metrics (Month 7); absent means not configured. */
+  metrics?(): Promise<MetricsOutcome>;
 }
 
 export interface WsServerOptions {
@@ -740,6 +743,27 @@ export class VigylWebSocketServer {
         data: { status: outcome.code === 'limit_reached' ? 'limit_reached' : 'refused', code: outcome.code },
       },
     });
+  }
+
+  /**
+   * /metrics (Month 7) for the app's metrics widget. The snapshot is the same
+   * for every device and carries only configured names, units, numbers and
+   * statuses; the daemon builds and caches it.
+   */
+  private async sendMetrics(socket: import('ws').WebSocket, id: string): Promise<void> {
+    const metrics = this.daemon.metrics?.bind(this.daemon);
+    let outcome: MetricsOutcome;
+    try {
+      outcome = metrics ? await metrics() : { status: 'refused', reason: 'not_configured', message: METRICS_MESSAGES.not_configured };
+    } catch (err) {
+      logger.warn('Metrics could not be built', { reason: err instanceof Error ? err.message : String(err) });
+      outcome = { status: 'refused', reason: 'unavailable', message: METRICS_MESSAGES.unavailable };
+    }
+    if (outcome.status === 'metrics') {
+      this.send(socket, { id, type: 'success', payload: { message: 'Metrics', data: outcome.snapshot } });
+      return;
+    }
+    this.send(socket, { id, type: 'error', payload: { message: outcome.message, data: { status: 'refused', reason: outcome.reason } } });
   }
 
   private sendTeam(socket: import('ws').WebSocket, id: string, deviceId: string): void {
@@ -1055,6 +1079,12 @@ export class VigylWebSocketServer {
       }
       if (words[0]?.toLowerCase() === '/team' && words[1]?.toLowerCase() === 'remove' && words.length === 3) {
         await this.removeTeamMember(client.socket, message.id, client.deviceId, words[2] ?? '');
+        return;
+      }
+      // Metrics (Month 7): answered here like /server: no command runner,
+      // history, billing count or model call.
+      if (words[0]?.toLowerCase() === '/metrics' && words.length === 1) {
+        await this.sendMetrics(client.socket, message.id);
         return;
       }
       // On-call (Month 7): answered here like /team, outside the command log.

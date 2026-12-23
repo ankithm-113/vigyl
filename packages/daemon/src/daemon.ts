@@ -26,6 +26,7 @@ import * as path from 'path';
 import { ApprovalStore, approvalReasons, type ApprovalDelegate, type ApprovalOwner } from './hitl';
 import {
   McpHub,
+  type McpClientFactory,
   type McpTool,
   describeTools,
   mightNeedTool,
@@ -46,7 +47,7 @@ import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopRea
 import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
-import { resolveLlm, type VigylConfig } from './config';
+import { MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
 import { BillingManager } from './billing';
 import { loadOrCreateServerId, type DaemonServerFacts } from './server-identity';
 import { PagerDutyEscalation, escalationSummary, type EscalationOutcome, type GiveUpEvent } from './pagerduty-escalation';
@@ -61,6 +62,7 @@ import {
   type LogAnalysisResult,
 } from './log-analyzer';
 import { LogWatcher, type LogAlert } from './log-watcher';
+import { MetricsService, type MetricsOutcome } from './metrics';
 
 export const DAEMON_VERSION = '0.6.0';
 
@@ -318,6 +320,8 @@ export class VigylDaemon {
   /** The model for /analyze; the same provider settings the Supervisor uses. */
   private readonly llm: LlmProvider;
   private readonly logWatcher: LogWatcher | undefined;
+  /** The app's Datadog metrics widget (Month 7). */
+  private readonly metricsService: MetricsService;
 
   private running = false;
   private startedAt: number | undefined;
@@ -340,6 +344,8 @@ export class VigylDaemon {
       llm?: LlmProvider;
       /** Where give-ups are escalated; tests pass a fake. Default: PagerDuty when configured. */
       escalator?: Escalator;
+      /** How MCP servers are reached; tests pass a fake. Default: spawn them over stdio. */
+      mcpFactory?: McpClientFactory;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -358,7 +364,13 @@ export class VigylDaemon {
       config.hitl.timeout_seconds,
       (call) => `${call.tool} ${JSON.stringify(call.args)}`,
     );
-    this.mcp = new McpHub(config.mcp_servers ?? []);
+    this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory } : {});
+    this.metricsService = new MetricsService({
+      // A config built by hand (tests, embedders) may lack the section: use the schema defaults.
+      config: config.metrics?.datadog ?? MetricsConfigSchema.parse({}).datadog,
+      servers: config.mcp_servers ?? [],
+      hub: this.mcp,
+    });
     // One tracker for the app's agent pipeline. Parts injected by tests may be
     // fakes without the hook, so it is attached only where it exists.
     for (const part of [this.supervisor, this.executor, this.selfHeal, this.mcp] as unknown[]) {
@@ -506,6 +518,14 @@ export class VigylDaemon {
       ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
       mcpServers: this.mcp.connectedServers,
     };
+  }
+
+  /**
+   * For the WebSocket /metrics reply (Month 7): a Datadog snapshot shared by
+   * every device. Not a command: no model call, no history, not counted.
+   */
+  metrics(): Promise<MetricsOutcome> {
+    return this.metricsService.snapshot();
   }
 
   /**
