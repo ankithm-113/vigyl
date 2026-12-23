@@ -42,7 +42,8 @@ program
   .command('doctor')
   .description('Check everything Vigyl needs, including live credential checks')
   .option('--offline', 'skip the checks that need the network or cost tokens')
-  .action(async (options: { offline?: boolean }) => {
+  .option('--pty', 'only run a command through node-pty (no config needed); exit 0 or 1')
+  .action(async (options: { offline?: boolean; pty?: boolean }) => {
     finish(await doctor(options));
   });
 

@@ -11,7 +11,11 @@ import {
   cleanOutput,
   findExecutable,
   resolveShell,
+  nodePtyNativeDir,
+  ptySelfTest,
   ptyStatus,
+  repairSpawnHelper,
+  spawnHelperPath,
 } from './executor';
 import { SecurityError } from './security';
 
@@ -228,5 +232,88 @@ describe('ptyStatus', () => {
   it('reports node-pty loadable from the daemon package', () => {
     // The dependency lives here, so this is where doctor must ask.
     assert.deepEqual(ptyStatus(), { ok: true });
+  });
+});
+
+describe('ptySelfTest', () => {
+  it('runs a real command through node-pty on this machine', async () => {
+    const result = await ptySelfTest();
+    assert.equal(result.ok, true, JSON.stringify(result));
+  });
+
+  it('calls a shell that exits without the marker a spawn failure', async () => {
+    const result = await ptySelfTest({ command: 'exit 3' });
+    assert.equal(result.ok, false);
+    if (!result.ok) {
+      assert.equal(result.stage, 'spawn');
+      assert.match(result.reason, /code 3/);
+    }
+  });
+
+  it('gives up on a wedged shell and says so', async () => {
+    const command = process.platform === 'win32' ? 'ping -n 30 127.0.0.1' : 'sleep 30';
+    const startedAt = Date.now();
+    const result = await ptySelfTest({ command, timeoutMs: 300 });
+    assert.equal(result.ok, false);
+    if (!result.ok) assert.equal(result.stage, 'timeout');
+    assert.ok(Date.now() - startedAt < 5_000);
+  });
+});
+
+describe('node-pty install layout', () => {
+  let fake: string;
+
+  beforeEach(() => {
+    fake = fs.mkdtempSync(path.join(os.tmpdir(), 'vigyl-fakepty-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(fake, { recursive: true, force: true });
+  });
+
+  it('finds no native binary in an install that never compiled', () => {
+    assert.equal(nodePtyNativeDir(fake), undefined);
+    assert.equal(nodePtyNativeDir(undefined), undefined);
+    assert.equal(spawnHelperPath(fake), undefined);
+  });
+
+  it('prefers a compiled build over the prebuild, as node-pty itself does', () => {
+    const prebuild = path.join(fake, 'prebuilds', `${process.platform}-${process.arch}`);
+    const release = path.join(fake, 'build', 'Release');
+    for (const dir of [prebuild, release]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'pty.node'), '');
+    }
+    assert.equal(nodePtyNativeDir(fake), release);
+    fs.rmSync(release, { recursive: true });
+    assert.equal(nodePtyNativeDir(fake), prebuild);
+  });
+
+  it('locates the spawn-helper next to the binary it will load', { skip: process.platform === 'win32' }, () => {
+    const prebuild = path.join(fake, 'prebuilds', `${process.platform}-${process.arch}`);
+    fs.mkdirSync(prebuild, { recursive: true });
+    fs.writeFileSync(path.join(prebuild, 'pty.node'), '');
+    assert.equal(spawnHelperPath(fake), undefined);
+    fs.writeFileSync(path.join(prebuild, 'spawn-helper'), '');
+    assert.equal(spawnHelperPath(fake), path.join(prebuild, 'spawn-helper'));
+  });
+
+  it('makes a 0644 spawn-helper executable, as the registry tarball ships it', { skip: process.platform === 'win32' }, () => {
+    const helper = path.join(fake, 'spawn-helper');
+    fs.writeFileSync(helper, '');
+    fs.chmodSync(helper, 0o644);
+
+    const first = repairSpawnHelper(helper);
+    assert.deepEqual(first, { path: helper, repaired: true });
+    assert.equal(fs.statSync(helper).mode & 0o777, 0o755);
+
+    // Already executable: left alone.
+    assert.deepEqual(repairSpawnHelper(helper), { path: helper, repaired: false });
+  });
+
+  it('reports, rather than throws, when the helper cannot be fixed', { skip: process.platform === 'win32' }, () => {
+    const result = repairSpawnHelper(path.join(fake, 'missing-helper'));
+    assert.equal(result.repaired, false);
+    assert.ok(result.error !== undefined);
   });
 });
