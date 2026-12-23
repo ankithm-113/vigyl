@@ -18,6 +18,10 @@ export interface Config {
   port: number;
   // Exact HTTPS origins allowed to call POST /license/validate from a browser.
   webOrigins: string[];
+  // The customer portal (Sign in with GitHub) exists only when both are set
+  // and PUBLIC_URL is safe for its cookies; otherwise its routes are 404s.
+  githubClientId?: string;
+  githubClientSecret?: string;
 }
 
 export type Billing = 'monthly' | 'annual';
@@ -59,6 +63,17 @@ export function parseWebOrigins(value: string | undefined): { origins: string[];
     }
   }
   return { origins, ignored };
+}
+
+// Plain http is allowed for the portal only on the developer's own machine:
+// anywhere else its session cookie would travel unencrypted.
+export function isLocalDevUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' && (url.hostname === 'localhost' || url.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
 }
 
 export function isValidAdminKey(key: string | undefined): key is string {
@@ -122,6 +137,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       ': expected exact https:// origins with no path or credentials');
   }
 
+  const githubClientId = optional('GITHUB_CLIENT_ID');
+  const githubClientSecret = optional('GITHUB_CLIENT_SECRET');
+  let github = false;
+  if (githubClientId || githubClientSecret) {
+    if (!githubClientId || !githubClientSecret) {
+      console.warn('Customer portal disabled: set both GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET');
+    } else if (!publicUrl.startsWith('https://') && !isLocalDevUrl(publicUrl)) {
+      console.warn('Customer portal disabled: PUBLIC_URL must be https:// (http only for localhost or 127.0.0.1)');
+    } else {
+      github = true;
+    }
+  }
+
   return {
     stripeSecretKey: required('STRIPE_SECRET_KEY'),
     stripeWebhookSecret: required('STRIPE_WEBHOOK_SECRET'),
@@ -140,5 +168,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     dbPath: required('DB_PATH', './billing.db'),
     port: port('PORT', '3001'),
     webOrigins: web.origins,
+    ...(github ? { githubClientId, githubClientSecret } : {}),
   };
 }

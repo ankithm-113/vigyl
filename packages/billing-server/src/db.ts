@@ -37,6 +37,23 @@ export function openDatabase(path: string): DatabaseSync {
       type TEXT,
       processed_at TEXT
     );
+    -- Customer portal. Only SHA-256 hashes of OAuth states and session ids
+    -- are stored, so a copy of this file opens no session; times are epoch ms.
+    CREATE TABLE IF NOT EXISTS portal_states (
+      state_hash TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS portal_sessions (
+      id_hash TEXT PRIMARY KEY,
+      emails TEXT NOT NULL,
+      csrf TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS portal_resends (
+      key_hash TEXT NOT NULL,
+      sent_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS portal_resends_key ON portal_resends (key_hash, sent_at);
   `);
   return db;
 }

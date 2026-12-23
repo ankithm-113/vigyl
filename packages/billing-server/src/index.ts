@@ -7,6 +7,7 @@ import { hashKey, isLicenseKey } from './keys';
 import { createAdminHandler } from './admin';
 import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
 import { activatedPage, checkoutFailurePage, createPriceCache, html, pricingPage } from './pages';
+import { createPortalHandler, type PortalHooks } from './portal';
 
 const SIGNATURE_ERROR = { error: 'Invalid webhook signature' };
 
@@ -55,11 +56,17 @@ function billingOf(value: unknown): Billing | undefined {
   return value === 'monthly' || value === 'annual' ? value : undefined;
 }
 
-export function createServer(deps: Dependencies) {
+export function createServer(deps: Dependencies & PortalHooks) {
   const handleWebhook = createWebhookHandler(deps);
   const { config, db, stripe, clock } = deps;
   const prices = createPriceCache(deps);
   const handleAdmin = createAdminHandler(deps, json);
+  // Undefined without both GitHub settings: its paths then reach the 404 below.
+  const handlePortal = createPortalHandler(deps, async request => {
+    const raw = await readBody(request, 4096);
+    const type = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase();
+    return new URLSearchParams(type === 'application/x-www-form-urlencoded' ? raw.toString('utf8') : '');
+  });
 
   async function checkoutSession(plan: PaidPlan, email: string, price: string, billing: Billing): Promise<string> {
     const session = await stripe.checkout.sessions.create({
@@ -107,6 +114,7 @@ export function createServer(deps: Dependencies) {
         json(response, 200, { ok: true });
         return;
       }
+      if (handlePortal && await handlePortal(request, response)) return;
       if (request.method === 'GET') {
         if (handleAdmin && path?.split('?', 1)[0] === '/admin/metrics') {
           handleAdmin(request, response);

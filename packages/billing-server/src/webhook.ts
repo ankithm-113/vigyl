@@ -1,7 +1,7 @@
 import type Stripe from 'stripe';
 import type { DatabaseSync } from 'node:sqlite';
 import { planForPrice, type Config } from './config';
-import { bySubscription, transaction, type PaidPlan } from './db';
+import { bySubscription, transaction, type License, type PaidPlan } from './db';
 import { deriveKey, hashKey } from './keys';
 
 // Stripe v23 has item-level period ends; older event payloads may have the
@@ -71,6 +71,32 @@ function active(subscription: Subscription): number {
   return ['active', 'trialing', 'past_due'].includes(subscription.status) ? 1 : 0;
 }
 
+// The one licence email, used by the webhook and by the portal's re-send. It
+// always goes to the address stored on the licence, never to one supplied
+// with a request.
+export function sendLicenseEmail(config: Config, mailer: Mailer,
+    license: Pick<License, 'email' | 'plan'>, key: string): Promise<unknown> {
+  return mailer.sendMail({
+    from: config.mailFrom,
+    to: license.email,
+    subject: `Your Vigyl ${license.plan.toUpperCase()} license key`,
+    text: [
+      `Thanks for subscribing to Vigyl ${license.plan.toUpperCase()}.`,
+      '',
+      'Your license key:',
+      `  ${key}`,
+      '',
+      'Activate it on your server:',
+      `  vigyl license activate ${key}`,
+      '',
+      'Docs: https://vigyl.dev/docs',
+      'Support: hello@vigyl.dev',
+      '',
+      '- Ankith, Nulldesk',
+    ].join(String.fromCharCode(10)),
+  });
+}
+
 export function createWebhookHandler(deps: Dependencies) {
   const { db, config, stripe, mailer, clock } = deps;
   const sending = new Set<string>();
@@ -84,25 +110,7 @@ export function createWebhookHandler(deps: Dependencies) {
       const key = deriveKey(config.licenseKeySecret, id);
       // A changed derivation secret must never cause a different key to be mailed.
       if (hashKey(key) !== license.key_hash) throw new Error('License key mismatch');
-      await mailer.sendMail({
-        from: config.mailFrom,
-        to: license.email,
-        subject: `Your Vigyl ${license.plan.toUpperCase()} license key`,
-        text: [
-          `Thanks for subscribing to Vigyl ${license.plan.toUpperCase()}.`,
-          '',
-          'Your license key:',
-          `  ${key}`,
-          '',
-          'Activate it on your server:',
-          `  vigyl license activate ${key}`,
-          '',
-          'Docs: https://vigyl.dev/docs',
-          'Support: hello@vigyl.dev',
-          '',
-          '- Ankith, Nulldesk',
-        ].join(String.fromCharCode(10)),
-      });
+      await sendLicenseEmail(config, mailer, license, key);
       db.prepare('UPDATE licenses SET email_sent = 1, updated_at = ? WHERE subscription_id = ?')
         .run(clock().toISOString(), id);
     } catch {
