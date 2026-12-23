@@ -269,8 +269,14 @@ export class OnCallStore {
         changed = true;
         continue;
       }
-      if (!members.has(shift.deviceId) || end < cutoff) {
+      if (end < cutoff) {
         changed = true;
+        continue;
+      }
+      if (!members.has(shift.deviceId)) {
+        // An empty team is what an unreadable or corrupt team.json looks like (a team with a schedule always has its
+        // admin): hide the shifts but keep them on disk, or one bad read of team.json would delete the whole schedule.
+        if (members.size > 0) changed = true;
         continue;
       }
       kept.push(shift);

@@ -156,6 +156,19 @@ describe('the on-call schedule', () => {
     assert.deepEqual(onDisk.shifts.map((s) => s.deviceId), [bob.deviceId]);
   });
 
+  it('keeps the schedule on disk while the team reads as empty (an unreadable team.json), and shows it again after', () => {
+    const alice = member('Alice');
+    store().add(alice.deviceId, iso(NOW), iso(NOW + HOUR), 'owner');
+    const saved = members;
+    members = [];
+    assert.equal(store().current(), undefined);
+    assert.deepEqual(store().shifts(), []);
+    const onDisk = JSON.parse(fs.readFileSync(file(), 'utf8')) as { shifts: Array<{ deviceId: string }> };
+    assert.deepEqual(onDisk.shifts.map((s) => s.deviceId), [alice.deviceId]);
+    members = saved;
+    assert.equal(store().current()?.deviceId, alice.deviceId);
+  });
+
   it('removes a shift by id and refuses unknown or malformed ids', () => {
     const alice = member('Alice');
     const added = store().add(alice.deviceId, iso(NOW), iso(NOW + HOUR), 'owner');
