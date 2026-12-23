@@ -15,7 +15,7 @@ export const features = [
       link('Diagnose a skipped fix', '/docs/reference/troubleshooting/#patches')),
   ),
   page('approvals', 'Approvals',
-    'Approvals cannot be bypassed. When a request needs approval, check the exact command and its target before letting it run.',
+    'There is no flag or setting that skips approvals for phone, Slack, Telegram, the CLI or the terminal. The one deliberate exception is a webhook you set to allow-destructive, which may approve its own signed requests (see Webhooks). When a request needs approval, check the exact command and its target before letting it run.',
     section('rules', 'What triggers a prompt',
       'The model can flag a request as destructive or require review. Independently, the daemon checks the command, action and target for case-insensitive matches against hitl.require_for. Either check can pause execution.',
       json({ hitl: { require_for: ['production', 'env', 'delete', 'migrate', 'push'], timeout_seconds: 300 } }),
