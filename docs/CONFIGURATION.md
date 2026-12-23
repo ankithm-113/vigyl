@@ -207,8 +207,14 @@ month's usage. No paths, addresses, keys, tokens or environment values. The id
 sees this machine as a new server.
 
 **`billing`** controls the billing server URL and monthly free-tier command
-limit (a positive integer). Usage resets at the start of each UTC month. Pro
-and Team licenses are unlimited while valid. At startup, a cached license is
+limit (a positive integer). Usage resets at the start of each UTC month. Pro,
+Team and Enterprise licenses have unlimited commands while valid. Team seats
+(this server's paired devices plus pending invites) are 1 on the free tier,
+the license's seat count on Pro (default 1) and Team (default 10), and
+unlimited on Enterprise, so an Enterprise server never refuses an invite for
+seats. When a paid license expires the server is back to one seat. Enterprise
+adds priority email support; there is no uptime promise, because Vigyl runs on
+your own servers. At startup, a cached license is
 revalidated after 24 hours; a network failure keeps the cached plan only
 until its expiry, while revocation removes the license.
 Use `vigyl license status` to see usage or `vigyl license activate <key>` to

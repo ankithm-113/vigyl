@@ -64,6 +64,7 @@ function metrics(db: DatabaseSync, now: Date) {
            coalesce(sum(seats) FILTER (WHERE current AND plan = 'pro'), 0) AS pro_seats,
            count(*) FILTER (WHERE current AND plan = 'team') AS team_active,
            coalesce(sum(seats) FILTER (WHERE current AND plan = 'team'), 0) AS team_seats,
+           count(*) FILTER (WHERE current AND plan = 'enterprise') AS enterprise_active,
            count(*) FILTER (WHERE current AND valid_until <= $week) AS expiring,
            count(*) FILTER (WHERE current AND email_sent = 0) AS unsent,
            count(*) FILTER (WHERE created_at BETWEEN $monthAgo AND $now) AS new_licences,
@@ -76,6 +77,8 @@ function metrics(db: DatabaseSync, now: Date) {
     by_plan: {
       pro: { active: counts.pro_active, seats: counts.pro_seats },
       team: { active: counts.team_active, seats: counts.team_seats },
+      // Enterprise seats are unlimited (stored 0), so there is no sum to report.
+      enterprise: { active: counts.enterprise_active, seats: null },
     },
     expiring_within_7_days: counts.expiring,
     email_not_sent: counts.unsent,

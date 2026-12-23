@@ -10,7 +10,8 @@ Required: STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, STRIPE_PRICE_PRO, STRIPE_PRI
 LICENSE_KEY_SECRET, SMTP_HOST, SMTP_USER, SMTP_PASS.
 
 Optional: SMTP_PORT, MAIL_FROM, PUBLIC_URL, DB_PATH, PORT, STRIPE_PRICE_PRO_ANNUAL,
-STRIPE_PRICE_TEAM_ANNUAL, WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET.
+STRIPE_PRICE_TEAM_ANNUAL, STRIPE_PRICE_ENTERPRISE, STRIPE_PRICE_ENTERPRISE_ANNUAL,
+WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET.
 
 Prices are never in this code. Every STRIPE_PRICE_* value is a Stripe price id
 (price_...); the amount, currency and interval shown on /pricing are read from
@@ -37,12 +38,45 @@ POST /checkout takes { plan, email, billing } as JSON or as a form. billing is
 "monthly" or "annual" and defaults to "monthly" when absent (the mobile app sends
 none). Annual sessions also carry metadata.billing = "annual".
 
+## Enterprise
+
+Enterprise is unlimited commands, unlimited seats, team invites and priority email
+support. No uptime or SLA is promised: Vigyl runs on the customer's own servers.
+
+It is offered only when STRIPE_PRICE_ENTERPRISE (monthly) is set. Without it /pricing
+shows no Enterprise card and an Enterprise checkout returns 400 "This plan is not
+available" without calling Stripe. STRIPE_PRICE_ENTERPRISE_ANNUAL adds the annual
+choice and is refused at start-up without the monthly one. Create both on one
+Enterprise product in the Stripe dashboard, like the other plans.
+
+POST /checkout takes plan "enterprise" with the same billing field. As for PRO and
+TEAM, the subscription's price id decides the plan, so metadata cannot turn a TEAM
+price into Enterprise or the other way round. Keys are derived exactly as for the
+other plans. The licence email adds "Priority email support: reply to this email."
+
+An Enterprise licence stores seats = 0 in SQLite, meaning unlimited.
+
+### The licences table migration
+
+Databases created before Enterprise have CHECK(plan IN ('pro','team')) on the
+licences table, which SQLite cannot alter. On start-up the server reads the table's
+definition from sqlite_master; if it does not accept 'enterprise', it rebuilds the
+table inside one transaction: a new table with the current definition, every row and
+column copied, row counts checked, the old table dropped, the new one renamed, and
+the old table's own indexes and triggers recreated. Any failure rolls everything back
+and the server does not start; a table with a column this version does not know is
+refused the same way rather than trimmed. The other tables are not touched. Later
+starts find 'enterprise' and do nothing. Back up the database file before the first
+start of this version all the same.
+
 ## Licence validation
 
 POST /license/validate with JSON { "key": "vgl_..." } returns:
 
-- 200 { "valid": true, "plan": "pro" | "team", "seats": number, "validUntil": ISO date,
-  "teamId"?: string } for an active, unexpired key (teamId only when set);
+- 200 { "valid": true, "plan": "pro" | "team" | "enterprise", "seats": number | null,
+  "validUntil": ISO date, "teamId"?: string } for an active, unexpired key (teamId only
+  when set). seats is null for Enterprise only (unlimited); PRO and TEAM always get an
+  integer of 1 or more, exactly as before;
 - 200 { "valid": false } for an unknown, revoked or expired key;
 - 400 { "valid": false } for a malformed key or body.
 
@@ -78,6 +112,8 @@ The JSON contains a UTC timestamp and aggregate counts only, with no customer da
 It covers active and inactive licences, active licences and seats per plan, expiries
 in the next seven days, new licences in the last 30 days and Stripe events in the
 last 24 hours. Check `email_not_sent` for active licences that need email follow-up.
+`by_plan` has `pro`, `team` and `enterprise`; Enterprise seats are unlimited, so its
+`seats` is always null (its `active` count is the number of Enterprise licences).
 Revenue is in the Stripe dashboard.
 
 Ten failed attempts within a minute block all clients for one minute. A 429
@@ -115,7 +151,7 @@ What it does:
   verified emails and a CSRF token.
 - The account page lists each licence bought with one of those emails (matched
   without regard to case): plan, seats, valid-until date, active or not, and "Team"
-  for a team licence. It never shows a key, its hash, or a subscription, customer
+  for a team licence (seats show "Unlimited" for Enterprise). It never shows a key, its hash, or a subscription, customer
   or team id. With no match it says so and lists the verified emails.
 - "Email my key again" re-derives the key from LICENSE_KEY_SECRET and sends the same
   email as after checkout, to the email stored on the licence only. At most three
@@ -150,6 +186,7 @@ GET / (redirects to /pricing), GET /pricing and GET /activated are served by the
 billing server itself. Pricing uses the configured Stripe prices, monthly and any
 annual ones, with a ten-minute cache; paid plans submit a same-origin form to
 POST /checkout, with a monthly (default) or annual choice when an annual price is set.
+The Enterprise card appears only when STRIPE_PRICE_ENTERPRISE is set.
 Set PUBLIC_URL to the billing server's own HTTPS URL (for example,
 https://billing.vigyl.dev) so Stripe's success and cancel URLs land on these pages.
 

@@ -1,8 +1,8 @@
 import { createServer as httpServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import Stripe from 'stripe';
 import nodemailer from 'nodemailer';
-import { annualPrice, loadConfig, type Billing } from './config';
-import { byHash, openDatabase, type PaidPlan } from './db';
+import { annualPrice, loadConfig, monthlyPrice, type Billing, type PaidPlan } from './config';
+import { byHash, openDatabase } from './db';
 import { hashKey, isLicenseKey } from './keys';
 import { createAdminHandler } from './admin';
 import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
@@ -175,9 +175,12 @@ export function createServer(deps: Dependencies & PortalHooks) {
           json(response, 200, { valid: false });
           return;
         }
-        // The daemon accepts an optional string, not a nullable teamId.
+        // The daemon accepts an optional string, not a nullable teamId. Seats
+        // are null for Enterprise only (stored 0, unlimited); PRO and TEAM
+        // replies are exactly what they were.
         json(response, 200, {
-          valid: true, plan: license.plan, validUntil: license.valid_until, seats: license.seats,
+          valid: true, plan: license.plan, validUntil: license.valid_until,
+          seats: license.plan === 'enterprise' ? null : license.seats,
           ...(license.team_id === null ? {} : { teamId: license.team_id }),
         });
         return;
@@ -192,12 +195,16 @@ export function createServer(deps: Dependencies & PortalHooks) {
         return;
       }
       const billing = billingOf(body.billing);
-      const price = billing === 'annual' ? annualPrice(config, body.plan)
-        : billing === 'monthly' ? (body.plan === 'pro' ? config.stripePricePro : config.stripePriceTeam)
+      // Enterprise exists only when its monthly price is configured.
+      const offered = monthlyPrice(config, body.plan) !== undefined;
+      const price = !offered ? undefined
+        : billing === 'annual' ? annualPrice(config, body.plan)
+        : billing === 'monthly' ? monthlyPrice(config, body.plan)
         : undefined;
       if (!billing || !price) {
         // Fixed messages only: the submitted value is never echoed back.
-        const message = billing ? 'Annual billing is not available for this plan' : 'Invalid billing period';
+        const message = !billing ? 'Invalid billing period'
+          : !offered ? 'This plan is not available' : 'Annual billing is not available for this plan';
         if (form) {
           html(response, 400, pricingPage(await prices.getCached(), message + '.'));
         } else {

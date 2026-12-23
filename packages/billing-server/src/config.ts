@@ -6,6 +6,10 @@ export interface Config {
   // Optional: when unset, annual billing is not offered for that plan.
   stripePriceProAnnual?: string;
   stripePriceTeamAnnual?: string;
+  // Optional: when unset, Enterprise is not offered at all. Its annual price
+  // is accepted only together with the monthly one.
+  stripePriceEnterprise?: string;
+  stripePriceEnterpriseAnnual?: string;
   licenseKeySecret: string;
   adminKey?: string;
   smtpHost: string;
@@ -25,21 +29,31 @@ export interface Config {
 }
 
 export type Billing = 'monthly' | 'annual';
+export type PaidPlan = 'pro' | 'team' | 'enterprise';
 
 // The configured price ids are the only source of truth for which plan a
 // subscription is; prices themselves live in Stripe, never in this code.
 export function planForPrice(config: Config, priceId: unknown):
-    { plan: 'pro' | 'team'; billing: Billing } | undefined {
+    { plan: PaidPlan; billing: Billing } | undefined {
   if (typeof priceId !== 'string' || !priceId) return undefined;
   if (priceId === config.stripePricePro) return { plan: 'pro', billing: 'monthly' };
   if (priceId === config.stripePriceTeam) return { plan: 'team', billing: 'monthly' };
   if (priceId === config.stripePriceProAnnual) return { plan: 'pro', billing: 'annual' };
   if (priceId === config.stripePriceTeamAnnual) return { plan: 'team', billing: 'annual' };
+  if (priceId === config.stripePriceEnterprise) return { plan: 'enterprise', billing: 'monthly' };
+  if (priceId === config.stripePriceEnterpriseAnnual) return { plan: 'enterprise', billing: 'annual' };
   return undefined;
 }
 
-export function annualPrice(config: Config, plan: 'pro' | 'team'): string | undefined {
-  return plan === 'pro' ? config.stripePriceProAnnual : config.stripePriceTeamAnnual;
+// Undefined when that plan and period are not offered on this server.
+export function monthlyPrice(config: Config, plan: PaidPlan): string | undefined {
+  return plan === 'pro' ? config.stripePricePro
+    : plan === 'team' ? config.stripePriceTeam : config.stripePriceEnterprise;
+}
+
+export function annualPrice(config: Config, plan: PaidPlan): string | undefined {
+  return plan === 'pro' ? config.stripePriceProAnnual
+    : plan === 'team' ? config.stripePriceTeamAnnual : config.stripePriceEnterpriseAnnual;
 }
 
 // A browser Origin header is scheme://host[:port] with no path, so only an
@@ -118,7 +132,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   }
 
   const prices = [required('STRIPE_PRICE_PRO'), required('STRIPE_PRICE_TEAM'),
-    optional('STRIPE_PRICE_PRO_ANNUAL'), optional('STRIPE_PRICE_TEAM_ANNUAL')] as const;
+    optional('STRIPE_PRICE_PRO_ANNUAL'), optional('STRIPE_PRICE_TEAM_ANNUAL'),
+    optional('STRIPE_PRICE_ENTERPRISE'), optional('STRIPE_PRICE_ENTERPRISE_ANNUAL')] as const;
+  // An annual Enterprise price alone would sell a plan that /pricing never shows.
+  if (prices[5] && !prices[4]) {
+    throw new Error('Invalid Stripe prices: STRIPE_PRICE_ENTERPRISE_ANNUAL needs STRIPE_PRICE_ENTERPRISE');
+  }
   const defined = prices.filter((price): price is string => price !== undefined);
   // One price id for two plans would let a purchase map to the wrong plan.
   if (new Set(defined).size !== defined.length) {
@@ -157,6 +176,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     stripePriceTeam: prices[1],
     ...(prices[2] ? { stripePriceProAnnual: prices[2] } : {}),
     ...(prices[3] ? { stripePriceTeamAnnual: prices[3] } : {}),
+    ...(prices[4] ? { stripePriceEnterprise: prices[4] } : {}),
+    ...(prices[5] ? { stripePriceEnterpriseAnnual: prices[5] } : {}),
     licenseKeySecret,
     ...(adminKey ? { adminKey } : {}),
     smtpHost: required('SMTP_HOST'),

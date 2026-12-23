@@ -37,6 +37,8 @@ describe('billing', () => {
     for (const [plan, seats, expected] of [
       ['free', 99, 1], ['pro', undefined, 1], ['pro', 3, 3],
       ['team', undefined, 10], ['team', 20, 20],
+      // Enterprise is unlimited, whatever (if anything) the reply says.
+      ['enterprise', null, null], ['enterprise', undefined, null], ['enterprise', 5, null],
     ] as const) {
       const billing = manager({ fetch: response({ ...GOOD, plan, seats }) });
       await billing.init();
@@ -148,9 +150,14 @@ describe('billing', () => {
     for (const reply of [
       { ...GOOD, valid: false },
       { ...GOOD, valid: 'true' },
-      { ...GOOD, plan: 'enterprise' },
+      { ...GOOD, plan: 'platinum' },
+      { ...GOOD, plan: 'ENTERPRISE', seats: null },
       { ...GOOD, validUntil: 'not a date' },
       { ...GOOD, seats: 0 },
+      // Only Enterprise may be unlimited: null seats on PRO or TEAM is malformed.
+      { ...GOOD, seats: null },
+      { ...GOOD, plan: 'team', seats: null },
+      { ...GOOD, plan: 'enterprise', seats: 0 },
       { ...GOOD, seats: 1.5 },
       { ...GOOD, teamId: 12 },
       { valid: true, plan: 'pro' },
@@ -270,9 +277,10 @@ describe('billing', () => {
     assert.equal(billing.getUsageSummary().month, '2027-02');
   });
 
-  for (const plan of ['pro', 'team'] as const) {
+  for (const plan of ['pro', 'team', 'enterprise'] as const) {
     it(`counts unlimited ${plan} usage`, async () => {
-      const billing = manager({ freeLimit: 1, fetch: response({ ...GOOD, plan, seats: 2, teamId: 'team-test' }) });
+      const seats = plan === 'enterprise' ? null : 2;
+      const billing = manager({ freeLimit: 1, fetch: response({ ...GOOD, plan, seats, teamId: 'team-test' }) });
       await billing.init();
       assert.equal((await billing.activateLicense(KEY)).success, true);
       for (let i = 0; i < 3; i++) {
@@ -285,4 +293,53 @@ describe('billing', () => {
       assert.equal(summary.used, 3);
     });
   }
+
+  it('loads a 0.5.0-era cached licence file (pro or team, integer seats) unchanged, without a fetch', async () => {
+    const offline: typeof fetch = async () => { throw new Error('unexpected fetch'); };
+    for (const [plan, seats] of [['pro', 3], ['team', 10]] as const) {
+      fs.mkdirSync(stateDir, { recursive: true });
+      // Written exactly as 0.5.0 wrote it: JSON.stringify(status, null, 2).
+      const cached = JSON.stringify({ plan, validUntil: '2028-01-01T00:00:00Z', seats, teamId: 'team-test',
+        cachedAt: '2026-12-15T06:00:00.000Z' }, null, 2);
+      fs.writeFileSync(file('license.json'), cached);
+      fs.writeFileSync(file('license.key'), KEY);
+      const billing = manager({ fetch: offline });
+      await billing.init();
+      assert.equal(billing.getUsageSummary().plan, plan);
+      assert.equal(billing.getUsageSummary().limit, null);
+      assert.equal(billing.seatLimit(), seats);
+      assert.equal(fs.readFileSync(file('license.json'), 'utf8'), cached);
+    }
+  });
+
+  it('caches an Enterprise licence, reloads it unlimited, and drops to one seat when it expires', async () => {
+    const billing = manager({ fetch: response({ ...GOOD, plan: 'enterprise', seats: null,
+      validUntil: '2026-12-16T00:00:00Z' }) });
+    await billing.init();
+    const activated = await billing.activateLicense(KEY);
+    assert.equal(activated.success, true);
+    assert.equal(activated.message, 'Activated ENTERPRISE plan. Valid until 2026-12-16T00:00:00Z.');
+    assert.equal(JSON.parse(fs.readFileSync(file('license.json'), 'utf8')).seats, null);
+    const restarted = manager({ fetch: async () => { throw new Error('unexpected fetch'); } });
+    await restarted.init();
+    assert.equal(restarted.getUsageSummary().plan, 'enterprise');
+    assert.equal(restarted.getUsageSummary().limit, null);
+    assert.equal(restarted.seatLimit(), null);
+    date = new Date('2026-12-16T00:00:00Z');
+    assert.equal(restarted.getUsageSummary().plan, 'free');
+    assert.equal(restarted.seatLimit(), 1);
+  });
+
+  it('ignores a cached file that claims unlimited seats for PRO or TEAM', async () => {
+    for (const plan of ['pro', 'team']) {
+      fs.mkdirSync(stateDir, { recursive: true });
+      fs.writeFileSync(file('license.json'), JSON.stringify({ plan, validUntil: '2028-01-01T00:00:00Z', seats: null,
+        cachedAt: '2026-12-15T06:00:00.000Z' }));
+      fs.writeFileSync(file('license.key'), KEY);
+      const billing = manager({ fetch: async () => { throw new Error('unexpected fetch'); } });
+      await billing.init();
+      assert.equal(billing.getUsageSummary().plan, 'free');
+      assert.equal(billing.seatLimit(), 1);
+    }
+  });
 });

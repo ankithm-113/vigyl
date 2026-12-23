@@ -131,7 +131,7 @@ export interface ServerInfoInputs {
   daemon: DaemonServerFacts;
   agents: Readonly<AgentState>;
   interfaces: ServerInterfaces;
-  plan: { plan: 'free' | 'pro' | 'team'; used: number; limit: number | null };
+  plan: { plan: 'free' | 'pro' | 'team' | 'enterprise'; used: number; limit: number | null };
 }
 
 export interface ServerInfo {
@@ -149,7 +149,7 @@ export interface ServerInfo {
   slack: boolean;
   telegram: boolean;
   dashboard: { enabled: boolean; terminal: boolean };
-  plan: { tier: 'free' | 'pro' | 'team'; used: number; limit: number | null };
+  plan: { tier: 'free' | 'pro' | 'team' | 'enterprise'; used: number; limit: number | null };
 }
 
 export const SERVER_INFO_LIMITS = Object.freeze({
@@ -184,7 +184,7 @@ function flag(value: unknown): boolean {
   return value === true;
 }
 
-const TIERS = ['free', 'pro', 'team'] as const;
+const TIERS = ['free', 'pro', 'team', 'enterprise'] as const;
 
 /** The contract's `data`, exactly: these keys, these types, these caps. */
 export function buildServerInfo(input: ServerInfoInputs): ServerInfo {
@@ -197,7 +197,7 @@ export function buildServerInfo(input: ServerInfoInputs): ServerInfo {
 
   const tier = TIERS.includes(input.plan.plan) ? input.plan.plan : 'free';
   const used = Number.isFinite(input.plan.used) ? Math.max(0, Math.floor(input.plan.used)) : 0;
-  // Pro and Team are unlimited whatever the summary says.
+  // Pro, Team and Enterprise are unlimited whatever the summary says.
   const limit =
     tier !== 'free' || input.plan.limit === null || !Number.isFinite(input.plan.limit)
       ? null

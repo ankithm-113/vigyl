@@ -2,22 +2,28 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
 
-const PlanSchema = z.enum(['free', 'pro', 'team']);
+const PlanSchema = z.enum(['free', 'pro', 'team', 'enterprise']);
 const IsoDateSchema = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
 const DetailsSchema = z.object({
   plan: PlanSchema,
   validUntil: IsoDateSchema,
-  seats: z.number().int().positive().optional(),
+  // null means unlimited, and only an Enterprise licence may say so: a PRO or
+  // TEAM reply with null seats is malformed, never a free upgrade.
+  seats: z.number().int().positive().nullable().optional(),
   teamId: z.string().optional(),
 });
+const unlimitedOnlyForEnterprise = (details: { plan: Plan; seats?: number | null }): boolean =>
+  details.seats !== null || details.plan === 'enterprise';
 // Invalid licences intentionally return only { valid: false }; do not require paid details.
 const ReplySchema = z.discriminatedUnion('valid', [
   z.object({ valid: z.literal(false) }),
   DetailsSchema.extend({ valid: z.literal(true) }),
-]);
+]).refine((reply) => !reply.valid || unlimitedOnlyForEnterprise(reply));
+// A 0.5.0 cache file (pro or team, integer seats) still parses unchanged.
 const LicenseSchema = DetailsSchema.partial({ validUntil: true }).extend({
   cachedAt: z.iso.datetime(),
-}).refine((status) => status.plan === 'free' || status.validUntil !== undefined);
+}).refine((status) => (status.plan === 'free' || status.validUntil !== undefined) &&
+  unlimitedOnlyForEnterprise(status));
 const UsageSchema = z.object({
   month: z.string().regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/),
   commandCount: z.number().int().nonnegative(),
@@ -137,11 +143,13 @@ export class BillingManager {
     this.saveUsage();
   }
 
-  seatLimit(): number {
+  /** Seats the licence allows; null means unlimited (Enterprise). */
+  seatLimit(): number | null {
     switch (this.effectivePlan()) {
       case 'free': return 1;
       case 'pro': return this.status.seats ?? 1;
       case 'team': return this.status.seats ?? 10;
+      case 'enterprise': return null;
     }
   }
 
