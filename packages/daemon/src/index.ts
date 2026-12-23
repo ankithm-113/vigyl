@@ -335,6 +335,18 @@ export {
 } from './billing';
 
 export {
+  NO_INTERFACES,
+  SERVER_ID_FILE,
+  buildServerInfo,
+  isServerId,
+  loadOrCreateServerId,
+  serverIdPath,
+  type DaemonServerFacts,
+  type ServerInfo,
+  type ServerInterfaces,
+} from './server-identity';
+
+export {
   TeamManager,
   type InviteCreated,
   type InviteResult,

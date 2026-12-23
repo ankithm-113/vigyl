@@ -48,6 +48,13 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
 
   await daemon.start();
   await bot.start();
+  // bot.start() resolved, so Telegram is polling; if it stops, this process exits.
+  const telegramRunning = true;
+
+  // Declared before the WebSocket server starts: its /server reply reads them
+  // through a function, and a device can ask before Slack or the dashboard is up.
+  let dashboard: DashboardServer | undefined;
+  let slack: SlackInterface | undefined;
 
   // The WebSocket interface runs beside Telegram, not instead of it. It is off
   // unless configured, and a failure to bind is not fatal: the daemon is still
@@ -68,6 +75,12 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       host: config.ws.host,
       workspaceRoot: config.workspace_root,
       team,
+      // For /server: which interfaces are actually up right now.
+      interfaces: () => ({
+        telegram: telegramRunning,
+        slack: slack !== undefined,
+        dashboard: { enabled: dashboard !== undefined, terminal: dashboard !== undefined && config.dashboard.terminal },
+      }),
     });
     try {
       await ws.start();
@@ -82,7 +95,6 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
 
   // The local read-only dashboard. Like the WebSocket, a failure to bind (port
   // in use) is logged and survived: startDashboard never throws.
-  let dashboard: DashboardServer | undefined;
   if (config.dashboard.enabled) {
     const workspaceRoot = config.workspace_root;
     dashboard = await startDashboard({
@@ -113,7 +125,6 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
 
   // Slack (Month 5), beside Telegram. Like the WebSocket, a failure to start
   // (bad token, Slack down) is logged and survived: Telegram still works.
-  let slack: SlackInterface | undefined;
   if (config.slack.enabled) {
     const candidate = new SlackInterface(slackOptionsFromConfig(config.slack), daemon);
     try {
