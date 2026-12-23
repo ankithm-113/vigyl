@@ -36,7 +36,7 @@ const fakeDaemon = {
   agentState: undefined,
 };
 
-async function startTeamServer(seats: number): Promise<{ port: number; team: TeamManager; owner: { deviceId: string; secret: string } }> {
+async function startTeamServer(seats: number | null): Promise<{ port: number; team: TeamManager; owner: { deviceId: string; secret: string } }> {
   const owner = await addDevice(workspace, 'owner phone');
   const team = new TeamManager({ stateDir: path.join(workspace, '.vigyl'), seatLimit: () => seats });
   team.sync(listDevices(workspace).map((d) => d.deviceId));
@@ -177,6 +177,18 @@ describe('live: team invites over the WebSocket server', () => {
 
     const asMember = await command(port, member, '/team');
     assert.equal((asMember.payload.data as { isAdmin: boolean }).isAdmin, false);
+  });
+
+  it('with unlimited seats (Enterprise) invites are never refused for seats, and /team says limit null', async () => {
+    const { port, owner } = await startTeamServer(null);
+    const first = await command(port, owner, '/invite');
+    assert.equal((await redeem(port, { token: first.payload.data?.['token'], name: 'Asha' })).status, 200);
+    for (let i = 0; i < 6; i++) {
+      const invite = await command(port, owner, '/invite');
+      assert.equal(invite.type, 'success', String(invite.payload.message));
+    }
+    const snapshot = await command(port, owner, '/team');
+    assert.deepEqual((snapshot.payload.data as { seats: unknown }).seats, { used: 8, limit: null });
   });
 
   it('an admin removes a member: credentials revoked, live connection closed, cannot reconnect', async () => {

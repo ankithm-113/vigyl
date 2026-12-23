@@ -124,4 +124,18 @@ describe('vigyl team', () => {
     assert.equal(await teamRemove('unknown', options()), 1);
     assert.match(printed.read(), /No team member/);
   });
+
+  it('an Enterprise licence shows unlimited seats and invites past ten', async t => {
+    await addDevice(workspace, 'My phone');
+    const enterprise = { ...options(),
+      fetch: async () => Response.json({ valid: true, plan: 'enterprise', validUntil: '2099-01-01T00:00:00Z', seats: null }) };
+    const billing = new BillingManager({ stateDir, billingUrl: 'https://billing.example', fetch: enterprise.fetch });
+    assert.equal((await billing.activateLicense(KEY)).success, true);
+    const printed = output(t);
+    for (let i = 0; i < 12; i++) assert.equal(await teamInvite(enterprise), 0);
+    printed.clear();
+    assert.equal(await teamStatus(enterprise), 0);
+    assert.match(printed.read(), /Plan: ENTERPRISE/);
+    assert.ok(printed.read().includes('Seats: 13 used, unlimited'));
+  });
 });

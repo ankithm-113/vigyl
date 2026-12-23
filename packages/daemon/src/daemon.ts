@@ -120,7 +120,7 @@ export interface LimitReachedResult {
 
 /** What the app's paywall needs: no key, no licence details. */
 export interface BillingStatus {
-  plan: 'free' | 'pro' | 'team';
+  plan: 'free' | 'pro' | 'team' | 'enterprise';
   used: number;
   /** Commands allowed this month; null when unlimited. */
   limit: number | null;
@@ -424,9 +424,14 @@ export class VigylDaemon {
     };
   }
 
-  /** Team seats the current licence allows (free 1). Team invites read this on every check. */
-  seatLimit(): number {
-    return this.billing.seatLimit?.() ?? 1;
+  /**
+   * Team seats the current licence allows (free 1; null is unlimited, for
+   * Enterprise). Team invites read this on every check. Not `?? 1`: that
+   * would turn Enterprise's null into one seat.
+   */
+  seatLimit(): number | null {
+    const limit = this.billing.seatLimit?.();
+    return limit === undefined ? 1 : limit;
   }
 
   async handleCommand(

@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
+import { BillingManager } from './billing';
 import { TeamManager, type InviteCreated } from './team';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -11,7 +12,7 @@ const INVALID = { ok: false, reason: 'This invite is not valid. Ask for a new on
 let workspace: string;
 let stateDir: string;
 let date: Date;
-let limit: number;
+let limit: number | null;
 let entropy: number;
 
 function manager(): TeamManager {
@@ -263,5 +264,42 @@ describe('team', () => {
     assert.equal(cli.isMember('member-device'), true);
     cli.removeMember('member-device');
     assert.equal(daemon.isMember('member-device'), false);
+  });
+});
+
+// Month 6 Day 6: an Enterprise licence has no seat limit (null), so seats never block an invite.
+describe('team with unlimited seats', () => {
+  it('creates and redeems invites past any count when the limit is null', async () => {
+    const team = manager();
+    team.sync(['admin']);
+    limit = null;
+    assert.equal(team.seatLimit(), null);
+    const created = Array.from({ length: 30 }, () => invite(team, 'admin'));
+    assert.equal(team.seatsUsed(), 31);
+    let device = 0;
+    for (const { token } of created.slice(0, 12)) {
+      const result = await team.redeemInvite(token, 'Person', async () => ({ deviceId: 'member-' + ++device }));
+      assert.equal(result.ok, true);
+    }
+    assert.equal(team.members().length, 13);
+    assert.equal(team.seatsUsed(), 31);
+    // A limit coming back (licence expired to free) applies again at once.
+    limit = 1;
+    assert.equal(team.createInvite('admin').ok, false);
+  });
+
+  it('a real Enterprise BillingManager gives the team no seat limit', async () => {
+    const billing = new BillingManager({
+      stateDir, billingUrl: 'https://billing.example', now: () => date,
+      fetch: async () => Response.json({ valid: true, plan: 'enterprise', seats: null, validUntil: '2028-01-01T00:00:00Z' }),
+    });
+    await billing.init();
+    assert.equal((await billing.activateLicense('fixture-license_ab12')).success, true);
+    const team = new TeamManager({ stateDir, seatLimit: () => billing.seatLimit(), now: () => date,
+      randomBytes: size => Buffer.alloc(size, ++entropy) });
+    team.sync(['admin']);
+    for (let i = 0; i < 15; i++) assert.equal(team.createInvite('admin').ok, true);
+    assert.equal(team.seatLimit(), null);
+    assert.equal(team.seatsUsed(), 16);
   });
 });

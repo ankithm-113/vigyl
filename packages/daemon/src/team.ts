@@ -19,7 +19,8 @@ export type RedeemResult = { ok: true; member: TeamMember } | { ok: false; reaso
 
 export interface TeamManagerOptions {
   stateDir: string;
-  seatLimit: () => number;
+  /** null means unlimited (an Enterprise licence): seats never block an invite. */
+  seatLimit: () => number | null;
   now?: () => Date;
   randomBytes?: (size: number) => Buffer;
 }
@@ -116,7 +117,7 @@ export class TeamManager {
     }
     const now = this.now();
     const limit = this.options.seatLimit();
-    if (this.countSeats(team, now) + this.inFlight.size >= limit) {
+    if (limit !== null && this.countSeats(team, now) + this.inFlight.size >= limit) {
       return { ok: false, reason: this.limitReason(limit) };
     }
     const token = 'vgi_' + this.random(32).toString('base64url');
@@ -140,7 +141,7 @@ export class TeamManager {
     if (!validName(name)) return { ok: false, reason: 'Name must contain 1-64 printable characters.' };
     const limit = this.options.seatLimit();
     // This invite already occupies one seat; redemption converts that seat to a member.
-    if (this.countSeats(team, now) + this.inFlight.size > limit) {
+    if (limit !== null && this.countSeats(team, now) + this.inFlight.size > limit) {
       return { ok: false, reason: this.limitReason(limit) };
     }
 
@@ -180,8 +181,8 @@ export class TeamManager {
     return this.load().invites.filter(invite => this.isPending(invite, now)).map(({ expiresAt }) => ({ expiresAt }));
   }
 
-  /** The limit every check uses, so what the app shows is what is enforced. */
-  seatLimit(): number {
+  /** The limit every check uses, so what the app shows is what is enforced. null: unlimited. */
+  seatLimit(): number | null {
     return this.options.seatLimit();
   }
 

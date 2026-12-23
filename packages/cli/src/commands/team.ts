@@ -31,7 +31,8 @@ async function withTeam(options: TeamOptions, action: (team: TeamManager, billin
 export async function teamStatus(options: TeamOptions = {}): Promise<number> {
   return withTeam(options, (team, billing) => {
     console.log(`Plan: ${billing.getUsageSummary().plan.toUpperCase()}`);
-    console.log(`Seats: ${team.seatsUsed()}/${billing.seatLimit()} used`);
+    const limit = billing.seatLimit();
+    console.log(limit === null ? `Seats: ${team.seatsUsed()} used, unlimited` : `Seats: ${team.seatsUsed()}/${limit} used`);
     const members = team.members();
     console.log(`Members: ${members.length}`);
     for (const member of members) {

@@ -158,6 +158,16 @@ describe('the /server data', () => {
     assert.deepEqual(buildServerInfo(inputs({ plan: { plan: 'free', used: -3, limit: 100 } })).plan, { tier: 'free', used: 0, limit: 100 });
   });
 
+  it('reports tier enterprise with no limit, whatever the summary says', () => {
+    assert.deepEqual(buildServerInfo(inputs({ plan: { plan: 'enterprise', used: 42, limit: null } })).plan,
+      { tier: 'enterprise', used: 42, limit: null });
+    assert.deepEqual(buildServerInfo(inputs({ plan: { plan: 'enterprise', used: 1, limit: 100 } })).plan,
+      { tier: 'enterprise', used: 1, limit: null });
+    // Any other plan name still falls back to free, as before.
+    const unknown = { plan: 'platinum', used: 1, limit: 100 } as unknown as ServerInfoInputs['plan'];
+    assert.equal(buildServerInfo(inputs({ plan: unknown })).plan.tier, 'free');
+  });
+
   it('never reports the dashboard terminal on while the dashboard is off; defaults are all off', () => {
     const info = buildServerInfo(inputs({ interfaces: { telegram: false, slack: false, dashboard: { enabled: false, terminal: true } } }));
     assert.deepEqual(info.dashboard, { enabled: false, terminal: false });

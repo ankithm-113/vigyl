@@ -159,7 +159,7 @@ export interface ServerEvent {
      */
     serverTime?: number;
     /** On `billing_limit`: plan, usage and where to upgrade. */
-    plan?: 'free' | 'pro' | 'team';
+    plan?: 'free' | 'pro' | 'team' | 'enterprise';
     used?: number;
     limit?: number | null;
     upgradeUrl?: string;

@@ -757,6 +757,30 @@ describe('billing quota', () => {
     }
   });
 
+  it('an Enterprise licence: billing status enterprise with no command limit, and no seat limit', async () => {
+    const config = makeConfig({ billing: { url: 'https://billing.example', free_command_limit: 1, upgrade_url: 'https://vigyl.example/pricing' } });
+    const billing = new BillingManager({
+      stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url, freeLimit: 1,
+      fetch: async () => Response.json({ valid: true, plan: 'enterprise', seats: null, validUntil: '2099-01-01T00:00:00Z' }),
+    });
+    const daemon = new VigylDaemon(config, {
+      supervisor: new FakeSupervisor([]) as unknown as Supervisor, billing, stateDir: path.join(workspace, '.vigyl'),
+    });
+    await daemon.start();
+    try {
+      assert.equal((await billing.activateLicense('fixture-license_ab12')).success, true);
+      assert.deepEqual(daemon.billingStatus(), {
+        plan: 'enterprise', used: 0, limit: null,
+        upgradeUrl: 'https://vigyl.example/pricing',
+        checkoutUrl: 'https://billing.example/checkout',
+      });
+      // null, not the free tier's one seat: `?? 1` would have turned it into 1.
+      assert.equal(daemon.seatLimit(), null);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   // Month 4 phone test: "show the current folder" came back as the refusal
   // no-op, which ran, showed Success exit 0, and used a free command.
   it('runs nothing for a refusal or a policy block, and gives the command back', async (t) => {
