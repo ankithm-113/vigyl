@@ -15,6 +15,7 @@ import {
   TelegramInterface,
   VigylDaemon,
   VigylWebSocketServer,
+  type WebhookServer,
   listDevices,
   loadConfig,
   logger,
@@ -22,6 +23,7 @@ import {
   selfHealNotice,
   slackOptionsFromConfig,
   startDashboard,
+  startWebhookServer,
 } from '@vigylx/daemon';
 import { removePidFile, writePidRecord } from './service';
 
@@ -145,6 +147,26 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     }
   }
 
+  // Incoming webhooks (Month 6): off unless webhooks.enabled. The same entry
+  // points as the dashboard terminal, so the approval store, billing and
+  // history apply; a failure to bind is logged and survived.
+  let webhooks: WebhookServer | undefined;
+  if (config.webhooks.enabled) {
+    webhooks = await startWebhookServer({
+      host: config.webhooks.host,
+      port: config.webhooks.port,
+      workspaceRoot: config.workspace_root,
+      daemon: {
+        handleCommand: (text, onProgress, options) => daemon.handleCommand(text, onProgress, options),
+        approve: (approvalId, onProgress, options) => daemon.approve(approvalId, onProgress, options),
+        deny: (approvalId, options) => daemon.deny(approvalId, options),
+      },
+    });
+    if (webhooks === undefined) {
+      console.error(chalk.yellow(`⚠ Webhook server did not start on ${config.webhooks.host}:${config.webhooks.port} (see the log).`));
+    }
+  }
+
   // The detached child writes its own record: `vigyl start` writes one for the
   // child pid it spawned, but in foreground mode nobody else knows we exist.
   writePidRecord(
@@ -169,6 +191,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         if (ws) await ws.stop();
         if (dashboard) await dashboard.stop();
         if (slack) await slack.stop();
+        if (webhooks) await webhooks.stop();
         await daemon.stop();
       } catch (err) {
         logger.warn('Error during shutdown', {
@@ -208,6 +231,9 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   if (dashboard) {
     console.log(chalk.gray(`  Dashboard: http://127.0.0.1:${dashboard.port} (run: vigyl dashboard)` +
       (config.dashboard.terminal ? ', terminal on' : ', terminal off (dashboard.terminal)')));
+  }
+  if (webhooks) {
+    console.log(chalk.gray(`  Webhooks: http://${config.webhooks.host}:${config.webhooks.port}/webhook/<id> (vigyl webhook list)`));
   }
   if (slack) {
     console.log(chalk.gray(`  Slack: connected (${config.slack.allowed_user_ids.length} allowed member(s))`));

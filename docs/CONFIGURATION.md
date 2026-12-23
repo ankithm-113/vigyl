@@ -85,6 +85,13 @@ variables always beat `.env`.
     // bot_token and app_token come from .env: SLACK_BOT_TOKEN, SLACK_APP_TOKEN
   },
 
+  "webhooks": {
+    "enabled": false,                 // incoming webhooks (Zapier, n8n, Make); off until you turn it on
+    "host": "127.0.0.1",              // a non-loopback address is logged as a warning: plain HTTP
+    "port": 8474
+    // the webhooks themselves are in .vigyl/webhooks.json: see `vigyl webhook`
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -144,6 +151,8 @@ of waiting out `cooldown_seconds`.
 | `VIGYL_SLACK_ALLOWED_USER_IDS` | `slack.allowed_user_ids` (comma-separated) |
 | `VIGYL_SLACK_ALLOWED_CHANNEL_IDS` | `slack.allowed_channel_ids` (comma-separated) |
 | `VIGYL_SLACK_TEAM_ID` | `slack.team_id` |
+| `VIGYL_WEBHOOKS_ENABLED` | `webhooks.enabled` (`true`/`1` or `false`/`0`; anything else is a config error) |
+| `VIGYL_WEBHOOKS_PORT` | `webhooks.port` |
 | `VIGYL_CONFIG` | path to the config file itself |
 | `VIGYL_SHELL` | shell used to run commands |
 
@@ -284,6 +293,94 @@ When `enabled` is true, `bot_token` must start with `xoxb-`, `app_token` with
 channel ids with `C`, `G` or `D`, the workspace id with `T`, followed by
 capital letters and digits (9-15 characters in all).
 
+**`webhooks`** lets Zapier, n8n, Make or any HTTP client run a Vigyl request
+with `POST /webhook/<id>`. It is **off by default**; set `webhooks.enabled` to
+`true` (or `VIGYL_WEBHOOKS_ENABLED=true`) and restart the daemon. It is its own
+listener, separate from the dashboard (which stays on 127.0.0.1). If the port
+is taken the daemon logs a warning and runs without it.
+
+Manage webhooks with the CLI; there is no HTTP endpoint that lists them:
+
+```
+vigyl webhook create "zapier deploys"    # prints the URL and the secret, once
+vigyl webhook list                       # id, name, enabled, allowDestructive, created; never secrets
+vigyl webhook disable <id>               # refuse requests without deleting; enable <id> undoes it
+vigyl webhook delete <id>
+vigyl webhook allow-destructive <id> on  # see "Approvals" below; off is the default
+```
+
+The ids and secrets live in `.vigyl/webhooks.json` (owner-only, 0600, replaced
+atomically). The daemon reads that file on every request, so a webhook you
+create, disable or delete takes effect at once. Anyone holding a secret can
+send requests: treat it like a device secret.
+
+*The request.* Exactly one route: `POST /webhook/<id>`. Other methods get 405,
+other paths 404.
+
+- `Content-Type: application/json` (otherwise 415), at most 8 KB (otherwise 413).
+- Body: `{"command": "...", "approved": false}`. `command` is 1-2000 characters
+  on one line; `approved` is optional and boolean; no other keys (otherwise 400).
+- `X-Vigyl-Timestamp`: the current time in unix seconds. More than 300 seconds
+  either side of the server's clock is refused.
+- `X-Vigyl-Signature`: `sha256=` followed by the hex HMAC-SHA256 of
+  `timestamp + "." + body`, keyed with the webhook's secret, over the exact
+  bytes sent. Always required. A signature is accepted once: the same request
+  sent again is refused, so a captured request cannot be replayed.
+- An unknown id, a disabled webhook, a missing or wrong signature, a bad or
+  stale timestamp and a replay all get the same `401`, which does not say which.
+- Each webhook takes 30 requests a minute (then `429` with `Retry-After`), and
+  one webhook command runs at a time (`409` while one is running, or when the
+  daemon is busy with a command from elsewhere).
+
+Worked example, with the secret `whsec_example`, the timestamp `1700000000` and
+the body `{"command":"uptime"}`: the signed text is
+`1700000000.{"command":"uptime"}`, and the header is
+`X-Vigyl-Signature: sha256=3e9880b223726f3e909d661661de045853a383e63eca9d8319e788b15c5f2853`.
+With openssl and curl (`vigyl webhook create` prints this with your URL filled in):
+
+```sh
+export VIGYL_WEBHOOK_SECRET='<your secret>'
+BODY='{"command":"uptime"}'
+TS=$(date +%s)
+SIG=$(printf '%s' "$TS.$BODY" | openssl dgst -sha256 -hmac "$VIGYL_WEBHOOK_SECRET" | sed 's/^.* //')
+curl -sS -X POST 'http://127.0.0.1:8474/webhook/<id>' -H 'Content-Type: application/json' -H "X-Vigyl-Timestamp: $TS" -H "X-Vigyl-Signature: sha256=$SIG" --data-raw "$BODY"
+```
+
+In Zapier: a *Code by Zapier* (JavaScript) step computes the timestamp and
+`crypto.createHmac('sha256', secret).update(ts + '.' + body).digest('hex')`,
+then a *Webhooks by Zapier* **Custom Request** step sends that exact body with
+the two headers. (The plain POST action re-encodes the data, and the signature
+stops matching.)
+
+*The answer.* JSON with `success`, `status`, `command`, `exitCode`, `attempts`
+and `output`. Output is stripped of terminal escapes and redacted like the log,
+last 32 KB. A command still running after 25 seconds answers `202`
+(`{"status": "running"}`): Zapier gives up at 30. It finishes anyway, and its
+result is in the history (`vigyl dashboard`). Over the free tier's monthly
+limit the answer is `402`; a request the command policy refuses is `422`.
+Responses carry `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`,
+and no CORS headers.
+
+*Approvals.* Requests go through the daemon's normal entry point, so the
+command policy, `hitl.require_for`, the self-heal loop, history and the
+**free-tier limit** apply as they do from Telegram (each request counts as a
+command). Their owner key is `webhook:<id>`. When the daemon says a command
+needs approval, a webhook runs it **only if** that webhook's `allowDestructive`
+is on (`vigyl webhook allow-destructive <id> on`) **and** the request says
+`"approved": true`. In every other case the approval is denied, nothing runs,
+and the answer is `403` with `"error": "approval_required"`. With
+`allowDestructive` on, anyone holding that secret can run destructive commands
+without you; leave it off unless the workflow needs it.
+
+*Exposure.* Zapier and other cloud services need an address they can reach,
+and the listener speaks plain HTTP. Do not put it straight on the internet.
+Either keep `webhooks.host` at `127.0.0.1` and run a tunnel to the port
+(cloudflared, ngrok, Tailscale Funnel), or put a reverse proxy with TLS (Caddy,
+nginx) in front of it, and give the service the public **https** URL with the
+same `/webhook/<id>` path. Setting `host` to anything other than loopback
+(`0.0.0.0`, a LAN address) is allowed and logged as a warning when the server
+starts.
+
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed
 one costs a production deploy.
@@ -411,6 +508,7 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── daemon.pid              pid, start time, workspace
 ├── history.json            durable per-chat command history
 ├── dashboard.json          dashboard port and login token (0600, while running)
+├── webhooks.json           incoming webhooks: ids and signing secrets (0600)
 ├── server-id               this server's id for the app's server panel (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted

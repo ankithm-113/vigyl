@@ -116,6 +116,7 @@ vigyl start
 | `vigyl dashboard [--open]` | Link to the local dashboard: history, output and a terminal (127.0.0.1; SSH-tunnel from elsewhere) |
 | `vigyl license status\|activate` | Plan, usage and licence keys |
 | `vigyl slack connect\|status\|disconnect` | Set up Slack: tokens to `.env`, only allow-listed members can command |
+| `vigyl webhook create` / `list` / `delete` / `enable` / `disable` / `allow-destructive` | Signed incoming webhooks for Zapier, n8n or Make (off until `webhooks.enabled`) |
 
 `vigyl doctor` is the fastest way to find out why something is not working.
 
