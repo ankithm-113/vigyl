@@ -64,3 +64,22 @@ test('static export keeps the production policy and security headers', () => {
     'Permissions-Policy = "camera=(), microphone=(), geolocation=()"',
   ]) assert.ok(config.includes(header), header);
 });
+
+test('public/_headers carries the same headers as netlify.toml, for a folder upload of out/', () => {
+  const toml = readFileSync('netlify.toml', 'utf8');
+  const file = readFileSync('public/_headers', 'utf8');
+  const tomlValues = new Map<string, string>();
+  for (const line of toml.split(String.fromCharCode(10))) {
+    const m = new RegExp('^ +([A-Za-z-]+) = "([^"]*)" *$').exec(line);
+    if (m) tomlValues.set(m[1] as string, m[2] as string);
+  }
+  const fileValues = new Map<string, string>();
+  for (const line of file.split(String.fromCharCode(10))) {
+    const m = new RegExp('^  ([A-Za-z-]+): (.+)$').exec(line);
+    if (m) fileValues.set(m[1] as string, m[2] as string);
+  }
+  assert.ok(file.includes(String.fromCharCode(10) + '/*' + String.fromCharCode(10)), 'applies to every path');
+  assert.equal(fileValues.size, 5);
+  for (const [name, value] of fileValues) assert.equal(value, tomlValues.get(name), name);
+  assert.equal(fileValues.get('Content-Security-Policy'), buildCsp({ billingOrigin: new URL(DEFAULT_BILLING_URL).origin, dev: false }));
+});
