@@ -30,6 +30,9 @@ test('email format', () => {
 
 test('a status is accepted only with safe URLs and sane numbers', () => {
   assert.deepEqual(parseBillingStatus({ ...STATUS, message: 'Free tier limit reached.' }), { ...STATUS, message: 'Free tier limit reached.' });
+  const enterprise = { ...STATUS, plan: 'enterprise', limit: null };
+  assert.deepEqual(parseBillingStatus(enterprise), enterprise);
+  assert.equal(parseBillingStatus({ ...enterprise, limit: 100 }), null);
   assert.deepEqual(parseBillingStatus({ ...STATUS, plan: 'pro', limit: null }), { ...STATUS, plan: 'pro', limit: null });
   for (const bad of [
     { ...STATUS, plan: 'gold' }, { ...STATUS, used: -1 }, { ...STATUS, limit: 1.5 },

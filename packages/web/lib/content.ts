@@ -8,7 +8,7 @@ export interface Link {
 }
 
 /** Display names for the plan ids the billing server returns. */
-export const PLAN_NAMES = { pro: 'Pro', team: 'Team' } as const;
+export const PLAN_NAMES = { pro: 'Pro', team: 'Team', enterprise: 'Enterprise' } as const;
 
 export const INTEGRATIONS = [
   'GitHub',
@@ -34,7 +34,7 @@ const product = [link('How it works', '/works'), link('Security', '/security'), 
 const resources = [link('Docs', '/docs'), link('About', '/about'), link('Blog', '/blog')];
 const access = link('Early access', '/pricing#waitlist');
 const licence = link('Check a licence key', '/activate');
-const purchase = link('Buy Pro or Team', '/checkout');
+const purchase = link('Buy Pro, Team or Enterprise', '/checkout');
 const privacy = link('Privacy', '/privacy');
 const terms = link('Terms', '/terms');
 const install = ['npm install -g @vigylx/cli', 'vigyl init', 'vigyl start'];
@@ -204,6 +204,12 @@ export const content = {
       { name: 'Free', price: '$0', summary: 'Forever free. No credit card.', features: [...shared, '1 device seat', 'Nine integrations', '100 commands a month'], action: link('Join waitlist →', '#waitlist') },
       { name: 'Pro', price: '$49', summary: 'Per month', features: unlimited, action: link('Buy Pro →', '/checkout?plan=pro') },
       { name: 'Team', price: '$149', summary: 'Per team per month, 10 seats by default', features: [...unlimited, 'Team invites'], action: link('Buy Team →', '/checkout?plan=team') },
+      {
+        name: 'Enterprise', price: '$499', period: ' / month', annualPrice: '$3,990 / year',
+        summary: 'For larger teams',
+        features: [...unlimited, 'Unlimited seats', 'Team invites', 'Priority email support'],
+        action: link('Buy Enterprise →', '/checkout?plan=enterprise'),
+      },
     ],
     pricingPath: '/pricing', pricingLinkLabel: 'See prices', checkoutLink: purchase,
     faq: 'Frequently asked questions',
@@ -370,8 +376,6 @@ export const content = {
     intro:
       'Paste the key from your licence email to see whether it is valid, and get the command that activates it on your server.',
     keyLabel: 'Licence key',
-    show: 'Show',
-    hide: 'Hide',
     submit: 'Check key',
     checking: 'Checking…',
     privacy:
@@ -382,7 +386,7 @@ export const content = {
       plan: 'Plan',
       seats: 'Seats',
       validUntil: 'Valid until',
-      commandLabel: 'Run this on your server',
+      commandLabel: 'Run this on your server, replacing <key> with the key from your email.',
       usage: 'For this month’s usage, run this on the server:',
       usageCommand: 'vigyl license status',
     },
@@ -398,10 +402,10 @@ export const content = {
 
   checkout: {
     meta: {
-      title: 'Buy Pro or Team: Vigyl',
+      title: 'Buy Pro, Team or Enterprise: Vigyl',
       description: 'Choose a Vigyl plan and billing period, then pay on Stripe. The licence key is emailed to you.',
     },
-    heading: 'Buy Pro or Team',
+    heading: 'Buy Pro, Team or Enterprise',
     intro:
       'Choose a plan, a billing period and the email address your licence key should go to. Payment happens on the Stripe checkout page.',
     pricesNote: 'Prices are on the pricing page, and Stripe shows the amount again before you pay.',
@@ -410,6 +414,7 @@ export const content = {
     cards: [
       { plan: 'pro', name: 'Pro' },
       { plan: 'team', name: 'Team' },
+      { plan: 'enterprise', name: 'Enterprise' },
     ],
     selected: 'Selected',
     billingLegend: 'Billing',

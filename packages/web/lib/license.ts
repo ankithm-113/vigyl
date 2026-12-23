@@ -38,10 +38,11 @@ export function normaliseKeyInput(raw: string): string {
   return raw.trim();
 }
 
-export type PaidPlan = 'pro' | 'team';
+export type { PaidPlan } from './checkout';
 
 export type ValidateReply =
-  | { kind: 'valid'; plan: PaidPlan; seats: number; validUntil: string }
+  | { kind: 'valid'; plan: 'pro' | 'team'; seats: number; validUntil: string }
+  | { kind: 'valid'; plan: 'enterprise'; seats: null; validUntil: string }
   | { kind: 'invalid' }
   | { kind: 'unexpected' };
 
@@ -51,7 +52,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Accept only the two documented replies of POST /license/validate:
- *   200 { valid: true, plan: "pro" | "team", seats, validUntil, teamId? }
+ *   200 { valid: true, plan: "pro" | "team" | "enterprise", seats, validUntil, teamId? }
  *   200 or 400 { valid: false }
  * Anything else, including a valid reply with a field of the wrong type, is
  * "unexpected". Extra fields are ignored; teamId is not shown on the page.
@@ -62,10 +63,11 @@ export function parseValidateReply(status: number, body: unknown): ValidateReply
   if (status !== 200 || body.valid !== true) return { kind: 'unexpected' };
 
   const { plan, seats, validUntil, teamId } = body;
-  if (plan !== 'pro' && plan !== 'team') return { kind: 'unexpected' };
-  if (typeof seats !== 'number' || !Number.isInteger(seats) || seats < 1) return { kind: 'unexpected' };
   if (typeof validUntil !== 'string' || Number.isNaN(Date.parse(validUntil))) return { kind: 'unexpected' };
   if (teamId !== undefined && typeof teamId !== 'string') return { kind: 'unexpected' };
+  if (plan === 'enterprise' && seats === null) return { kind: 'valid', plan, seats, validUntil };
+  if (plan !== 'pro' && plan !== 'team') return { kind: 'unexpected' };
+  if (typeof seats !== 'number' || !Number.isInteger(seats) || seats < 1) return { kind: 'unexpected' };
   return { kind: 'valid', plan, seats, validUntil };
 }
 
@@ -79,9 +81,8 @@ export function formatValidUntil(iso: string): string | null {
   return new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' }).format(new Date(ms));
 }
 
-/** The command to run on the server. Rendered as text, never as HTML. */
-export function activateCommand(key: string): string {
-  return `vigyl license activate ${key}`;
+export function formatSeats(seats: number | null): string {
+  return seats === null ? 'Unlimited seats' : String(seats);
 }
 
 /** The fetch options for the check. The key is in the JSON body only. */

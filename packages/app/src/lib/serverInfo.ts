@@ -1,4 +1,4 @@
-import type { Plan } from './billing';
+import { isPlan, type Plan } from './billing';
 
 export interface ServerInfo {
   status: 'server_info';
@@ -66,7 +66,7 @@ export function parseServerInfo(data: unknown): ServerInfo | null {
   if (!exact(dashboard, ['enabled', 'terminal']) || typeof dashboard.enabled !== 'boolean' || typeof dashboard.terminal !== 'boolean') return null;
   if (!exact(plan, ['tier', 'used', 'limit'])) return null;
   const { tier, used, limit } = plan;
-  if (tier !== 'free' && tier !== 'pro' && tier !== 'team') return null;
+  if (!isPlan(tier) || (tier === 'enterprise' && limit !== null)) return null;
   if (!isCount(used) || !(limit === null || (isCount(limit) && limit >= 1))) return null;
 
   return {

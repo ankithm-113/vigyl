@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  activateCommand,
+  formatSeats,
   checkLicense,
   formatValidUntil,
   isLicenseKey,
@@ -120,8 +120,19 @@ test('validUntil is formatted as a long UTC date', () => {
   assert.equal(formatValidUntil(''), null);
 });
 
-test('the activate command carries the key as typed', () => {
-  assert.equal(activateCommand(GOOD), `vigyl license activate ${GOOD}`);
+test('only Enterprise accepts null seats and displays unlimited seats', () => {
+  const validUntil = '2027-01-01';
+  const body = { valid: true, plan: 'enterprise', seats: null, validUntil };
+  const result = parseValidateReply(200, body);
+  assert.deepEqual(result, { kind: 'valid', plan: 'enterprise', seats: null, validUntil });
+  assert.equal(formatSeats(result.seats), 'Unlimited seats');
+  assert.equal(formatSeats(5), '5');
+  for (const plan of ['pro', 'team', 'unknown']) {
+    assert.deepEqual(parseValidateReply(200, { ...body, plan }), { kind: 'unexpected' });
+  }
+  for (const seats of [0, 1, undefined, 'unlimited']) {
+    assert.deepEqual(parseValidateReply(200, { ...body, seats }), { kind: 'unexpected' });
+  }
 });
 
 test('the request puts the key in a JSON body under "key", and nowhere else', () => {

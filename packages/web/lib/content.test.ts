@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { content, INTEGRATIONS, REPO_URL } from './content';
+import { content, INTEGRATIONS, PLAN_NAMES, REPO_URL } from './content';
 import { billingUrl, DEFAULT_BILLING_URL } from './config';
 
 const serialised = JSON.stringify(content);
@@ -31,11 +31,12 @@ function hrefs(value: unknown, out: string[] = []): string[] {
 const FORBIDDEN = [
   'Haiku', '5 servers', 'TestFlight', 'Play Store', 'App Store', 'no cloud',
   'never leaves', 'nothing leaves', 'seven services', 'Phi-3', '$15B', '29',
-  'download the app', '3 MCP servers', 'priority support', 'vigyl-x ', 'priority email support',
+  'download the app', '3 MCP servers', 'priority support', 'vigyl-x ',
+  'SLA', 'uptime', '99.9', 'guarantee',
 ];
 
 test('only approved dollar amounts may appear', () => {
-  const prices = new Set(['$0', '$49', '$149', '$392', '$1,192']);
+  const prices = new Set(['$0', '$49', '$149', '$392', '$1,192', '$499', '$3,990']);
   for (const text of strings(content)) {
     for (const amount of text.match(/[$][ ]*[0-9,]*([.][0-9]+)?[a-zA-Z]*/g) ?? []) {
       assert.ok(prices.has(amount), 'unexpected price ' + amount);
@@ -43,9 +44,11 @@ test('only approved dollar amounts may appear', () => {
   }
 });
 
-test('content makes none of the claims v0.5.0 cannot back', () => {
+test('content makes no unsupported claims', () => {
   for (const phrase of FORBIDDEN) {
-    assert.ok(!serialised.toLowerCase().includes(phrase.toLowerCase()), `content must not contain ${JSON.stringify(phrase)}`);
+    // Match the acronym without flagging the Slack integration.
+    const found = phrase === 'SLA' ? /(^|[^a-z])slas?([^a-z]|$)/i.test(serialised) : serialised.toLowerCase().includes(phrase.toLowerCase());
+    assert.ok(!found, `content must not contain ${JSON.stringify(phrase)}`);
   }
 });
 
@@ -136,7 +139,7 @@ test('the four agents are named as in the daemon', () => {
 });
 
 test('plans state the released limits and monthly prices', () => {
-  const [free, pro, team] = content.plans.list;
+  const [free, pro, team, enterprise] = content.plans.list;
   assert.equal(free?.name, 'Free');
   assert.ok(free?.features.includes('100 commands a month'));
   assert.ok(free?.features.includes('1 device seat'));
@@ -145,13 +148,22 @@ test('plans state the released limits and monthly prices', () => {
   assert.equal(team?.name, 'Team');
   assert.ok(team?.features.includes('Unlimited commands'));
   assert.ok(team?.features.includes('Team invites'));
-  assert.deepEqual(content.plans.list.map((plan) => plan.price), ['$0', '$49', '$149']);
+  assert.deepEqual(content.plans.list.map((plan) => plan.price), ['$0', '$49', '$149', '$499']);
+  assert.equal(PLAN_NAMES.enterprise, 'Enterprise');
+  assert.equal(enterprise?.name, PLAN_NAMES.enterprise);
+  assert.equal(enterprise?.price + (enterprise?.period ?? ''), '$499 / month');
+  assert.equal(enterprise?.annualPrice, '$3,990 / year');
+  assert.equal(enterprise?.action.href, '/checkout?plan=enterprise');
+  for (const feature of ['Unlimited commands', 'Unlimited seats', 'Team invites', 'Priority email support']) {
+    assert.ok(enterprise?.features.includes(feature));
+  }
+  assert.doesNotMatch(JSON.stringify([free, pro, team]), /priority email/i);
   for (const feature of ['All four agents', 'Self-healing loop', 'Nine integrations']) {
     assert.ok(free?.features.includes(feature));
   }
   assert.ok(team?.summary.includes('10 seats by default'));
   const plans = JSON.stringify(content.plans.list).toLowerCase();
-  for (const phrase of ['priority support', 'push notification', 'server nodes', 'priority email', 'priority and slack']) {
+  for (const phrase of ['priority support', 'push notification', 'server nodes', 'priority and slack']) {
     assert.ok(!plans.includes(phrase), `plans mention ${phrase}`);
   }
 });
@@ -202,7 +214,7 @@ test('the checkout page says how the key arrives and how promotion codes work', 
   assert.ok(content.checkout.after.promo.includes('Stripe checkout page'));
   assert.deepEqual(
     content.checkout.cards.map((c) => c.plan),
-    ['pro', 'team'],
+    ['pro', 'team', 'enterprise'],
   );
   for (const card of content.checkout.cards) {
     assert.ok(content.plans.list.some((p) => p.name === card.name), `${card.name} has no plan entry`);
@@ -211,7 +223,7 @@ test('the checkout page says how the key arrives and how promotion codes work', 
 
 test('the plans section keeps "See prices" and links the checkout page', () => {
   assert.equal(content.plans.pricingLinkLabel, 'See prices');
-  assert.deepEqual(content.plans.checkoutLink, { label: 'Buy Pro or Team', href: '/checkout' });
+  assert.deepEqual(content.plans.checkoutLink, { label: 'Buy Pro, Team or Enterprise', href: '/checkout' });
 });
 
 test('Netlify can discover both signup forms and their posted fields', () => {

@@ -12,6 +12,9 @@ test('parses the server snapshot and the inclusive limits', () => {
     plan: { tier: 'team', used: 0, limit: null },
   };
   assert.deepEqual(parseServerInfo(max), max);
+  const enterprise = { ...sample, plan: { tier: 'enterprise', used: 301, limit: null } };
+  assert.deepEqual(parseServerInfo(enterprise), enterprise);
+  assert.equal(parseServerInfo({ ...sample, plan: { ...sample.plan, tier: 'enterprise' } }), null);
   const min = { ...sample, integrations: [], plan: { tier: 'pro', used: 0, limit: 1 } };
   assert.deepEqual(parseServerInfo(min), min);
 });

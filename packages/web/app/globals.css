@@ -180,6 +180,11 @@ pre {
 .chapter summary::after { content: "+"; position: absolute; right: 0; bottom: 20px; font-size: 24px }
 .chapter details[open] summary::after { transform: rotate(45deg) }
 .chapter details p { margin-top: 22px }
+@media (min-width: 851px) { .rates { grid-template-columns: repeat(2, minmax(0, 1fr)) } }
+@media (min-width: 1280px) {
+  .rates { grid-template-columns: repeat(4, minmax(0, 1fr)) }
+  .rates p { min-height: 2lh }
+}
 .rates article { display: flex; flex-direction: column }
 .rates article:nth-child(2), .offers .featured {
   background: var(--wash);
@@ -189,6 +194,7 @@ pre {
 }
 .rates article:nth-child(2) a { color: var(--color-muted) }
 .rates h2 { margin-block: 26px 10px }
+.rates h2 span { font: 400 1rem var(--font-sans); letter-spacing: normal; color: var(--color-muted) }
 .rates ul { font-size: 15px; margin-block: 28px }
 .rates li { padding-block: 12px; border-top: 1px solid #7775 }
 .rates li::before { content: "✓"; margin-right: 1em }

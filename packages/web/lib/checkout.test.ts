@@ -7,7 +7,7 @@ test('one form per paid plan, posting to billingUrl("/checkout") as a urlencoded
   const forms = checkoutForms(undefined, 'https://billing.example.com');
   assert.deepEqual(
     forms.map((f) => f.plan),
-    ['pro', 'team'],
+    ['pro', 'team', 'enterprise'],
   );
   for (const form of forms) {
     assert.equal(form.action, 'https://billing.example.com/checkout');
@@ -35,8 +35,8 @@ test('the fields are exactly plan, billing and email, as the billing server read
   }
 });
 
-test('the plan allowlist is pro and team only', () => {
-  assert.deepEqual([...PAID_PLANS], ['pro', 'team']);
+test('the plan allowlist is pro, team and enterprise only', () => {
+  assert.deepEqual([...PAID_PLANS], ['pro', 'team', 'enterprise']);
   assert.equal(highlightedPlan('pro'), 'pro');
   assert.equal(highlightedPlan('team'), 'team');
   for (const raw of ['free', 'Pro', 'TEAM', ' pro', 'pro ', '', '<script>', 'team&x=1', undefined]) {
@@ -54,7 +54,8 @@ test('?plan= highlights exactly one card, and an unknown value highlights none',
   assert.deepEqual(pick('pro'), ['pro']);
   assert.deepEqual(pick('team'), ['team']);
   assert.deepEqual(pick(undefined), []);
-  assert.deepEqual(pick('enterprise'), []);
+  assert.deepEqual(pick('enterprise'), ['enterprise']);
+  assert.deepEqual(pick('other'), []);
   assert.deepEqual(pick('"><img src=x>'), []);
 });
 

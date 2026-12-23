@@ -91,6 +91,7 @@ export function PaywallScreen({ status, billing, onDismiss, openUrl = openWithLi
     { id: 'free', features: [(current?.limit ?? 100) + ' commands a month', '1 seat'] },
     { id: 'pro', features: ['Unlimited commands', 'Seats on your licence'] },
     { id: 'team', features: ['Unlimited commands', 'Up to 10 seats', 'Team invites'] },
+    { id: 'enterprise', features: ['Unlimited commands', 'Unlimited seats', 'Team invites', 'Priority email support'] },
   ];
 
   return (
@@ -98,7 +99,10 @@ export function PaywallScreen({ status, billing, onDismiss, openUrl = openWithLi
       <Text accessibilityRole="header" style={styles.title}>UPGRADE VIGYL</Text>
       <Text accessibilityRole={current?.message ? 'alert' : undefined} style={styles.subtitle}>{current?.message ?? 'Plans'}</Text>
       {current && (
-        <Text style={styles.usage}>{current.limit === null ? 'Unlimited commands' : current.used + ' / ' + current.limit + ' commands this month'}</Text>
+        <Text style={styles.usage}>
+          {current.plan === 'enterprise' && 'Enterprise · Unlimited seats · '}
+          {current.limit === null ? 'Unlimited commands' : current.used + ' / ' + current.limit + ' commands this month'}
+        </Text>
       )}
 
       <View style={styles.plans}>

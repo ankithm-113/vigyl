@@ -7,7 +7,7 @@
  */
 import { billingBaseUrl, billingUrl } from './config';
 
-export const PAID_PLANS = ['pro', 'team'] as const;
+export const PAID_PLANS = ['pro', 'team', 'enterprise'] as const;
 export type PaidPlan = (typeof PAID_PLANS)[number];
 
 export const BILLING_PERIODS = ['monthly', 'annual'] as const;
@@ -35,8 +35,7 @@ export interface CheckoutForm {
 }
 
 /**
- * ?plan= only chooses which card is highlighted. Anything but exactly "pro"
- * or "team" highlights none, and the raw value is never rendered.
+ * Only an exact paid plan id highlights a card. The raw value is never rendered.
  */
 export function highlightedPlan(raw: string | string[] | undefined): PaidPlan | null {
   if (typeof raw !== 'string') return null;

@@ -39,10 +39,11 @@ test('refusal shows the message, usage, current free tier, enforced features onl
   expect(screen.getByRole('header', { name: 'UPGRADE VIGYL' })).toBeTruthy();
   expect(screen.getByRole('alert')).toHaveTextContent(refusal.message!);
   expect(screen.getByText('100 / 100 commands this month')).toBeTruthy();
-  for (const label of ['FREE', 'PRO', 'TEAM', '100 commands a month', '1 seat', 'Seats on your licence', 'Up to 10 seats', 'Team invites']) {
+  for (const label of ['FREE', 'PRO', 'TEAM', 'ENTERPRISE', '100 commands a month', '1 seat', 'Seats on your licence', 'Up to 10 seats', 'Unlimited seats', 'Priority email support']) {
     expect(screen.getByText(label)).toBeTruthy();
   }
-  expect(screen.getAllByText('Unlimited commands')).toHaveLength(2);
+  expect(screen.getAllByText('Unlimited commands')).toHaveLength(3);
+  expect(screen.getAllByText('Team invites')).toHaveLength(2);
   expect(screen.getByText('CURRENT')).toBeTruthy();
   expect(screen.queryByRole('radio', { name: /^FREE/ })).toBeNull();
   expect(screen.getByRole('radio', { name: /^PRO/ })).toHaveProp('accessibilityState', expect.objectContaining({ checked: true }));
@@ -63,16 +64,25 @@ test('invalid email shows an inline alert and never posts or opens a page', asyn
   expect(openUrl).not.toHaveBeenCalled();
 });
 
-test('selected TEAM checkout posts the email in the body only and opens the returned https page', async () => {
+test('Enterprise status shows unlimited seats and marks the current card', async () => {
+  await render(<PaywallScreen status={{ ...refusal, message: undefined, plan: 'enterprise', limit: null }} />);
+  expect(screen.getByText('Enterprise · Unlimited seats · Unlimited commands')).toBeTruthy();
+  expect(screen.getByRole('radio', {
+    name: 'ENTERPRISE, current plan, Unlimited commands, Unlimited seats, Team invites, Priority email support',
+  })).toHaveTextContent(/CURRENT/);
+});
+
+test.each(['team', 'enterprise'])('selected %s checkout posts the email in the body only and opens the returned https page', async plan => {
   await render(<PaywallScreen status={refusal} openUrl={openUrl} />);
-  await fireEvent.press(screen.getByRole('radio', { name: /^TEAM/ }));
-  expect(screen.getByRole('radio', { name: /^TEAM/ })).toHaveProp('accessibilityState', expect.objectContaining({ checked: true }));
+  const card = screen.getByRole('radio', { name: new RegExp('^' + plan.toUpperCase()) });
+  await fireEvent.press(card);
+  expect(card).toHaveProp('accessibilityState', expect.objectContaining({ checked: true }));
   await enterEmail(' person@example.com ');
   await upgrade();
   expect(post).toHaveBeenCalledTimes(1);
   expect(post).toHaveBeenCalledWith(refusal.checkoutUrl, expect.objectContaining({
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ plan: 'team', email: 'person@example.com' }),
+    body: JSON.stringify({ plan, email: 'person@example.com' }),
   }));
   await waitFor(() => expect(openUrl).toHaveBeenCalledWith(checkoutPage));
 });
@@ -105,7 +115,7 @@ test('without a status, loads billing and displays the unlimited current paid pl
   expect(billing.billing).toHaveBeenCalledTimes(1);
   await act(async () => resolve({ ...refusal, message: undefined, plan: 'pro', limit: null }));
   expect(screen.getByText('Plans')).toBeTruthy();
-  expect(screen.getAllByText('Unlimited commands')).toHaveLength(3);
+  expect(screen.getAllByText('Unlimited commands')).toHaveLength(4);
   expect(screen.getByRole('radio', { name: /^PRO, current plan/ })).toHaveTextContent(/CURRENT/);
   expect(screen.getByText('100 commands a month')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'UPGRADE' })).toBeEnabled();
@@ -114,7 +124,7 @@ test('without a status, loads billing and displays the unlimited current paid pl
 test.each([undefined, { billing: jest.fn().mockRejectedValue(new Error('Offline')) }])('shows tiers and licence hint without usable billing', async billing => {
   await render(<PaywallScreen billing={billing} />);
   expect(await screen.findByText('Connect to a server to upgrade.')).toHaveProp('accessibilityRole', 'alert');
-  for (const label of ['FREE', 'PRO', 'TEAM', LICENSE_HINT]) expect(screen.getByText(label)).toBeTruthy();
+  for (const label of ['FREE', 'PRO', 'TEAM', 'ENTERPRISE', LICENSE_HINT]) expect(screen.getByText(label)).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'UPGRADE' })).toBeNull();
   expect(screen.queryByLabelText('EMAIL')).toBeNull();
   expect(post).not.toHaveBeenCalled();
