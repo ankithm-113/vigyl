@@ -1,43 +1,13 @@
 import { realpathSync } from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
-import * as daemon from '@vigylx/daemon';
 import {
-  BillingManager, ConfigError, createProvider, loadConfig, logger, redactSecrets, resolveLlm,
-  type LlmProvider, type VigylConfig,
+  BillingManager, ConfigError, analyzeLogs, createProvider, loadConfig, logger, redactSecrets, resolveLlm,
+  type LogAnalysisError, type LogAnalysisResult, type LogAnalyzerOptions, type LogSource, type VigylConfig,
 } from '@vigylx/daemon';
 
-// Temporary until the daemon exports the log analysis contract.
-type LogSource = { kind: 'file'; path: string } | { kind: 'service'; name: string };
-
-export interface LogAnalysisResult {
-  source: string;
-  linesRead: number;
-  errorCount: number;
-  warningCount: number;
-  timeRange: { first: string; last: string } | null;
-  summary: string;
-  anomalies: Array<{
-    severity: 'critical' | 'high' | 'medium' | 'low';
-    description: string;
-    lines: string[];
-  }>;
-  suggestions: Array<{ fix: string; command: string | null }>;
-}
-
-interface LogAnalysisError extends Error {
-  code: 'not_found' | 'not_allowed' | 'unreadable' | 'bad_service' | 'no_logs' | 'model_failed' | 'limit_reached';
-}
-
-interface LogAnalyzerOptions {
-  llm: LlmProvider;
-  allowAnyPath: boolean;
-  allowedPaths: string[];
-  onProgress?: (stage: 'reading' | 'analysing', lines?: number) => void;
-}
-
+export type { LogAnalysisResult };
 export type AnalyzeLogs = (source: LogSource, options: LogAnalyzerOptions) => Promise<LogAnalysisResult>;
-const { analyzeLogs } = daemon as typeof daemon & { analyzeLogs?: AnalyzeLogs };
 
 type AnalyzeConfig = Pick<VigylConfig, 'workspace_root' | 'billing' | 'provider' | 'openai' | 'anthropic'> & {
   analyze?: { paths: string[] };
@@ -127,10 +97,6 @@ export async function analyze(options: AnalyzeOptions, deps: Dependencies = {}):
     return 2;
   }
   const run = deps.analyzeLogs ?? analyzeLogs;
-  if (!run) {
-    console.error('This version of the Vigyl daemon does not support log analysis.');
-    return 1;
-  }
 
   // loadConfig can send warnings and debug metadata to stdout, even in JSON mode.
   const wasSilent = logger.silent;

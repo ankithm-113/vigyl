@@ -56,7 +56,7 @@ test('search finds headings, prose, code and reference rows with anchored result
 });
 
 test('every documented vigyl command exists in CLI help and the reference covers them all', () => {
-  const allowed = new Set('init doctor start stop status logs dashboard device license team slack webhook slm help'.split(' '));
+  const allowed = new Set('init doctor start stop status logs dashboard device license team slack webhook slm analyze help'.split(' '));
   const documented = new Set<string>();
   for (const page of pages) {
     for (const match of JSON.stringify(page).matchAll(/(^|[^a-zA-Z0-9])vigyl +([a-zA-Z0-9_-]+)/g)) {
