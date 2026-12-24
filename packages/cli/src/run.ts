@@ -167,6 +167,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       stateDir: path.join(workspaceRoot, '.vigyl'),
       // Month 16: the workflow editor at /workflows (validated JSON; dry run only).
       ...(config.workflows?.enabled === false ? {} : { workflows: daemon.workflowEditor() }),
+      // Part 2: /health (snapshot, service map, uptime, forecasts), for the token session only.
+      health: daemon.health,
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),

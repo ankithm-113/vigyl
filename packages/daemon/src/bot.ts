@@ -683,6 +683,7 @@ export class TelegramInterface {
     this.installGrantCommands();
     this.installRunbookCommand();
     this.installIncidentCommands();
+    this.installBuiltinHealthCommands();
     this.installAutomationCommands();
     this.installApprovalButtons();
     this.installNaturalLanguage();
@@ -1070,10 +1071,41 @@ export class TelegramInterface {
     }
   }
 
+  /**
+   * Part 2 (features 73-78): /health, /uptime, /ports, /servicemap and
+   * /forecast, passed to handleCommand like /incident. Read-only; /ports stop
+   * only files a destructive command for approval.
+   */
+  private installBuiltinHealthCommands(): void {
+    for (const name of ['health', 'uptime', 'ports', 'servicemap', 'forecast'] as const) {
+      this.bot.command(name, async (ctx) => {
+        await ctx.replyWithChatAction('typing').catch(() => undefined);
+        try {
+          const result = await this.daemon.handleCommand(('/' + name + ' ' + ctx.match.trim()).trim(), () => undefined, { owner: ctx.chat.id });
+          await this.send(ctx, result);
+        } catch (err) {
+          await this.reportUnexpected(ctx, err);
+        }
+      });
+    }
+  }
+
   private installLogsCommand(): void {
     this.bot.command('logs', async (ctx) => {
       const argument = ctx.match.trim();
       const owner = ctx.chat.id;
+
+      // Part 2: "/logs search <question>" is the natural-language log search, not a stored log id.
+      if (argument === 'search' || argument.startsWith('search ')) {
+        await ctx.replyWithChatAction('typing').catch(() => undefined);
+        try {
+          const result = await this.daemon.handleCommand('/logs ' + argument, () => undefined, { owner });
+          await this.send(ctx, result);
+        } catch (err) {
+          await this.reportUnexpected(ctx, err);
+        }
+        return;
+      }
 
       // No id means "the last thing I ran", which is what people mean.
       const commandId = argument === '' ? this.daemon.lastCommandId(owner) : argument;
@@ -1382,6 +1414,12 @@ const HELP = `<b>Vigyl command reference</b>
 /repeat — run the last one again
 /logs — full output of your last command
 /logs &lt;id&gt; — a specific command
+/logs search &lt;question&gt; — find log lines, e.g. 500 errors from checkout in the last hour
+/health — CPU, memory, disk, load, network, top processes
+/uptime — response times, up % and certificates of monitored services
+/ports — what listens on which port (/ports stop &lt;pid&gt; asks first)
+/servicemap — systemd services, containers and ports, linked
+/forecast — when disk, memory or connections will run out
 /analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
 /investigate &lt;incident or alert id&gt; — likely root causes, checked with read-only tools
 /agent &lt;name&gt; &lt;request&gt; — ask one of your custom agents (vigyl agent list)
