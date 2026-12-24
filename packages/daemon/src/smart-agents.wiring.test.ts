@@ -370,10 +370,11 @@ describe('feature 61: per-server memory', () => {
     assert.ok(!fs.existsSync(file) || !fs.readFileSync(file, 'utf-8').includes('rm old.log'));
   });
 
-  it('an API key cannot change memory', async (t) => {
+  it('an API key, or a schedule, cannot change memory', async (t) => {
     const { d } = await start(t);
-    const result = await d.handleCommand('/remember anything', noop, { owner: 'api:key1' });
-    assert.equal(result.status, 'rejected');
+    assert.equal((await d.handleCommand('/remember anything', noop, { owner: 'api:key1' })).status, 'rejected');
+    assert.equal((await d.handleCommand('/remember anything', noop, { owner: 42, unattended: true })).status, 'rejected');
+    assert.equal(fs.existsSync(path.join(workspace, '.vigyl', 'memory.json')), false);
   });
 });
 

@@ -964,7 +964,11 @@ export class VigylDaemon {
 
     // Part 2, feature 61: "/memory", "/remember <fact>", "/forget <id>". No model, not charged.
     const memoryCommand = parseMemoryCommand(userMessage);
-    if (memoryCommand !== undefined) return this.handleMemoryCommand(memoryCommand, options.owner);
+    if (memoryCommand !== undefined) {
+      // A schedule or workflow never changes what every later request sees.
+      if (options.unattended === true) return { status: 'rejected', reason: 'Scheduled jobs and workflows send plain requests, not slash commands.' };
+      return this.handleMemoryCommand(memoryCommand, options.owner);
+    }
 
     const allowance = this.billing.checkCommandAllowed();
     if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
@@ -1851,8 +1855,9 @@ export class VigylDaemon {
     const provider = this.reviewerLlm ?? (this.supervisor as unknown as { llmProvider?: LlmProvider }).llmProvider;
     const timeoutMs = (this.config.second_opinion?.timeout_seconds ?? 30) * 1000;
     const opinion = await reviewPlan(provider, plan, { timeoutMs });
-    if (opinion.status !== 'ok') {
-      audit(this.auditState, { type: 'second_opinion', actor: 'system', target: plan.action.slice(0, 200), outcome: opinion.status === 'blocked' ? 'denied' : 'pending', detail: { status: opinion.status } });
+    // A block is audited by the caller, with the requester as the actor.
+    if (opinion.status === 'concerns' || opinion.status === 'unavailable') {
+      audit(this.auditState, { type: 'second_opinion', actor: 'system', target: plan.action.slice(0, 200), outcome: 'pending', detail: { status: opinion.status } });
     }
     return opinion;
   }

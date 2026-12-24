@@ -192,7 +192,13 @@ export async function explainCommandCli(command: string, deps: SmartDeps = {}): 
   try {
     const security = new SecurityLayer(cfg.workspace_root);
     const rating = rateCommand(command, { security, triggers: cfg.hitl.require_for });
-    const provider = deps.provider ?? createProvider(resolveLlm(cfg, 'supervisor'));
+    let provider: LlmProvider | undefined = deps.provider;
+    try {
+      provider ??= createProvider(resolveLlm(cfg, 'supervisor'));
+    } catch {
+      // No usable model: the rating is still given, the explanation says unavailable.
+      provider = undefined;
+    }
     const explanation = await charged(cfg, async () => {
       const value = await explainWithModel(provider, command);
       return { value, refund: !value.ok };
@@ -200,6 +206,9 @@ export async function explainCommandCli(command: string, deps: SmartDeps = {}): 
     if (explanation === undefined) return 1;
     console.log(formatExplanation(command, rating, explanation));
     return 0;
+  } catch (err) {
+    console.error(chalk.red('✗ ' + (err instanceof Error ? err.message.split(String.fromCharCode(10))[0] : String(err))));
+    return 1;
   } finally {
     logger.silent = wasSilent;
   }
