@@ -43,7 +43,7 @@ or deletes a line. Retention deletes whole month files (below).
 `command_run`, `approval_requested`, `approval_granted`, `approval_denied`,
 `device_added`, `device_revoked`, `team_member_added`, `team_member_removed`,
 `saml_sign_in`, `saml_sign_in_failed`, `webhook_created`, `webhook_deleted`,
-`config_changed`, `daemon_started`, `daemon_stopped`.
+`config_changed`, `daemon_started`, `daemon_stopped`, `ci_heal` (each step of a CI heal; `detail.step` says which: see CI-HEAL.md).
 
 `approval_granted` with outcome `denied` is an attempt to approve something that
 had expired or belonged to someone else. `config_changed` lists the keys whose

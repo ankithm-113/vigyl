@@ -142,6 +142,10 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'circleci_rerun_failed',
   'azdo_run_pipeline',
   'azdo_create_work_item',
+  // Month 12 CI self-heal: a re-run runs code, a fix PR or MR writes to the repository.
+  'rerun_failed_jobs',
+  'create_pull_request',
+  'gitlab_create_mr',
 ]);
 
 export interface ToolGateVerdict {

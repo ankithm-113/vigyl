@@ -382,9 +382,10 @@ webhook
   .command('create')
   .description('Create a webhook URL and signing secret (the secret is shown once)')
   .argument('[name]', 'a name to recognise it by, e.g. "zapier deploys"')
-  .action(async (name?: string) => {
+  .option('--source <source>', 'vigyl (signed commands, the default), or github / gitlab (CI events for CI heal)')
+  .action(async (name: string | undefined, opts: { source?: string }) => {
     const { webhookCreate } = await import('./commands/webhook');
-    finish(webhookCreate(name));
+    finish(webhookCreate(name, opts.source === undefined ? {} : { source: opts.source }));
   });
 
 webhook

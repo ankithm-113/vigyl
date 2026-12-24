@@ -77,6 +77,23 @@ describe('vigyl webhook', () => {
     assert.equal(record!.name, 'webhook');
   });
 
+  it('create --source github makes a CI webhook and prints GitHub setup instead of the curl example', (t) => {
+    const printed = output(t);
+    assert.equal(webhookCreate('ci', { ...options(), source: 'github' }), 0);
+    const [record] = new WebhookStore(workspace).list();
+    assert.equal(record!.source, 'github');
+    const text = printed.read();
+    assert.ok(text.includes('Workflow runs'));
+    assert.ok(text.includes('docs/CI-HEAL.md'));
+    assert.ok(!text.includes('X-Vigyl-Signature: sha256=$SIG'));
+  });
+
+  it('create refuses an unknown --source without writing anything', (t) => {
+    output(t);
+    assert.equal(webhookCreate('ci', { ...options(), source: 'jenkins' }), 1);
+    assert.equal(fs.existsSync(webhooksPath(workspace)), false);
+  });
+
   it('create refuses a bad name without writing anything', (t) => {
     output(t);
     assert.equal(webhookCreate('x'.repeat(65), options()), 1);

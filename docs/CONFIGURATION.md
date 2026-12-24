@@ -123,6 +123,13 @@ variables always beat `.env`.
     // the webhooks themselves are in .vigyl/webhooks.json: see `vigyl webhook`
   },
 
+  "ci_heal": {
+    "enabled": false,                 // CI failure self-heal; off until you turn it on (config file only)
+    "repos": [],                      // allow-list: "owner/repo", "github:owner/repo", "gitlab:group/project"
+    "max_open_prs": 3                 // open vigyl/ci-fix-* pull requests per repo, at most
+    // every re-run and pull request is approved by a person: see docs/CI-HEAL.md
+  },
+
   "api": {
     "enabled": false,                 // the REST API for CI and scripts; off until you turn it on
     "host": "127.0.0.1",              // a non-loopback address is logged as a warning: plain HTTP
@@ -220,6 +227,19 @@ A reading is compared with the window it has not joined yet:
 Short spikes are kept out of the window, so they do not widen the spread they
 are judged by; a new level that lasts 10 readings is learned. Anomaly alerts go
 where health alerts go: the chats that sent `/monitor on`.
+
+## CI failure self-heal
+
+`ci_heal` is off by default. Turned on, a failed CI run on an allow-listed
+repository (a GitHub or GitLab webhook made with
+`vigyl webhook create --source github|gitlab`, or `/ci heal` from a chat) is
+read through the github or gitlab MCP server, classified, and turned into one
+approval request: a re-run for a flaky failure, or a pull request from a new
+`vigyl/ci-fix-<id>` branch for a test, dependency, lint or build failure.
+Nothing runs or is written until a person approves; nothing is ever merged.
+Each commit is healed once, and at most `max_open_prs` Vigyl pull requests may
+be open per repository. Setup, token scopes and webhooks:
+[CI-HEAL.md](CI-HEAL.md).
 
 ## Audit log
 

@@ -46,6 +46,10 @@ const WRITES = [
   'circleci_rerun_failed',
   'azdo_run_pipeline',
   'azdo_create_work_item',
+  // Month 12: CI self-heal writes.
+  'rerun_failed_jobs',
+  'create_pull_request',
+  'gitlab_create_mr',
 ];
 
 const READS = [
