@@ -105,6 +105,17 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'pd_acknowledge_incident',
   'pd_resolve_incident',
   'pd_create_incident',
+  // Month 11: Docker, Helm, Terraform and Pulumi tools that change something.
+  'docker_restart',
+  'docker_stop',
+  'docker_start',
+  'docker_compose_up',
+  'docker_prune',
+  'docker_compose_down',
+  'helm_upgrade',
+  'helm_rollback',
+  'terraform_apply',
+  'pulumi_up',
 ]);
 
 export interface ToolGateVerdict {
