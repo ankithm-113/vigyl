@@ -1166,7 +1166,7 @@ export {
   POLICY_FILENAME,
   PolicyCache,
   commandRequest,
-  commandRisk,
+  commandRisk as policyCommandRisk,
   compilePattern,
   evaluate as evaluatePolicy,
   inWindow,
