@@ -38,6 +38,11 @@ What works today:
 - **Nine cloud integrations:** GitHub, Firebase, Postgres, Vercel, Railway,
   Supabase, AWS CloudWatch, Datadog and PagerDuty. Write actions need approval.
   Datadog and PagerDuty still need testing with real accounts.
+- **CI servers:** GitLab, Jenkins, CircleCI and Azure DevOps: pipelines, the
+  last lines of job logs (fenced as untrusted data), and approved retries, builds
+  and comments. Not yet tested with real accounts. Setup and least-privilege
+  tokens: [GitLab](docs/MCP-GITLAB.md), [Jenkins](docs/MCP-JENKINS.md),
+  [CircleCI](docs/MCP-CIRCLECI.md), [Azure DevOps](docs/MCP-AZURE-DEVOPS.md).
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,
