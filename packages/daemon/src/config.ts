@@ -90,7 +90,7 @@ export const DEFAULT_OLLAMA_MODEL = 'llama3.1';
 export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 
 /** The parts of Vigyl that call a model; each can have its own (llm.agents, Month 16). */
-export const LLM_AGENTS = ['supervisor', 'monitor', 'analyzer', 'investigate'] as const;
+export const LLM_AGENTS = ['supervisor', 'monitor', 'analyzer', 'investigate', 'reviewer'] as const;
 export type LlmAgent = (typeof LLM_AGENTS)[number];
 
 /** The only providers llm.offline allows, and only when their URL is on this machine. */
@@ -1120,6 +1120,8 @@ export const VigylConfigSchema = z
             monitor: ModelSpecSchema.optional(),
             analyzer: ModelSpecSchema.optional(),
             investigate: ModelSpecSchema.optional(),
+            /** Part 2, feature 66: the second-opinion pass; the supervisor's model when unset. */
+            reviewer: ModelSpecSchema.optional(),
           })
           .strict()
           .optional(),
@@ -1378,6 +1380,32 @@ export const VigylConfigSchema = z
 
     incidents: IncidentsConfigSchema.prefault({}),
     status_page: StatusPageConfigSchema.prefault({}),
+
+    /** Part 2 (features 61, 62, 66): optional, read with defaults (all on). */
+    memory: z
+      .object({
+        enabled: z.boolean().default(true),
+        /** Learn facts from successful commands and fixes; /remember works either way. */
+        learn: z.boolean().default(true),
+      })
+      .strict()
+      .optional(),
+    approval_learning: z
+      .object({
+        enabled: z.boolean().default(true),
+        /** Consistent decisions before one suggestion. */
+        suggest_after: z.number().int().min(2).max(100).default(5),
+      })
+      .strict()
+      .optional(),
+    second_opinion: z
+      .object({
+        /** Review every destructive action before it is put to a person. It can block, never approve. */
+        enabled: z.boolean().default(true),
+        timeout_seconds: z.number().int().min(1).max(300).default(30),
+      })
+      .strict()
+      .optional(),
 
     /** Month 15: optional, read with defaults (all off). */
     secrets_gate: SecretsGateConfigSchema.optional(),

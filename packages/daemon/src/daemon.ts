@@ -126,6 +126,15 @@ import {
 } from './policy';
 import { GrantError, GrantStore, parseGrantCommand, type GrantCommand, type GrantRequest } from './grants';
 import { TeamManager } from './team';
+// Part 2, features 61-66: smarter agents.
+import { confidenceReasons, confidenceView, type ConfidenceView } from './confidence';
+import { ServerMemory, formatFacts, parseMemoryCommand, type MemoryCommand } from './server-memory';
+import { ApprovalLearner, applySuggestion, commandShape, type Decision, type DecisionSubject, type PolicySuggestion } from './approval-learning';
+import { opinionReasons, reviewPlan, type ReviewPlan, type SecondOpinion } from './second-opinion';
+import { MAX_EXPLAIN_CHARS, explainWithModel, formatExplanation, parseExplainCommand, rateCommand } from './explain';
+import { buildDryRun, formatDryRun, parseDryRunCommand, type DryRunCommand } from './dry-run';
+import { commandRisk as policyCommandRisk } from './policy';
+import { loadCatalog } from './catalog';
 
 export const DAEMON_VERSION = '1.3.0';
 
@@ -149,6 +158,8 @@ export interface CompletedResult {
   exitCode: number;
   output: string;
   patches: AppliedPatch[];
+  /** The Supervisor's score for the command it chose (feature 63), when it gave one. */
+  confidence?: ConfidenceView;
 }
 
 export interface FailedResult {
@@ -165,6 +176,7 @@ export interface FailedResult {
   message?: string;
   output: string;
   patches: AppliedPatch[];
+  confidence?: ConfidenceView;
 }
 
 export interface ApprovalRequiredResult {
@@ -178,6 +190,10 @@ export interface ApprovalRequiredResult {
   expiresAt: number;
   /** Why approval is needed — shown to the user, and useful in logs. */
   reasons: string[];
+  /** Feature 63: the Supervisor's score. Shown; never a reason to skip this approval. */
+  confidence?: ConfidenceView;
+  /** Feature 66: the reviewer's concerns on a destructive action. It cannot approve. */
+  secondOpinion?: SecondOpinion;
 }
 
 /** A refusal. The command was never run. */
@@ -386,6 +402,11 @@ export class VigylDaemon {
   private readonly policyCache: PolicyCache;
   private readonly grants: GrantStore;
   private readonly grantApprovals: ApprovalStore<GrantRequest>;
+  /** Part 2: per-server memory, approval learning and its policy suggestions, the reviewer's model. */
+  private readonly memory: ServerMemory;
+  private readonly learner: ApprovalLearner;
+  private readonly suggestionApprovals: ApprovalStore<PolicySuggestion>;
+  private readonly reviewerLlm: LlmProvider | undefined;
   private readonly teamRoles: TeamRoles;
   private grantTimer: NodeJS.Timeout | undefined;
   /** Month 13: runbooks (their own approval store), catalog and triage. */
@@ -488,6 +509,8 @@ export class VigylDaemon {
       escalator?: Escalator;
       /** How MCP servers are reached; tests pass a fake. Default: spawn them over stdio. */
       mcpFactory?: McpClientFactory;
+      /** The second-opinion model (feature 66); tests pass a fake. */
+      reviewer?: LlmProvider;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -519,6 +542,23 @@ export class VigylDaemon {
     // Read-only use of the team file: a device's role for policy matching and approvers.
     const team = new TeamManager({ stateDir: path.join(config.workspace_root, '.vigyl'), seatLimit: () => null });
     this.teamRoles = { roleOf: (deviceId) => team.members().find((member) => member.deviceId === deviceId)?.role };
+    this.memory = new ServerMemory({ stateDir: path.join(config.workspace_root, '.vigyl') });
+    this.learner = new ApprovalLearner({
+      stateDir: path.join(config.workspace_root, '.vigyl'),
+      threshold: config.approval_learning?.suggest_after ?? 5,
+      policyRules: () => {
+        const load = this.policyCache.get();
+        return load.status === 'invalid' ? [] : load.policy.rules.map((rule) => ({ id: rule.id, action: rule.action }));
+      },
+    });
+    this.suggestionApprovals = new ApprovalStore<PolicySuggestion>(
+      config.hitl.timeout_seconds,
+      (suggestion) => 'policy suggestion ' + (suggestion.kind === 'add_deny' ? 'add ' + suggestion.rule.id : 'remove ' + suggestion.ruleId),
+    );
+    // llm.agents.reviewer when set. Otherwise the Supervisor's own model; an
+    // injected (test) Supervisor without one leaves the second opinion
+    // unavailable, which still asks a person.
+    this.reviewerLlm = parts.reviewer ?? (config.llm?.agents?.reviewer === undefined ? undefined : createProvider(resolveLlm(config, 'reviewer')));
     // Each tool call's outcome goes to .vigyl/integrations.json for `vigyl integrations` (Month 11).
     const health = createIntegrationHealthStore(config.workspace_root, config.mcp_servers ?? []);
     this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory, health } : { health });
@@ -789,7 +829,7 @@ export class VigylDaemon {
     this.stopAlertTrigger?.();
     this.stopAlertTrigger = undefined;
     this.playbooks.clear();
-    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear();
+    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear() + this.suggestionApprovals.clear();
     await this.mcp.close();
     this.sessions.clearAll();
     // Nothing is running any more; the done flash timer must not outlive stop.
@@ -807,7 +847,7 @@ export class VigylDaemon {
       version: DAEMON_VERSION,
       workspaceRoot: this.security.workspaceRoot,
       model: resolveLlm(this.config, 'supervisor').model,
-      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size + this.grantApprovals.size + this.scheduler.drafts.size + this.workflows.approvals.size,
+      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size + this.grantApprovals.size + this.scheduler.drafts.size + this.workflows.approvals.size + this.suggestionApprovals.size,
       mcpServers: this.mcp.connectedServers,
       mcpTools: this.mcp.getToolManifest().map((tool) => tool.name),
       ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
@@ -922,6 +962,10 @@ export class VigylDaemon {
     const grantCommand = parseGrantCommand(userMessage);
     if (grantCommand !== undefined) return this.handleGrantCommand(grantCommand, options);
 
+    // Part 2, feature 61: "/memory", "/remember <fact>", "/forget <id>". No model, not charged.
+    const memoryCommand = parseMemoryCommand(userMessage);
+    if (memoryCommand !== undefined) return this.handleMemoryCommand(memoryCommand, options.owner);
+
     const allowance = this.billing.checkCommandAllowed();
     if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
 
@@ -935,6 +979,12 @@ export class VigylDaemon {
       const refusal = this.unattendedRefusal(userMessage);
       if (refusal !== undefined) return refusal;
     }
+
+    // Part 2, features 64 and 65: "/dryrun <request>" and "/explain <command>". Neither runs anything.
+    const dryRun = parseDryRunCommand(userMessage);
+    if (dryRun !== undefined) return this.handleDryRun(dryRun, userMessage, onProgress, options);
+    const explain = parseExplainCommand(userMessage);
+    if (explain !== undefined) return this.handleExplain(explain);
 
     // Month 16: "/schedule ..." and "/workflow ..." (schedules.ts, workflows.ts).
     const scheduleRequest = parseScheduleCommand(userMessage);
@@ -994,11 +1044,13 @@ export class VigylDaemon {
       const recentOutput =
         options.owner === undefined ? undefined : this.sessions.recentOutput(options.owner);
 
+      const memory = this.memoryContext();
       parsed = await this.supervisor.parseCommand(userMessage, {
         workspaceRoot: this.security.workspaceRoot,
         platform: process.platform,
         shell: resolveShell().label,
         ...(recentOutput === undefined ? {} : { recentOutput }),
+        ...(memory === undefined ? {} : { memory }),
       });
     } catch (err) {
       const reason = err instanceof SupervisorError ? err.message : String(err);
@@ -1043,9 +1095,12 @@ export class VigylDaemon {
       this.remember(options.owner, userMessage, refusal);
       return refusal;
     }
+    // Feature 63 can only add here: a low score is one more reason; a high
+    // score is never subtracted from anything (X-6).
     const reasons = [
       ...(policy.action === 'require_approval' ? policy.reasons : []),
       ...approvalReasons(parsed, this.config.hitl.require_for, this.security),
+      ...confidenceReasons(parsed),
     ];
     // Month 16: unattended work runs without a person only when the command is read-only,
     // and never when it is destructive, whatever the model said about it.
@@ -1064,8 +1119,33 @@ export class VigylDaemon {
       }
       if (shell.risk !== 'read') reasons.push('it was started by a schedule or workflow, and ' + shell.reason);
     }
+    // Feature 66: anything destructive, by the model's flag or by Vigyl's own
+    // checks, always asks a person, and a second model reviews it first. The
+    // review can refuse it outright; it can never take the approval away.
+    let opinion: SecondOpinion | undefined;
+    if (this.isDestructiveCommand(parsed)) {
+      if (reasons.length === 0) reasons.push("Vigyl's own check finds it destructive (" + classifyShellCommand(parsed.command).reason + ')');
+      opinion = await this.secondOpinion({
+        request: userMessage,
+        action: parsed.command,
+        description: parsed.description,
+        reasons,
+        workspaceRoot: this.security.workspaceRoot,
+      }, onProgress);
+      if (opinion?.status === 'blocked') {
+        this.billing.refundCommand?.();
+        audit(this.auditState, { type: 'second_opinion', actor: options.owner === undefined ? 'system' : String(options.owner), target: parsed.command.slice(0, 200), outcome: 'denied', detail: { concerns: opinion.concerns } });
+        const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason: 'A second, independent check blocked this: ' + opinion.concerns.join('; ') };
+        this.remember(options.owner, userMessage, refusal);
+        return refusal;
+      }
+      if (opinion !== undefined) reasons.push(...opinionReasons(opinion));
+    }
     if (reasons.length > 0) {
-      return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy));
+      return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy), {
+        policyRuleIds: policy.action === 'require_approval' ? policy.ruleIds : [],
+        ...(opinion === undefined ? {} : { secondOpinion: opinion }),
+      });
     }
 
     this.counts.commandsRun += 1;
@@ -1125,9 +1205,29 @@ export class VigylDaemon {
       return { status: 'rejected', command: call.tool, reason: 'Scheduled jobs and workflows never run destructive actions (' + call.tool + ' declares itself destructive).' };
     }
     const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons];
+    // Feature 66 for a tool that declares itself destructive (the gate already asks for it).
+    let opinion: SecondOpinion | undefined;
+    if (this.mcp.findTool(call.tool)?.destructive === true) {
+      opinion = await this.secondOpinion({
+        request: userMessage,
+        action: `${call.tool} ${JSON.stringify(call.args)}`,
+        description: call.description,
+        reasons,
+        workspaceRoot: this.security.workspaceRoot,
+      }, onProgress);
+      if (opinion?.status === 'blocked') {
+        this.billing.refundCommand?.();
+        audit(this.auditState, { type: 'second_opinion', actor: options.owner === undefined ? 'system' : String(options.owner), target: call.tool, outcome: 'denied', detail: { concerns: opinion.concerns } });
+        const refusal: CommandResult = { status: 'rejected', command: call.tool, reason: 'A second, independent check blocked this: ' + opinion.concerns.join('; ') };
+        this.remember(options.owner, userMessage, refusal);
+        return refusal;
+      }
+      if (opinion !== undefined) reasons.push(...opinionReasons(opinion));
+    }
     if (gate.needsApproval || reasons.length > 0) {
       this.counts.approvalsRequested += 1;
       const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates, this.approversFor(policy));
+      this.trackDecision(approval.id, this.toolSubject(call, policy.action === 'require_approval' ? policy.ruleIds : []));
       auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons });
       return {
         status: 'approval_required',
@@ -1137,6 +1237,7 @@ export class VigylDaemon {
         isDestructive: this.mcp.findTool(call.tool)?.destructive === true,
         expiresAt: approval.expiresAt,
         reasons,
+        ...(opinion === undefined ? {} : { secondOpinion: opinion }),
       };
     }
 
@@ -1178,6 +1279,21 @@ export class VigylDaemon {
         const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
         if (policy.action === 'deny') return { status: 'rejected', command: call.tool, reason: policy.message };
         const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gateReasons];
+        // Feature 66: a custom agent's destructive tool call is reviewed too.
+        if (this.mcp.findTool(call.tool)?.destructive === true) {
+          const opinion = await this.secondOpinion({
+            request: userMessage,
+            action: `${call.tool} ${JSON.stringify(call.args)}`,
+            description: call.description,
+            reasons,
+            workspaceRoot: this.security.workspaceRoot,
+          }, onProgress);
+          if (opinion?.status === 'blocked') {
+            audit(this.auditState, { type: 'second_opinion', actor: options.owner === undefined ? 'system' : String(options.owner), target: call.tool, outcome: 'denied', detail: { concerns: opinion.concerns, agent: agentRequest.name } });
+            return { status: 'rejected', command: call.tool, reason: 'A second, independent check blocked this: ' + opinion.concerns.join('; ') };
+          }
+          if (opinion !== undefined) reasons.push(...opinionReasons(opinion));
+        }
         this.counts.approvalsRequested += 1;
         const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates, this.approversFor(policy));
         auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, agent: agentRequest.name });
@@ -1463,10 +1579,13 @@ export class VigylDaemon {
     owner: ApprovalOwner | undefined,
     delegates: readonly ApprovalDelegate[] = [],
     approvers?: ApproverCheck,
+    extras: { policyRuleIds?: readonly string[]; secondOpinion?: SecondOpinion } = {},
   ): ApprovalRequiredResult {
     this.counts.approvalsRequested += 1;
     const approval = this.approvals.create(parsed, reasons, owner, delegates, approvers);
+    this.trackDecision(approval.id, this.commandSubject(parsed, extras.policyRuleIds ?? []));
     auditApproval(this.auditState, 'approval_requested', owner, parsed.command, 'pending', { reasons });
+    const confidence = confidenceView(parsed);
     return {
       status: 'approval_required',
       approvalId: approval.id,
@@ -1475,6 +1594,8 @@ export class VigylDaemon {
       isDestructive: parsed.isDestructive,
       expiresAt: approval.expiresAt,
       reasons,
+      ...(confidence === undefined ? {} : { confidence }),
+      ...(extras.secondOpinion === undefined ? {} : { secondOpinion: extras.secondOpinion }),
     };
   }
 
@@ -1515,6 +1636,7 @@ export class VigylDaemon {
       }
       this.counts.approvalsGranted += 1;
       auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success');
+      this.learnDecision(approvalId, 'approved');
       // A playbook start or step (Month 11): the runner runs the approved call and carries on.
       const fromPlaybook = await this.playbooks.approved(approvalId, {
         ...(options.owner === undefined ? {} : { owner: options.owner }),
@@ -1560,12 +1682,17 @@ export class VigylDaemon {
     const grantClaim = this.grantApprovals.claim(approvalId, options.owner);
     if (grantClaim.ok) return this.finishGrant(grantClaim.approval, options.owner);
 
+    // Part 2, feature 62: a policy suggestion. Only here, after a person with
+    // the owner or admin role said yes, does policy.json change.
+    const suggestionClaim = this.suggestionApprovals.claim(approvalId, options.owner);
+    if (suggestionClaim.ok) return this.finishSuggestion(suggestionClaim.approval, options.owner);
+
     const claim = this.approvals.claim(approvalId, options.owner);
     if (!claim.ok) {
       // Report the command store's failure: the tool store returning 'unknown'
       // for a command id is noise, but a genuinely expired tool token must
       // still say "expired", so a non-unknown tool failure wins.
-      const others = [toolClaim.failure, runbookClaim.failure, grantClaim.failure];
+      const others = [toolClaim.failure, runbookClaim.failure, grantClaim.failure, suggestionClaim.failure];
       const other = others.find((failure) => failure !== 'unknown') ?? 'unknown';
       const failure = other === 'unknown' ? claim.failure : other;
       auditApproval(this.auditState, 'approval_granted', options.owner, approvalId, 'denied', { failure });
@@ -1581,6 +1708,7 @@ export class VigylDaemon {
 
     this.counts.approvalsGranted += 1;
     auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success');
+    this.learnDecision(approvalId, 'approved');
     const result = await this.execute(claim.approval.subject, onProgress);
     this.remember(options.owner, claim.approval.subject.description, result);
     this.automationSettled(approvalId, 'approved', result);
@@ -1600,7 +1728,10 @@ export class VigylDaemon {
     const deniedRunbook = this.runbooks.deny(approvalId, options.owner);
     const deniedGrant = this.denyGrant(approvalId, options.owner);
     const deniedAutomation = this.scheduler.denyDraft(approvalId, options.owner) || this.workflows.deny(approvalId, options.owner);
-    const denied = deniedTool || deniedCommand || deniedRunbook || deniedGrant || deniedAutomation;
+    const deniedSuggestion = this.suggestionApprovals.deny(approvalId, options.owner);
+    if (deniedSuggestion) audit(this.auditState, { type: 'policy_suggestion', actor: options.owner === undefined ? 'system' : String(options.owner), target: approvalId, outcome: 'denied' });
+    if (deniedTool || deniedCommand) this.learnDecision(approvalId, 'denied');
+    const denied = deniedTool || deniedCommand || deniedRunbook || deniedGrant || deniedAutomation || deniedSuggestion;
     if (denied) this.counts.approvalsDenied += 1;
     if (denied) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
     if (deniedTool || deniedCommand) this.automationSettled(approvalId, 'denied');
@@ -1658,6 +1789,211 @@ export class VigylDaemon {
       });
     }
     return decision;
+  }
+
+  // -------------------------------------------------------------------------
+  // Part 2, features 61-66: memory, approval learning, dry run, explain, second opinion
+  // -------------------------------------------------------------------------
+
+  private get memoryEnabled(): boolean {
+    return this.config.memory?.enabled !== false;
+  }
+
+  /** The facts the Supervisor sees, capped by ServerMemory; undefined when off or empty. */
+  private memoryContext(): string | undefined {
+    if (!this.memoryEnabled) return undefined;
+    try {
+      return this.memory.contextText();
+    } catch {
+      return undefined;
+    }
+  }
+
+  private handleMemoryCommand(command: MemoryCommand, owner: ApprovalOwner | undefined): CommandResult {
+    const text = (body: string): CommandResult => ({ status: 'tool_result', tool: 'memory', description: 'Server memory', text: body, isError: false });
+    if (command.action === 'usage') return { status: 'rejected', reason: command.message };
+    if (!this.memoryEnabled) return { status: 'rejected', reason: 'Server memory is off (memory.enabled in vigyl.config.json).' };
+    if (command.action === 'list') {
+      const load = this.memory.load();
+      if (!load.ok) return { status: 'rejected', reason: load.reason };
+      return text(formatFacts(this.memory.list()));
+    }
+    // Changing what every later request sees takes a person: not an API key, a webhook or a viewer.
+    const role = this.roleOf(owner);
+    if (!roleAtLeast(role, 'member')) return { status: 'rejected', reason: 'Only a person with the member role or above can change server memory.' };
+    const actor = owner === undefined ? 'system' : String(owner);
+    if (command.action === 'remember') {
+      const result = this.memory.remember(command.text, owner === undefined ? undefined : String(owner));
+      if (!result.ok) return { status: 'rejected', reason: 'Not remembered: ' + result.reason + '.' };
+      audit(this.auditState, { type: 'memory_changed', actor, target: result.fact.id, outcome: 'success', detail: { event: 'remembered' } });
+      return text('Remembered as ' + result.fact.id + ': ' + result.fact.text);
+    }
+    const forgotten = this.memory.forget(command.id);
+    if (!forgotten) return { status: 'rejected', reason: 'No fact with id ' + command.id + ' (see /memory).' };
+    audit(this.auditState, { type: 'memory_changed', actor, target: command.id, outcome: 'success', detail: { event: 'forgotten' } });
+    return text('Forgot ' + command.id + '.');
+  }
+
+  /** Destructive by the model's flag, the runbook classifier or the policy's own check. */
+  private isDestructiveCommand(parsed: ParsedCommand): boolean {
+    return parsed.isDestructive ||
+      classifyShellCommand(parsed.command).risk === 'destructive' ||
+      policyCommandRisk(parsed.command, parsed.isDestructive) === 'destructive';
+  }
+
+  /**
+   * Feature 66. Undefined when second_opinion.enabled is false; otherwise an
+   * opinion that can only refuse or annotate, and 'unavailable' on any failure.
+   */
+  private async secondOpinion(plan: ReviewPlan, onProgress: ProgressReporter): Promise<SecondOpinion | undefined> {
+    if (this.config.second_opinion?.enabled === false) return undefined;
+    onProgress('🔍 Getting a second opinion before this goes to you...');
+    const provider = this.reviewerLlm ?? (this.supervisor as unknown as { llmProvider?: LlmProvider }).llmProvider;
+    const timeoutMs = (this.config.second_opinion?.timeout_seconds ?? 30) * 1000;
+    const opinion = await reviewPlan(provider, plan, { timeoutMs });
+    if (opinion.status !== 'ok') {
+      audit(this.auditState, { type: 'second_opinion', actor: 'system', target: plan.action.slice(0, 200), outcome: opinion.status === 'blocked' ? 'denied' : 'pending', detail: { status: opinion.status } });
+    }
+    return opinion;
+  }
+
+  private get learningEnabled(): boolean {
+    return this.config.approval_learning?.enabled !== false;
+  }
+
+  private environmentOf(): string | undefined {
+    const load = this.policyCache.get();
+    return load.status === 'invalid' ? undefined : load.policy.environment;
+  }
+
+  private commandSubject(parsed: ParsedCommand, policyRuleIds: readonly string[]): DecisionSubject | undefined {
+    const shape = commandShape(parsed.command);
+    if (shape === undefined) return undefined;
+    const environment = this.environmentOf();
+    const request = commandRequest(parsed, { role: 'owner', ...(environment === undefined ? {} : { environment }) });
+    return { kind: 'command', shape, env: [...request.envs].sort().join(',') || 'any', risk: request.risk, policyRuleIds };
+  }
+
+  private toolSubject(call: McpToolCall, policyRuleIds: readonly string[]): DecisionSubject | undefined {
+    const environment = this.environmentOf();
+    const request = toolRequest(this.mcp.findTool(call.tool), call, { role: 'owner', ...(environment === undefined ? {} : { environment }) });
+    return { kind: 'tool', shape: call.tool, env: [...request.envs].sort().join(',') || 'any', risk: request.risk, policyRuleIds };
+  }
+
+  private trackDecision(approvalId: string, subject: DecisionSubject | undefined): void {
+    if (subject === undefined || !this.learningEnabled) return;
+    this.learner.track(approvalId, subject);
+  }
+
+  /**
+   * A person decided. After enough consistent decisions this puts ONE policy
+   * suggestion to an owner or admin, as an approval. Nothing changes here.
+   */
+  private learnDecision(approvalId: string, decision: Decision): void {
+    if (!this.learningEnabled) return;
+    let suggestion: PolicySuggestion | undefined;
+    try {
+      suggestion = this.learner.decided(approvalId, decision);
+    } catch (err) {
+      logger.warn('Approval learning failed', { reason: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    if (suggestion === undefined) return;
+    // A named person with the owner or admin role; never an API key, and never an unnamed caller.
+    const approvers: ApproverCheck = (claimer) =>
+      claimer !== undefined && !isApiOwner(claimer) && roleAtLeast(this.roleOf(claimer), 'admin');
+    const reasons = ['changing policy.json needs an owner or admin to approve it; nothing changes unless you do'];
+    const approval = this.suggestionApprovals.create(suggestion, reasons, undefined, [], approvers);
+    this.counts.approvalsRequested += 1;
+    audit(this.auditState, { type: 'policy_suggestion', actor: 'system', target: approval.id, outcome: 'pending', detail: { kind: suggestion.kind, key: suggestion.key } });
+    const result: ApprovalRequiredResult = {
+      status: 'approval_required',
+      approvalId: approval.id,
+      command: suggestion.kind === 'add_deny' ? 'policy.json: add deny rule ' + suggestion.rule.id : 'policy.json: remove rule ' + suggestion.ruleId,
+      description: suggestion.summary,
+      isDestructive: false,
+      expiresAt: approval.expiresAt,
+      reasons,
+    };
+    this.notifyAutomation({ title: 'Policy suggestion', text: suggestion.summary, level: 'info', approval: result });
+  }
+
+  /** An owner or admin said yes to a suggestion: write it, validated, to policy.json. */
+  private finishSuggestion(approval: PendingApproval<PolicySuggestion>, claimer: ApprovalOwner | undefined): CommandResult {
+    const actor = claimer === undefined ? 'system' : String(claimer);
+    const applied = applySuggestion(this.config.workspace_root, approval.subject);
+    audit(this.auditState, {
+      type: 'policy_suggestion',
+      actor,
+      target: approval.id,
+      outcome: applied.ok ? 'success' : 'failure',
+      detail: { kind: approval.subject.kind, ...(applied.ok ? {} : { reason: applied.reason }) },
+    });
+    if (!applied.ok) return { status: 'rejected', reason: 'Policy not changed: ' + applied.reason + '.' };
+    this.counts.approvalsGranted += 1;
+    return { status: 'tool_result', tool: 'policy', description: 'Policy updated', text: applied.message, isError: false };
+  }
+
+  /** "/dryrun": parse, then report. No executor, no approval store, no session context. */
+  private async handleDryRun(command: DryRunCommand, userMessage: string, onProgress: ProgressReporter, options: HandleOptions): Promise<CommandResult> {
+    if (command.kind === 'usage') return { status: 'rejected', reason: command.message };
+    if (command.kind === 'runbook') {
+      const request = parseRunbookCommand(command.text);
+      if (request === undefined) return { status: 'rejected', reason: 'Use /dryrun /runbook run <id>.' };
+      return this.runRunbookCommand(request, userMessage, onProgress, options);
+    }
+    // One model call, so it is charged like any request; refunded if the model fails.
+    this.billing.recordCommand();
+    let parsed: ParsedCommand;
+    try {
+      onProgress('🧠 Working out what would run (dry run: nothing runs)...');
+      const memory = this.memoryContext();
+      parsed = await this.supervisor.parseCommand(command.request, {
+        workspaceRoot: this.security.workspaceRoot,
+        platform: process.platform,
+        shell: resolveShell().label,
+        ...(memory === undefined ? {} : { memory }),
+      });
+    } catch (err) {
+      this.billing.refundCommand?.();
+      return { status: 'error', reason: err instanceof SupervisorError ? err.message : String(err) };
+    }
+    // The policy is evaluated directly: a dry run must not audit a decision
+    // or record a grant use, because nothing was asked for.
+    const load = this.policyCache.get();
+    let decision: PolicyDecision;
+    if (load.status === 'invalid') {
+      decision = invalidPolicyDecision(load.errors);
+    } else {
+      const policy = load.policy;
+      decision = evaluate(policy, commandRequest(parsed, {
+        role: resolveRole(options.owner, policy, this.teamRoles),
+        ...(options.owner === undefined ? {} : { owner: options.owner }),
+        ...(policy.environment === undefined ? {} : { environment: policy.environment }),
+      }));
+    }
+    const catalog = loadCatalog(this.config.workspace_root);
+    const report = buildDryRun({
+      request: command.request,
+      parsed,
+      security: this.security,
+      triggers: this.config.hitl.require_for,
+      policy: decision,
+      ...(catalog.ok ? { services: catalog.catalog.services.keys() } : {}),
+    });
+    return { status: 'tool_result', tool: 'dryrun', description: 'Dry run (nothing was run)', text: formatDryRun(report), isError: false };
+  }
+
+  /** "/explain <command>": a rating from code, an explanation from the model. Runs nothing. */
+  private async handleExplain(command: { command: string } | { usage: string }): Promise<CommandResult> {
+    if ('usage' in command) return { status: 'rejected', reason: command.usage };
+    if (command.command.length > MAX_EXPLAIN_CHARS) return { status: 'rejected', reason: 'That command is too long to explain (over ' + MAX_EXPLAIN_CHARS + ' characters).' };
+    const rating = rateCommand(command.command, { security: this.security, triggers: this.config.hitl.require_for });
+    this.billing.recordCommand();
+    const provider = (this.supervisor as unknown as { llmProvider?: LlmProvider }).llmProvider;
+    const explanation = await explainWithModel(provider, command.command);
+    if (!explanation.ok) this.billing.refundCommand?.();
+    return { status: 'tool_result', tool: 'explain', description: 'Explain this command (nothing was run)', text: formatExplanation(command.command, rating, explanation), isError: false };
   }
 
   /** Who may claim what a policy decision sent for approval; undefined leaves the store's usual rule. */
@@ -2335,6 +2671,21 @@ export class VigylDaemon {
     });
   }
 
+  /**
+   * Feature 61: a success teaches memory the command and its one-line
+   * description, and each patch that got there its file and explanation.
+   * Never the output: learnCommand and learnFix take none.
+   */
+  private learnFromSuccess(parsed: ParsedCommand, patches: readonly AppliedPatch[]): void {
+    if (!this.memoryEnabled || this.config.memory?.learn === false) return;
+    try {
+      this.memory.learnCommand({ command: parsed.command, description: parsed.description, destructive: this.isDestructiveCommand(parsed) });
+      for (const patch of patches) this.memory.learnFix({ file: patch.proposedPath, explanation: patch.explanation });
+    } catch (err) {
+      logger.debug('Memory not updated', { reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
   private async execute(parsed: ParsedCommand, onProgress: ProgressReporter): Promise<CommandResult> {
     if (isDeployCommand(parsed)) {
       const blocked = await this.secretsGateBlock(parsed.command);
@@ -2367,8 +2718,10 @@ export class VigylDaemon {
         at: Date.now(),
       });
 
+      const confidence = confidenceView(parsed);
       if (heal.success) {
         if (isDeployCommand(parsed)) this.deployWatch.deployed({ kind: 'command', command: parsed.command });
+        this.learnFromSuccess(parsed, heal.patches);
         return {
           status: 'completed',
           ...(commandId === undefined ? {} : { commandId }),
@@ -2378,6 +2731,7 @@ export class VigylDaemon {
           exitCode: heal.finalExitCode,
           output: heal.output,
           patches: heal.patches,
+          ...(confidence === undefined ? {} : { confidence }),
         };
       }
 
@@ -2393,6 +2747,7 @@ export class VigylDaemon {
         ...(heal.message === undefined ? {} : { message: heal.message }),
         output: heal.output,
         patches: heal.patches,
+        ...(confidence === undefined ? {} : { confidence }),
       };
     } catch (err) {
       // A refusal from the executor's own policy check, or a shell that could

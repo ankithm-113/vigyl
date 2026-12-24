@@ -30,6 +30,7 @@ import { SupervisorError } from './supervisor';
 import type { Supervisor, UnvalidatedPatch } from './supervisor';
 import type { VigylConfig } from './config';
 import type { AgentStateReporter } from './agent-state';
+import { LOW_CONFIDENCE } from './confidence';
 
 /** Absolute ceiling on retries. Config may lower this; nothing may raise it. */
 export const HARD_MAX_RETRIES = 3;
@@ -118,6 +119,9 @@ export interface AppliedPatch {
   explanation: string;
   backupPath: string;
   attempt: number;
+  /** The model's score for this fix (feature 63), when it gave one. */
+  confidence?: number;
+  why?: string;
 }
 
 export interface HealResult {
@@ -296,6 +300,12 @@ export class SelfHealingLoop {
         }
         if (proposal === undefined) {
           onProgress('⚠ No confident fix available. Stopping.');
+          return this.failure(attempt, lastExitCode, 'no_patch_offered', context, patches, lastOutput);
+        }
+        // Feature 63: a fix the model itself is unsure of is not written.
+        // Self-heal has nobody to ask mid-run, so "ask me" means stop here.
+        if (proposal.confidence !== undefined && proposal.confidence < LOW_CONFIDENCE) {
+          onProgress(`⚠ The model is not sure of its fix (confidence ${proposal.confidence.toFixed(2)}: ${proposal.why ?? 'no reason given'}). Not applying it.`);
           return this.failure(attempt, lastExitCode, 'no_patch_offered', context, patches, lastOutput);
         }
 
@@ -568,6 +578,8 @@ export class SelfHealingLoop {
         explanation: patch.explanation,
         backupPath,
         attempt,
+        ...(patch.confidence === undefined ? {} : { confidence: patch.confidence }),
+        ...(patch.why === undefined ? {} : { why: patch.why }),
       };
     } catch (err) {
       logger.error('Failed to write patch', {

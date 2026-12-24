@@ -20,6 +20,18 @@ import { fence, FENCE_CLOSE, FENCE_OPEN } from './supervisor';
 
 export const MAX_EXPLAIN_CHARS = 2_000;
 
+export const EXPLAIN_USAGE = 'Use /explain <command>, for example /explain tar -czf backup.tgz data. Nothing is run.';
+
+/** "/explain <command>", or undefined when the text is not one. */
+export function parseExplainCommand(text: string): { command: string } | { usage: string } | undefined {
+  const trimmed = text.trim();
+  const space = trimmed.indexOf(' ');
+  const head = (space < 0 ? trimmed : trimmed.slice(0, space)).toLowerCase();
+  if (head !== '/explain') return undefined;
+  const rest = space < 0 ? '' : trimmed.slice(space + 1).trim();
+  return rest === '' ? { usage: EXPLAIN_USAGE } : { command: rest };
+}
+
 export const ExplanationSchema = z.object({
   summary: z.string().describe('Two or three plain sentences: what the command does'),
   parts: z

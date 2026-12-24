@@ -1259,3 +1259,71 @@ export {
   type ComplianceExportOptions,
   type ComplianceExportResult,
 } from './compliance-export';
+
+// Part 2, features 61-66: smarter agents.
+export {
+  LOW_CONFIDENCE,
+  clampConfidence,
+  confidenceReasons,
+  confidenceView,
+  formatConfidence,
+  type ConfidenceView,
+} from './confidence';
+
+export { ConfidenceSchema, withConfidence } from './supervisor';
+
+export {
+  MAX_FACT_CHARS,
+  MEMORY_FILE,
+  MEMORY_USAGE,
+  ServerMemory,
+  checkFact,
+  formatFacts,
+  loadMemory,
+  memoryPath,
+  parseMemoryCommand,
+  type MemoryCommand,
+  type MemoryFact,
+} from './server-memory';
+
+export {
+  ApprovalLearner,
+  DEFAULT_SUGGEST_AFTER,
+  LEARNING_FILE,
+  applySuggestion,
+  commandShape,
+  shapePattern,
+  type DecisionSubject,
+  type PolicySuggestion,
+} from './approval-learning';
+
+export {
+  SecondOpinionSchema,
+  UNAVAILABLE_NOTE,
+  describeSecondOpinion,
+  opinionReasons,
+  reviewPlan,
+  toSecondOpinion,
+  type ReviewPlan,
+  type SecondOpinion,
+} from './second-opinion';
+
+export {
+  EXPLAIN_USAGE,
+  ExplanationSchema,
+  explainWithModel,
+  formatExplanation,
+  parseExplainCommand,
+  rateCommand,
+  type RiskRating,
+} from './explain';
+
+export {
+  DRYRUN_USAGE,
+  buildDryRun,
+  commandPaths,
+  formatDryRun as formatCommandDryRun,
+  parseDryRunCommand,
+  servicesMentioned,
+  type DryRunReport,
+} from './dry-run';

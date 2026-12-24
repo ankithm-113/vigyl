@@ -163,6 +163,17 @@ export async function reviewPlan(
   }
 }
 
+/**
+ * Approval reasons for an opinion, for every channel that shows reasons
+ * (Telegram, Slack, the app). Added to reasons that already exist; 'ok'
+ * adds nothing and removes nothing.
+ */
+export function opinionReasons(opinion: SecondOpinion): string[] {
+  if (opinion.status === 'unavailable') return [UNAVAILABLE_NOTE];
+  if (opinion.status === 'concerns') return opinion.concerns.map((concern) => 'second opinion: ' + concern);
+  return [];
+}
+
 /** The card's lines for a second opinion. */
 export function describeSecondOpinion(opinion: SecondOpinion): string[] {
   if (opinion.status === 'ok') return ['Second opinion: no concerns found (a person still decides).'];

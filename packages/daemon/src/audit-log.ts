@@ -70,6 +70,11 @@ export const AUDIT_EVENT_TYPES = [
   'schedule',
   'workflow_run',
   'workflow_step',
+  // Part 2: /remember and /forget (detail.event), the second opinion on a
+  // destructive action, and a policy suggestion put to a person or applied.
+  'memory_changed',
+  'second_opinion',
+  'policy_suggestion',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
