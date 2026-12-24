@@ -490,6 +490,53 @@ block is optional; the commands work without it.
 The ports baseline is not configured here: approve it on the server with
 `vigyl ports baseline`.
 
+## Data masking
+
+Emails, card numbers and JWTs are masked in tool results, alerts and what is
+sent to the model; phones and IPv4 addresses are opt-in. On by default; see
+[DATA-MASKING.md](DATA-MASKING.md).
+
+```json
+{
+  "data_mask": {
+    "enabled": true,
+    "phones": false,
+    "ips": false,
+    "llm": true,
+    "rules": [{ "name": "employee-id", "pattern": "EMP-[0-9]{6}", "replacement": "[employee]" }]
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Off turns all masking off. |
+| `emails`, `cards`, `jwts` | `true` | Built-in kinds (cards are Luhn-checked). |
+| `phones`, `ips` | `false` | Opt-in kinds. |
+| `llm` | `true` | Also mask prompts (tool results are masked at the hub either way). |
+| `rules` | `[]` | Up to 50 `{name, pattern, flags, replacement}`; `pattern` is a string compiled with `new RegExp`, at most 500 characters. |
+
+## Databases: SQL console, migration guard, snapshots
+
+The database servers are configured in `mcp_servers` (see
+[SQL-CONSOLE.md](SQL-CONSOLE.md), [MIGRATION-GUARD.md](MIGRATION-GUARD.md) and
+[DATABASES.md](DATABASES.md)). Server-side settings are environment variables
+on the server entry:
+
+| Server | Variable | Meaning |
+|---|---|---|
+| `vigyl-mcp-database` | `DATABASE_URL` | postgres:// URL. |
+| | `VIGYL_DB_ALLOW_RESTORE_TO` | Comma-separated database names `db_restore` may target besides `*scratch*` / `*verify*`. |
+| `vigyl-mcp-redis` | `REDIS_URL`, `REDIS_PASSWORD` | rediss:// URL (redis:// only to loopback). |
+| | `VIGYL_REDIS_ALLOW_PLAINTEXT` | `true` allows redis:// to other hosts. |
+| `vigyl-mcp-clickhouse` | `CLICKHOUSE_URL`, `CLICKHOUSE_USER`, `CLICKHOUSE_PASSWORD` | |
+| `vigyl-mcp-elasticsearch` | `ELASTICSEARCH_URL`, `ELASTICSEARCH_API_KEY` or `ELASTICSEARCH_USERNAME` + `ELASTICSEARCH_PASSWORD` | Works for OpenSearch too. |
+| `vigyl-mcp-mysql` | `MYSQL_URL`, `VIGYL_MYSQL_TLS` | TLS verified by default; `no-verify` or `false`. |
+| `vigyl-mcp-mongodb` | `MONGODB_URL` | Names the database. |
+
+Snapshots go to `<workspace>/.vigyl/backups` (`VIGYL_WORKSPACE` must be set on
+the database server for `db_snapshot`, `db_restore` and `migration_check` with a file).
+
 ## Audit log
 
 Always on. See [AUDIT.md](AUDIT.md) for what is recorded, the entry format,

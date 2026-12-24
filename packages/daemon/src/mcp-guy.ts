@@ -18,6 +18,7 @@
 import { logger } from './logger';
 import type { AgentStateReporter } from './agent-state';
 import { resolveVaultEnv, scrubResolvedSecrets } from './vault-refs';
+import { maskToolResult } from './data-mask';
 
 /** A server the daemon should spawn and talk to. */
 export interface McpServerConfig {
@@ -163,6 +164,13 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'gitlab_create_mr',
   // Month 15: the idle-resource reaper deletes volumes, terminates instances and releases IPs.
   'reaper_delete',
+  // Part 2 features 79-83: database writes, snapshots and restores, and the other databases' writes and deletes.
+  'sql_write', 'db_snapshot', 'db_restore',
+  'redis_set', 'redis_expire', 'redis_del', 'redis_flushdb',
+  'ch_delete_rows',
+  'es_delete_by_query', 'es_delete_index',
+  'mysql_write',
+  'mongo_delete_many',
 ]);
 
 export interface ToolGateVerdict {
@@ -393,7 +401,8 @@ export class McpHub {
     });
 
     // A server that echoes a vault-resolved secret must not hand it to the model (Month 15).
-    const scrubbed = scrubResolvedSecrets(result);
+    // Part 2 feature 84: personal data is masked here, once, for the model, the app and every chat.
+    const scrubbed = maskToolResult(scrubResolvedSecrets(result));
     return this.pluginServers.has(tool.serverId) ? fencePluginResult(tool.serverId, name, scrubbed) : scrubbed;
   }
 
@@ -545,6 +554,15 @@ export function mightNeedTool(message: string, tools: readonly McpTool[]): boole
     'table',
     'row',
     'schema',
+    // Part 2 feature 82: the other databases, and the migration guard and snapshots.
+    'redis',
+    'mongo',
+    'mysql',
+    'clickhouse',
+    'elastic',
+    'opensearch',
+    'migration',
+    'snapshot',
     'pull request',
     ' pr',
     'pr ',

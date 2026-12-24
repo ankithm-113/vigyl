@@ -58,6 +58,13 @@ const WRITES = [
   'linear_create_issue', 'linear_comment', 'linear_update_state',
   'og_ack_alert', 'og_add_note', 'og_close_alert',
   'iio_create_incident', 'iio_update_status',
+  // Part 2 features 79-83: database writes, snapshots, restores and deletes.
+  'sql_write', 'db_snapshot', 'db_restore',
+  'redis_set', 'redis_expire', 'redis_del', 'redis_flushdb',
+  'ch_delete_rows',
+  'es_delete_by_query', 'es_delete_index',
+  'mysql_write',
+  'mongo_delete_many',
   'sn_create_incident', 'sn_add_work_note', 'sn_resolve_incident',
   // Month 12: CI self-heal writes.
   'rerun_failed_jobs',
@@ -77,6 +84,9 @@ const READS = [
   'pd_list_services',
   'argocd_list_apps',
   'argocd_app_status',
+  // Part 2: the database reads, previews included (a preview always rolls back).
+  'sql_query', 'sql_explain', 'sql_write_preview', 'sql_slow_queries', 'sql_index_advice', 'migration_check', 'db_snapshots',
+  'redis_get', 'redis_scan', 'ch_query', 'es_search', 'mysql_query', 'mysql_write_preview', 'mongo_find', 'mongo_delete_preview',
   'argocd_app_diff',
   'argocd_app_history',
   'k8s_list_pods',

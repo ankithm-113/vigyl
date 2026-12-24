@@ -36,6 +36,7 @@ import {
   modelEndpointProblem,
   trimBase,
 } from './llm-endpoints';
+import { maskingProvider } from './data-mask';
 import { logger } from './logger';
 
 export type ProviderName = Provider;
@@ -758,7 +759,12 @@ export class GeminiProvider implements LlmProvider {
 // Factory
 // ---------------------------------------------------------------------------
 
+/** Every provider the daemon builds masks personal data on the way out (data-mask.ts, feature 84). */
 export function createProvider(settings: LlmSettings): LlmProvider {
+  return maskingProvider(createUnmaskedProvider(settings));
+}
+
+function createUnmaskedProvider(settings: LlmSettings): LlmProvider {
   const options: ProviderOptions = { offline: settings.offline === true };
   switch (settings.provider) {
     case 'anthropic':

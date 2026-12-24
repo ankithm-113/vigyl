@@ -19,6 +19,7 @@ import { SecretsGateConfigSchema } from './secrets-gate';
 import { CertWatchConfigSchema } from './cert-watch';
 import { BuiltinHealthConfigSchema } from './builtin-health-config';
 import { BackupVerifyConfigSchema } from './backup-verify';
+import { DataMaskConfigSchema } from './data-mask';
 import { vaultRefError } from './vault-refs';
 
 /**
@@ -1446,6 +1447,8 @@ export const VigylConfigSchema = z
     backup_verify: BackupVerifyConfigSchema.optional(),
     /** Part 2: built-in health (uptime + health history, log search units, forecasts). Optional, read with defaults. */
     builtin_health: BuiltinHealthConfigSchema.optional(),
+    /** Part 2 feature 84: masking personal data in tool results, alerts and prompts (on by default). */
+    data_mask: DataMaskConfigSchema.optional(),
 
     daemon: z
       .object({
