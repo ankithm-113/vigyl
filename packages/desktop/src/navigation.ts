@@ -7,6 +7,11 @@
  * session cookie the dashboard set) anywhere else. localhost is refused even
  * though the dashboard answers to it: one spelling, one origin, nothing a DNS
  * or hosts-file change can redirect.
+ *
+ * SAML (Month 8): when the workspace's config has saml.enabled, the window may
+ * also go to exactly one more origin, the https origin of the IdP's sign-in
+ * URL, so a team member can sign in there and be posted back to the
+ * dashboard. Nothing else on the web is reachable from the window.
  */
 
 export const DASHBOARD_HOST = '127.0.0.1';
@@ -29,16 +34,84 @@ function parse(raw: unknown): URL | undefined {
   }
 }
 
-/** True only for http://127.0.0.1:<port>/... with no credentials in the URL. */
-export function isAllowedNavigation(raw: unknown, port: number): boolean {
+/**
+ * True for http://127.0.0.1:<port>/... with no credentials in the URL, and,
+ * when idpOrigin is given (from samlIdpOrigin), for that exact https origin.
+ */
+export function isAllowedNavigation(raw: unknown, port: number, idpOrigin?: string): boolean {
   if (!validPort(port)) return false;
   const url = parse(raw);
   if (url === undefined) return false;
+  if (idpOrigin !== undefined && url.protocol === 'https:' && url.origin === idpOrigin) {
+    return url.username === '' && url.password === '';
+  }
   if (url.protocol !== 'http:') return false;
   if (url.hostname !== DASHBOARD_HOST) return false;
   if (url.port !== String(port)) return false;
   if (url.username !== '' || url.password !== '') return false;
   return url.origin === dashboardOrigin(port);
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+}
+
+/** The https origin of a sign-in URL, or undefined (http, credentials, not a URL). */
+function httpsOrigin(raw: unknown): string | undefined {
+  const url = parse(raw);
+  if (url === undefined || url.protocol !== 'https:' || url.hostname === '') return undefined;
+  if (url.username !== '' || url.password !== '') return undefined;
+  return url.origin;
+}
+
+const REDIRECT_BINDING = 'urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect';
+const ATTRIBUTE = new RegExp('(Binding|Location)[ ]*=[ ]*("[^"]*"|' + "'[^']*')", 'g');
+
+/** The HTTP-Redirect SingleSignOnService Location in IdP metadata, as the daemon reads it. */
+export function metadataEntryPoint(xml: string): string | undefined {
+  let at = 0;
+  for (;;) {
+    const start = xml.indexOf('SingleSignOnService', at);
+    if (start === -1) return undefined;
+    const end = xml.indexOf('>', start);
+    if (end === -1) return undefined;
+    const tag = xml.slice(start, end);
+    let binding: string | undefined;
+    let location: string | undefined;
+    for (const match of tag.matchAll(ATTRIBUTE)) {
+      const value = (match[2] ?? '').slice(1, -1).replace(/&amp;/g, '&');
+      if (match[1] === 'Binding') binding = value;
+      else location = value;
+    }
+    if (binding === REDIRECT_BINDING && location !== undefined) return location;
+    at = end;
+  }
+}
+
+const MAX_METADATA_BYTES = 1024 * 1024;
+
+/**
+ * The one extra origin the window may visit: the IdP's, and only while the
+ * workspace's vigyl.config.json has saml.enabled. `config` is the parsed
+ * file; readFile reads saml.idp.metadata_file (it must be an absolute path).
+ */
+export function samlIdpOrigin(config: unknown, readFile: (file: string) => string | undefined): string | undefined {
+  const saml = record(record(config)?.['saml']);
+  if (saml === undefined || saml['enabled'] !== true) return undefined;
+  const idp = record(saml['idp']);
+  if (idp === undefined) return undefined;
+  if (typeof idp['entry_point'] === 'string') return httpsOrigin(idp['entry_point']);
+  const file = idp['metadata_file'];
+  if (typeof file !== 'string' || (!file.startsWith('/') && !/^[A-Za-z]:/.test(file))) return undefined;
+  let xml: string | undefined;
+  try {
+    xml = readFile(file);
+  } catch {
+    return undefined;
+  }
+  if (xml === undefined || xml.length > MAX_METADATA_BYTES) return undefined;
+  const entry = metadataEntryPoint(xml);
+  return entry === undefined ? undefined : httpsOrigin(entry);
 }
 
 const GITHUB_REPO_PATH = '/ankithm-113/vigyl';

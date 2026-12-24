@@ -19,6 +19,12 @@
  *     every POST to it also needs an exact Origin and the session's CSRF token.
  *     See dashboard-terminal.ts.
  *
+ * SAML (Month 8, Enterprise only, saml.enabled): /saml/* signs a team member
+ * in with the company IdP, and the session's owner becomes `saml:<email>`, so
+ * their history, commands and approvals are their own. See saml.ts. The
+ * token-file login keeps the owner `dashboard:local` and sees every owner's
+ * history, as before.
+ *
  * It reads the history and output the daemon already keeps; it stores nothing
  * of its own beyond the token file.
  */
@@ -33,10 +39,14 @@ import {
   DASHBOARD_OWNER,
   OUTPUT_TAIL_BYTES,
   SECURITY_HEADERS,
+  SIGNED_IN_SECURITY_HEADERS,
   escapeHtml,
   renderableOutput,
+  signedInBar,
+  type SignedInViewer,
 } from './dashboard-shared';
-import { TerminalController, type TerminalCommands, type TerminalOptions } from './dashboard-terminal';
+import { TerminalController, originAllowed, type TerminalCommands, type TerminalOptions } from './dashboard-terminal';
+import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
 
 export {
   DASHBOARD_OWNER,
@@ -52,11 +62,18 @@ export const DASHBOARD_HOST = '127.0.0.1';
 export const DASHBOARD_FILENAME = 'dashboard.json';
 const SESSION_COOKIE = 'vigyl_dashboard';
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const LOGIN_COOKIE_SECONDS = 5 * 60;
 const MAX_SESSIONS = 50;
 const HISTORY_LIMIT = 100;
 const LOGIN_WINDOW_MS = 60_000;
 const LOGIN_MAX_FAILURES = 10;
 const LOGIN_LOCKOUT_MS = 60_000;
+/** The pre-login cookie: holds the nonce that ties an IdP response to this browser. */
+const SAML_PRE_COOKIE = 'vigyl_saml_pre';
+/** A SAMLResponse is a few KB to tens of KB; anything near this is not one. */
+export const MAX_ACS_BODY_BYTES = 256 * 1024;
+const MAX_LOGOUT_BODY_BYTES = 4 * 1024;
+const FORM_CONTENT_TYPE = 'application/x-www-form-urlencoded';
 
 const NL = String.fromCharCode(10);
 
@@ -70,6 +87,11 @@ export interface DashboardCommand {
 export interface DashboardSource {
   recentCommands(limit: number): readonly DashboardCommand[];
   readLog(commandId: string): { text: string } | undefined;
+  /**
+   * One owner's history, newest first (the daemon's commandHistory). A SAML
+   * user sees only this; without it the recent list is filtered instead.
+   */
+  commandsFor?(owner: string, limit: number): readonly DashboardCommand[];
   /** Devices on file, so a row can show "my phone" instead of an id. */
   devices?(): ReadonlyArray<{ deviceId: string; label?: string }>;
   /**
@@ -92,6 +114,14 @@ export interface DashboardOptions {
   terminal?: boolean;
   /** Rate limit and clock for the terminal (tests). */
   terminalOptions?: TerminalOptions;
+  /** SAML sign-in (saml.ts setupDashboardSaml). Without it /saml/* answers 404. */
+  saml?: DashboardSaml;
+}
+
+/** A SAML user's view: only their own rows, and the Sign out bar. */
+export interface DashboardScope {
+  owner: string;
+  viewer: SignedInViewer;
 }
 
 export interface DashboardTokenFile {
@@ -137,6 +167,7 @@ function formatTime(at: number): string {
 
 function senderName(owner: string, devices: ReadonlyArray<{ deviceId: string; label?: string }>): string {
   if (owner === DASHBOARD_OWNER) return 'this computer (dashboard)';
+  if (owner.startsWith(SAML_OWNER_PREFIX)) return owner.slice(SAML_OWNER_PREFIX.length) + ' (SSO)';
   if (/^-?[0-9]+$/.test(owner)) return 'Telegram chat ' + owner;
   const device = devices.find((d) => d.deviceId === owner);
   if (device?.label !== undefined && device.label !== '') return device.label;
@@ -152,13 +183,16 @@ const STYLE = [
   '.row{border-top:1px solid #444;padding:10px 0;overflow-wrap:anywhere}',
   '.meta{color:#aaa}',
   'pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}',
+  '.who{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;color:#aaa}',
+  'button{background:#fff;color:#000;border:1px solid #fff;padding:4px 10px;font:inherit;cursor:pointer}',
 ].join('');
 
-function page(title: string, body: string): string {
+function page(title: string, body: string, head = ''): string {
   return [
     '<!doctype html>',
     '<html lang="en"><head><meta charset="utf-8">',
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    head,
     '<title>' + escapeHtml(title) + '</title>',
     '<style>' + STYLE + '</style>',
     '</head><body>',
@@ -168,9 +202,20 @@ function page(title: string, body: string): string {
   ].join(NL);
 }
 
-export function renderHistoryPage(source: DashboardSource, terminalLink = false): string {
+/** The rows a page may show: everyone's for the token login, one owner's for a SAML user. */
+function visibleCommands(source: DashboardSource, scope: DashboardScope | undefined): DashboardCommand[] {
+  if (scope === undefined) return [...source.recentCommands(HISTORY_LIMIT)];
+  const own =
+    source.commandsFor !== undefined
+      ? source.commandsFor(scope.owner, HISTORY_LIMIT)
+      : source.recentCommands(HISTORY_LIMIT);
+  // Filtered even when commandsFor answered: a row is shown only under its owner.
+  return own.filter((row) => row.owner === scope.owner);
+}
+
+export function renderHistoryPage(source: DashboardSource, terminalLink = false, scope?: DashboardScope): string {
   const devices = source.devices?.() ?? [];
-  const rows = [...source.recentCommands(HISTORY_LIMIT)]
+  const rows = visibleCommands(source, scope)
     .sort((a, b) => b.entry.at - a.entry.at)
     .slice(0, HISTORY_LIMIT);
 
@@ -194,19 +239,27 @@ export function renderHistoryPage(source: DashboardSource, terminalLink = false)
   });
 
   const body = [
+    scope === undefined ? '' : signedInBar(scope.viewer),
     '<h1>Vigyl command history</h1>',
-    '<p class="note">Read-only. Newest first, up to ' + HISTORY_LIMIT + '.</p>',
+    '<p class="note">Read-only. Newest first, up to ' + HISTORY_LIMIT + '.' +
+      (scope === undefined ? '' : ' Only your own requests.') + '</p>',
     terminalLink ? '<p><a href="/terminal">Open the terminal &rarr;</a></p>' : '',
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
 }
 
-export function renderCommandPage(source: DashboardSource, commandId: string): string | undefined {
+export function renderCommandPage(source: DashboardSource, commandId: string, scope?: DashboardScope): string | undefined {
+  // A SAML user may open only output their own request produced; another
+  // owner's id is answered exactly like a missing one.
+  if (scope !== undefined && !visibleCommands(source, scope).some((row) => row.entry.commandId === commandId)) {
+    return undefined;
+  }
   const log = source.readLog(commandId);
   if (log === undefined) return undefined;
   const output = renderableOutput(log.text);
   const body = [
+    scope === undefined ? '' : signedInBar(scope.viewer),
     '<p><a href="/">&larr; history</a></p>',
     '<h1>Output ' + escapeHtml(commandId) + '</h1>',
     output.truncated ? '<p class="note">Showing the last ' + OUTPUT_TAIL_BYTES / 1024 + ' KB.</p>' : '',
@@ -245,13 +298,69 @@ function writeTokenFile(stateDir: string, record: DashboardTokenFile): void {
   fs.renameSync(temporary, file);
 }
 
+type BodyResult = { ok: true; body: string } | { ok: false; status: number };
+
+/** Read a request body, refusing it (413) past maxBytes before it is all in memory. */
+function readLimitedBody(req: http.IncomingMessage, maxBytes: number): Promise<BodyResult> {
+  return new Promise((resolve) => {
+    const declared = Number(req.headers['content-length'] ?? '0');
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      req.resume();
+      resolve({ ok: false, status: 413 });
+      return;
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > maxBytes) {
+        settled = true;
+        resolve({ ok: false, status: 413 });
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: true, body: Buffer.concat(chunks).toString('utf-8') });
+    });
+    req.on('error', () => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, status: 400 });
+    });
+  });
+}
+
+function isFormContentType(header: string | undefined): boolean {
+  if (header === undefined) return false;
+  return (header.split(';')[0] ?? '').trim().toLowerCase() === FORM_CONTENT_TYPE;
+}
+
+/** The one value of a form field, or undefined when it is missing or given twice. */
+function singleField(form: URLSearchParams, name: string): string | undefined {
+  const values = form.getAll(name);
+  return values.length === 1 ? values[0] : undefined;
+}
+
+interface SessionRecord {
+  expiresAt: number;
+  csrfToken: string;
+  owner: string;
+  /** Set for a SAML sign-in. */
+  email?: string;
+}
+
 export class DashboardServer {
   private readonly options: DashboardOptions;
   private server: http.Server | undefined;
   private boundPort = 0;
   private token = '';
-  /** Session id to its expiry and its CSRF token (the terminal's POSTs need it). */
-  private readonly sessions = new Map<string, { expiresAt: number; csrfToken: string }>();
+  /** Session id to its expiry, CSRF token (the terminal's POSTs need it) and owner. */
+  private readonly sessions = new Map<string, SessionRecord>();
   private readonly terminal: TerminalController | undefined;
   private failures: number[] = [];
   private lockedUntil = 0;
@@ -334,10 +443,11 @@ export class DashboardServer {
     res: http.ServerResponse,
     status: number,
     body: string,
-    extra: Record<string, string> = {},
+    extra: Record<string, string | string[]> = {},
+    headers: Readonly<Record<string, string>> = SECURITY_HEADERS,
   ): void {
     res.writeHead(status, {
-      ...SECURITY_HEADERS,
+      ...headers,
       'Content-Type': body.startsWith('<!doctype') ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8',
       ...extra,
     });
@@ -353,20 +463,54 @@ export class DashboardServer {
     return ['http://' + DASHBOARD_HOST + ':' + this.boundPort, 'http://localhost:' + this.boundPort];
   }
 
-  private session(req: http.IncomingMessage): { id: string; csrfToken: string } | undefined {
+  /**
+   * SAML is on only while it is configured AND the licence is Enterprise,
+   * checked on every request: a licence that lapses turns it off at once.
+   */
+  private samlActive(): boolean {
+    const saml = this.options.saml;
+    if (saml === undefined) return false;
+    try {
+      return saml.plan() === 'enterprise';
+    } catch {
+      return false;
+    }
+  }
+
+  private session(req: http.IncomingMessage): ({ id: string } & SessionRecord) | undefined {
     const id = parseCookies(req.headers.cookie).get(SESSION_COOKIE);
     if (id === undefined) return undefined;
     const record = this.sessions.get(id);
     if (record === undefined) return undefined;
-    if (record.expiresAt < Date.now()) {
+    // A SAML session ends with SAML: when the licence lapses it is gone too.
+    if (record.expiresAt < Date.now() || (record.email !== undefined && !this.samlActive())) {
       this.sessions.delete(id);
       return undefined;
     }
-    return { id, csrfToken: record.csrfToken };
+    return { id, ...record };
   }
 
-  private validSession(req: http.IncomingMessage): boolean {
-    return this.session(req) !== undefined;
+  /** A SAML user's page scope; undefined for the token-file session (everyone's history). */
+  private scopeOf(session: SessionRecord): DashboardScope | undefined {
+    if (session.email === undefined) return undefined;
+    return { owner: session.owner, viewer: { email: session.email, csrfToken: session.csrfToken } };
+  }
+
+  /** The same session both logins create; only the owner, email and lifetime differ. */
+  private createSession(owner: string, ttlMs: number, email?: string): string {
+    const session = randomBytes(32).toString('base64url');
+    this.sessions.set(session, {
+      expiresAt: Date.now() + ttlMs,
+      csrfToken: randomBytes(32).toString('base64url'),
+      owner,
+      ...(email === undefined ? {} : { email }),
+    });
+    while (this.sessions.size > MAX_SESSIONS) {
+      const oldest = this.sessions.keys().next().value;
+      if (oldest === undefined) break;
+      this.sessions.delete(oldest);
+    }
+    return SESSION_COOKIE + '=' + session + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + Math.floor(ttlMs / 1000);
   }
 
   private loginLocked(now: number): boolean {
@@ -398,20 +542,192 @@ export class DashboardServer {
       return;
     }
 
-    const session = randomBytes(32).toString('base64url');
-    this.sessions.set(session, {
-      expiresAt: now + SESSION_TTL_MS,
-      csrfToken: randomBytes(32).toString('base64url'),
-    });
-    while (this.sessions.size > MAX_SESSIONS) {
-      const oldest = this.sessions.keys().next().value;
-      if (oldest === undefined) break;
-      this.sessions.delete(oldest);
-    }
     this.send(res, 303, 'See /', {
       Location: '/',
-      'Set-Cookie':
-        SESSION_COOKIE + '=' + session + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=' + SESSION_TTL_MS / 1000,
+      'Set-Cookie': this.createSession(DASHBOARD_OWNER, SESSION_TTL_MS),
+    });
+  }
+
+  /** The 401 a visit without a session gets. With SAML on it offers the SSO sign-in. */
+  private unauthorized(req: http.IncomingMessage, res: http.ServerResponse, url: URL): void {
+    if (!this.samlActive()) {
+      this.send(res, 401, 'Unauthorized. Run: vigyl dashboard');
+      return;
+    }
+    if (this.options.saml?.required === true && (req.method === 'GET' || req.method === 'HEAD') && url.pathname === '/') {
+      this.send(res, 303, 'See /saml/login', { Location: '/saml/login' });
+      return;
+    }
+    const body = [
+      '<h1>Vigyl dashboard</h1>',
+      '<p><a href="/saml/login">Sign in with your company account (SSO) &rarr;</a></p>',
+      '<p class="note">On this computer you can also run: vigyl dashboard</p>',
+    ].join(NL);
+    this.send(res, 401, page('Vigyl sign in', body));
+  }
+
+  /** The one page every refused SAML sign-in gets. The reason goes to the log only. */
+  private signInFailed(res: http.ServerResponse, reason: string): void {
+    logger.warn('SAML sign-in refused', { reason });
+    const body = [
+      '<h1>Sign-in failed</h1>',
+      '<p>Vigyl could not sign you in. Ask the person who runs this server to check the Vigyl log.</p>',
+      '<p><a href="/saml/login">Try again</a></p>',
+    ].join(NL);
+    this.send(res, 403, page('Sign-in failed', body), {
+      'Set-Cookie': SAML_PRE_COOKIE + '=; HttpOnly; SameSite=Lax; Path=/saml; Max-Age=0',
+    });
+  }
+
+  private async handleSaml(req: http.IncomingMessage, res: http.ServerResponse, url: URL): Promise<void> {
+    const saml = this.options.saml;
+    if (saml === undefined || !this.samlActive()) {
+      req.resume();
+      this.send(res, 404, 'Not found.');
+      return;
+    }
+    const method = req.method ?? 'GET';
+    const isGet = method === 'GET' || method === 'HEAD';
+
+    if (url.pathname === '/saml/metadata' && isGet) {
+      this.send(res, 200, saml.service.metadataXml(this.boundPort), {
+        'Content-Type': 'application/samlmetadata+xml; charset=utf-8',
+      });
+      return;
+    }
+
+    if (url.pathname === '/saml/login' && isGet) {
+      // The ACS URL and the pre-login cookie are on 127.0.0.1; a cookie set
+      // under localhost would not be there when the IdP posts back.
+      if (req.headers.host !== DASHBOARD_HOST + ':' + this.boundPort) {
+        this.send(res, 303, 'See /saml/login', {
+          Location: 'http://' + DASHBOARD_HOST + ':' + this.boundPort + '/saml/login',
+        });
+        return;
+      }
+      const { location, nonce } = await saml.service.startLogin(this.boundPort);
+      // SameSite=Lax: the IdP's cross-site POST to /saml/acs does not carry
+      // it (nothing there needs it), and the top-level GET to /saml/complete
+      // after it does. Not Secure: this origin is plain http on loopback.
+      this.send(res, 302, 'Redirecting to your identity provider.', {
+        Location: location,
+        'Set-Cookie': SAML_PRE_COOKIE + '=' + nonce + '; HttpOnly; SameSite=Lax; Path=/saml; Max-Age=' + LOGIN_COOKIE_SECONDS,
+      });
+      return;
+    }
+
+    if (url.pathname === '/saml/acs') {
+      if (method !== 'POST') {
+        req.resume();
+        this.send(res, 405, 'Method not allowed.', { Allow: 'POST' });
+        return;
+      }
+      if (!isFormContentType(req.headers['content-type'])) {
+        req.resume();
+        this.signInFailed(res, 'the ACS POST was not ' + FORM_CONTENT_TYPE);
+        return;
+      }
+      const body = await readLimitedBody(req, MAX_ACS_BODY_BYTES);
+      if (!body.ok) {
+        if (body.status === 413) res.setHeader('Connection', 'close');
+        this.signInFailed(res, body.status === 413 ? 'the ACS POST was larger than 256 KB' : 'the ACS POST could not be read');
+        return;
+      }
+      const form = new URLSearchParams(body.body);
+      const samlResponse = singleField(form, 'SAMLResponse');
+      const relayState = singleField(form, 'RelayState');
+      if (samlResponse === undefined || samlResponse === '') {
+        this.signInFailed(res, 'no single SAMLResponse field in the POST');
+        return;
+      }
+      if (relayState === undefined || relayState === '') {
+        this.signInFailed(res, 'no RelayState: IdP-initiated sign-in is not accepted; start from /saml/login');
+        return;
+      }
+      const outcome = await saml.service.acceptResponse(this.boundPort, samlResponse, relayState);
+      if (!outcome.ok) {
+        this.signInFailed(res, outcome.reason);
+        return;
+      }
+      logger.info('SAML response accepted; waiting for the browser to complete', { domain: outcome.email.slice(outcome.email.indexOf('@') + 1) });
+      this.send(res, 303, 'See /saml/complete', { Location: '/saml/complete' });
+      return;
+    }
+
+    if (url.pathname === '/saml/complete' && isGet) {
+      const nonce = parseCookies(req.headers.cookie).get(SAML_PRE_COOKIE) ?? '';
+      const outcome = saml.service.complete(nonce);
+      if (!outcome.ok) {
+        this.signInFailed(res, outcome.reason);
+        return;
+      }
+      const owner = SAML_OWNER_PREFIX + outcome.email;
+      const cookie = this.createSession(owner, saml.sessionHours * 60 * 60 * 1000, outcome.email);
+      logger.info('Dashboard SAML sign-in', { owner });
+      // A 200 page, not a redirect: this request still belongs to the chain
+      // the IdP's cross-site POST started, and a browser does not send the
+      // SameSite=Strict session cookie on a redirect in that chain. The
+      // refresh is a fresh, same-origin navigation, which does.
+      const body = [
+        '<h1>Signed in</h1>',
+        '<p>Signed in as ' + escapeHtml(outcome.email) + '.</p>',
+        '<p><a href="/">Continue to the dashboard &rarr;</a></p>',
+      ].join(NL);
+      this.send(res, 200, page('Vigyl signed in', body, '<meta http-equiv="refresh" content="0;url=/">'), {
+        'Set-Cookie': [cookie, SAML_PRE_COOKIE + '=; HttpOnly; SameSite=Lax; Path=/saml; Max-Age=0'],
+      });
+      return;
+    }
+
+    req.resume();
+    this.send(res, isGet || method === 'POST' ? 404 : 405, isGet || method === 'POST' ? 'Not found.' : 'Method not allowed.');
+  }
+
+  /** POST /logout: the session's CSRF token in a form field, from this origin only. */
+  private async handleLogout(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    if (req.method !== 'POST') {
+      req.resume();
+      this.send(res, 405, 'Method not allowed.', { Allow: 'POST' });
+      return;
+    }
+    const session = this.session(req);
+    if (session === undefined) {
+      req.resume();
+      this.send(res, 401, 'Unauthorized.');
+      return;
+    }
+    if (!originAllowed(req.headers.origin, this.origins())) {
+      req.resume();
+      this.send(res, 403, 'Refused: the request did not come from this dashboard.');
+      return;
+    }
+    if (!isFormContentType(req.headers['content-type'])) {
+      req.resume();
+      this.send(res, 415, 'Send ' + FORM_CONTENT_TYPE + '.');
+      return;
+    }
+    const body = await readLimitedBody(req, MAX_LOGOUT_BODY_BYTES);
+    if (!body.ok) {
+      this.send(res, body.status, 'Refused.', { Connection: 'close' });
+      return;
+    }
+    const csrf = singleField(new URLSearchParams(body.body), 'csrf') ?? '';
+    if (!sameSecret(csrf, session.csrfToken)) {
+      this.send(res, 403, 'Refused: missing or wrong CSRF token. Reload the page.');
+      return;
+    }
+    this.sessions.delete(session.id);
+    this.send(res, 303, 'Signed out.', {
+      Location: '/',
+      'Set-Cookie': SESSION_COOKIE + '=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0',
+    });
+  }
+
+  private runAsync(work: Promise<void>, res: http.ServerResponse): void {
+    work.catch((err: unknown) => {
+      logger.warn('Dashboard request failed', { reason: err instanceof Error ? err.message : String(err) });
+      if (!res.headersSent) this.send(res, 500, 'Internal error.');
+      else res.end();
     });
   }
 
@@ -423,6 +739,14 @@ export class DashboardServer {
       }
 
       const url = new URL(req.url ?? '/', 'http://' + DASHBOARD_HOST);
+      if (url.pathname.startsWith('/saml/')) {
+        this.runAsync(this.handleSaml(req, res, url), res);
+        return;
+      }
+      if (url.pathname === '/logout') {
+        this.runAsync(this.handleLogout(req, res), res);
+        return;
+      }
       if (this.terminal !== undefined && TerminalController.handles(url.pathname)) {
         const session = this.session(req);
         if (session === undefined) {
@@ -430,10 +754,13 @@ export class DashboardServer {
           this.send(res, 401, 'Unauthorized. Run: vigyl dashboard');
           return;
         }
+        const scope = this.scopeOf(session);
         this.terminal.handle(req, res, url, {
           sessionId: session.id,
           csrfToken: session.csrfToken,
           origins: this.origins(),
+          owner: session.owner,
+          ...(scope === undefined ? {} : { viewer: scope.viewer }),
         });
         return;
       }
@@ -447,21 +774,24 @@ export class DashboardServer {
         this.login(url, res);
         return;
       }
-      if (!this.validSession(req)) {
-        this.send(res, 401, 'Unauthorized. Run: vigyl dashboard');
+      const session = this.session(req);
+      if (session === undefined) {
+        this.unauthorized(req, res, url);
         return;
       }
+      const scope = this.scopeOf(session);
+      const pageHeaders = scope === undefined ? SECURITY_HEADERS : SIGNED_IN_SECURITY_HEADERS;
 
       if (url.pathname === '/') {
-        this.send(res, 200, renderHistoryPage(this.options.source, this.terminal !== undefined));
+        this.send(res, 200, renderHistoryPage(this.options.source, this.terminal !== undefined, scope), {}, pageHeaders);
         return;
       }
       const prefix = '/command/';
       if (url.pathname.startsWith(prefix)) {
         const id = url.pathname.slice(prefix.length);
-        const html = isValidCommandId(id) ? renderCommandPage(this.options.source, id) : undefined;
+        const html = isValidCommandId(id) ? renderCommandPage(this.options.source, id, scope) : undefined;
         if (html === undefined) this.send(res, 404, 'No stored output for that command.');
-        else this.send(res, 200, html);
+        else this.send(res, 200, html, {}, pageHeaders);
         return;
       }
       this.send(res, 404, 'Not found.');

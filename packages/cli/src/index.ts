@@ -328,6 +328,52 @@ webhook
     finish(webhookAllowDestructive(id, value));
   });
 
+// `vigyl saml ...` — SAML sign-in for the local dashboard (Enterprise). Writes
+// only the config's saml block; never takes a licence key.
+const saml = program
+  .command('saml')
+  .description('Set up SAML sign-in (Okta, Google Workspace, Entra) for the dashboard; Enterprise licences only');
+
+saml
+  .command('status')
+  .description('Show the SAML settings, the licence plan, and the SP values to give your IdP')
+  .action(async () => {
+    const { samlStatus } = await import('./commands/saml');
+    finish(await samlStatus());
+  });
+
+saml
+  .command('configure')
+  .description('Write the saml block: the IdP (metadata file, or entry point + issuer + certificate) and the allowed email domains')
+  .option('--metadata-file <file>', "the IdP's SAML metadata XML (entry point, issuer and certificate are read from it)")
+  .option('--entry-point <url>', "the IdP's SSO URL (https)")
+  .option('--issuer <id>', "the IdP's entity id (issuer)")
+  .option('--cert-file <file>', "the IdP's signing certificate (PEM)")
+  .option('--domain <domain>', 'an email domain allowed to sign in (repeat for more)', (value: string, all: string[]) => [...all, value], [] as string[])
+  .option('--required', 'send visits without a session straight to the IdP')
+  .option('--no-required', 'offer SSO without forcing it (the default)')
+  .option('--session-hours <n>', 'how long a SAML session lasts, 1-24 (default 8)')
+  .action(async (flags: {
+    metadataFile?: string;
+    entryPoint?: string;
+    issuer?: string;
+    certFile?: string;
+    domain?: string[];
+    required?: boolean;
+    sessionHours?: string;
+  }) => {
+    const { samlConfigure } = await import('./commands/saml');
+    finish(await samlConfigure(flags));
+  });
+
+saml
+  .command('disable')
+  .description('Turn SAML sign-in off in vigyl.config.json')
+  .action(async () => {
+    const { samlDisable } = await import('./commands/saml');
+    finish(await samlDisable());
+  });
+
 // `vigyl slm ...` — the local model that classifies failures without a cloud
 // call. Month 2 week 1; nothing depends on it yet.
 const slm = program

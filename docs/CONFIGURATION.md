@@ -75,6 +75,17 @@ variables always beat `.env`.
     "terminal": false                 // run commands from the page; off until you turn it on
   },
 
+  "saml": {
+    "enabled": false,                 // SSO into the dashboard (Enterprise licence); off until you turn it on
+    "idp": {
+      "metadata_file": "/abs/path/idp-metadata.xml"   // or: entry_point + issuer + cert_file (absolute paths)
+    },
+    "allowed_email_domains": ["example.com"],   // required when enabled; exact domains, no subdomains
+    "required": false,                // true: a visit without a session goes straight to the IdP
+    "session_hours": 8                // 1-24
+    // set it up with `vigyl saml configure`; see docs/SAML.md
+  },
+
   "slack": {
     "enabled": false,                 // off unless you turn it on
     "allowed_user_ids": ["U0123ABCD45"],   // Slack member ids; everyone else is ignored
@@ -302,6 +313,37 @@ stream into the page and the result follows. It is the same pipeline:
 - From another machine, use the same SSH tunnel as above
   (`ssh -L 8473:127.0.0.1:8473 user@server`) and open the login link locally.
   The terminal is never reachable from the LAN or the internet.
+
+**`saml`** signs team members in to the dashboard with the company IdP (Okta,
+Google Workspace, Entra), each as their own owner `saml:<email>`, so their
+history, commands and approvals are theirs alone. Enterprise licences only and
+off by default: the `/saml/*` routes answer 404 unless `saml.enabled` is true
+**and** the licence plan is Enterprise, checked on every request (a lapsed
+licence turns it off and ends SAML sessions without a restart).
+
+- `idp` is either `metadata_file` (the IdP's metadata XML: its HTTP-Redirect
+  sign-in URL, entity id and signing certificate are read from it), or
+  `entry_point` (https; plain http only for a test IdP on 127.0.0.1) +
+  `issuer` + `cert_file` (the IdP's signing certificate, PEM). Not both. The
+  files are read when the daemon starts; a file that does not parse turns SAML
+  off with a log line saying why.
+- `allowed_email_domains` must list at least one domain when enabled. The email
+  comes from an `emailAddress` NameID or the standard email attribute, is
+  lower-cased, and its domain must match one entry exactly.
+- `required`: `false` shows "Sign in with your company account" on the
+  sign-in page; `true` sends a visit to `/` without a session straight to the
+  IdP. Either way the token login (`vigyl dashboard`) keeps working for whoever
+  can read this machine's `.vigyl` directory, with the owner `dashboard:local`
+  and everyone's history, exactly as before.
+- `session_hours`: how long a SAML session lasts (1-24, default 8).
+- The SP side is derived, never configured: entity id
+  `http://127.0.0.1:<dashboard.port>/saml/metadata`, ACS
+  `http://127.0.0.1:<dashboard.port>/saml/acs`. There is no SP certificate:
+  requests are unsigned and encrypted assertions are not accepted.
+
+`vigyl saml configure` writes this block after checking the files; `vigyl saml
+status` shows it with the licence plan; `vigyl saml disable` turns it off. Full
+IdP steps: [SAML.md](SAML.md).
 
 **`slack`** is the Slack interface, off by default. `vigyl slack connect` walks
 through creating the Slack app (Socket Mode, so no public URL), checks both

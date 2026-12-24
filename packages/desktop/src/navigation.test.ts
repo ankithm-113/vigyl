@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import * as assert from 'node:assert/strict';
-import { allowedExternalUrl, dashboardOrigin, isAllowedNavigation, maskToken } from './navigation';
+import { allowedExternalUrl, dashboardOrigin, isAllowedNavigation, maskToken, metadataEntryPoint, samlIdpOrigin } from './navigation';
 
 test('only the exact dashboard origin is allowed', () => {
   assert.equal(isAllowedNavigation('http://127.0.0.1:8473/x', 8473), true);
@@ -77,4 +77,55 @@ test('maskToken hides the token and keeps the rest', () => {
   assert.ok(!masked.includes('SECRETVALUE'));
   assert.ok(masked.startsWith('http://127.0.0.1:8473/login?token='));
   assert.equal(maskToken('http://127.0.0.1:8473/'), 'http://127.0.0.1:8473/');
+});
+
+test('SAML: only the configured IdP origin, https, and only while saml is enabled', () => {
+  const okta = 'https://dev-1.okta.com';
+  const config = {
+    saml: { enabled: true, idp: { entry_point: 'https://dev-1.okta.com/app/x/sso/saml', issuer: 'x', cert_file: '/etc/idp.pem' } },
+  };
+  const noFiles = (): string | undefined => undefined;
+  assert.equal(samlIdpOrigin(config, noFiles), okta);
+  assert.equal(samlIdpOrigin({ saml: { ...config.saml, enabled: false } }, noFiles), undefined);
+  assert.equal(samlIdpOrigin({}, noFiles), undefined);
+  assert.equal(samlIdpOrigin({ saml: { enabled: true, idp: { entry_point: 'http://dev-1.okta.com/sso' } } }, noFiles), undefined);
+  assert.equal(samlIdpOrigin({ saml: { enabled: true, idp: { entry_point: 'https://u:p@dev-1.okta.com/sso' } } }, noFiles), undefined);
+
+  assert.equal(isAllowedNavigation('https://dev-1.okta.com/app/x/sso/saml?SAMLRequest=abc', 8473, okta), true);
+  assert.equal(isAllowedNavigation('https://dev-1.okta.com/signin', 8473, okta), true);
+  assert.equal(isAllowedNavigation('http://127.0.0.1:8473/saml/acs', 8473, okta), true);
+  for (const raw of [
+    'http://dev-1.okta.com/app',
+    'https://dev-1.okta.com:8443/app',
+    'https://dev-1.okta.com.evil.com/app',
+    'https://evil.com/?https://dev-1.okta.com',
+    'https://user@dev-1.okta.com/app',
+    'https://dev-2.okta.com/app',
+    'https://okta.com/',
+    'http://localhost:8473/',
+  ]) {
+    assert.equal(isAllowedNavigation(raw, 8473, okta), false, raw);
+  }
+  // Without SAML the IdP is as refused as anything else.
+  assert.equal(isAllowedNavigation('https://dev-1.okta.com/app', 8473), false);
+});
+
+test('SAML: the IdP origin from a metadata file', () => {
+  const xml =
+    '<md:EntityDescriptor entityID="x"><md:IDPSSODescriptor>' +
+    "<md:SingleSignOnService Binding='urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST' Location='https://post.example/sso'/>" +
+    '<md:SingleSignOnService Location="https://login.microsoftonline.com/tenant/saml2?a=1&amp;b=2" Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-Redirect"/>' +
+    '</md:IDPSSODescriptor></md:EntityDescriptor>';
+  assert.equal(metadataEntryPoint(xml), 'https://login.microsoftonline.com/tenant/saml2?a=1&b=2');
+  const read = (file: string): string | undefined => (file === '/etc/idp.xml' ? xml : undefined);
+  assert.equal(samlIdpOrigin({ saml: { enabled: true, idp: { metadata_file: '/etc/idp.xml' } } }, read), 'https://login.microsoftonline.com');
+  assert.equal(samlIdpOrigin({ saml: { enabled: true, idp: { metadata_file: 'relative.xml' } } }, read), undefined);
+  assert.equal(samlIdpOrigin({ saml: { enabled: true, idp: { metadata_file: '/missing.xml' } } }, read), undefined);
+  assert.equal(
+    samlIdpOrigin({ saml: { enabled: true, idp: { metadata_file: '/etc/idp.xml' } } }, () => {
+      throw new Error('unreadable');
+    }),
+    undefined,
+  );
+  assert.equal(metadataEntryPoint('<md:SingleSignOnService Binding="urn:oasis:names:tc:SAML:2.0:bindings:HTTP-POST" Location="https://x/"/>'), undefined);
 });

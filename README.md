@@ -117,6 +117,7 @@ vigyl start
 | `vigyl logs -f` | Follow the daemon log |
 | `vigyl analyze --file <path> [--json]` or `vigyl analyze --service <name> [--json]` | Analyse up to 500 recent log lines and suggest fixes without running them |
 | `vigyl dashboard [--open]` | Link to the local dashboard: history, output and a terminal (127.0.0.1; SSH-tunnel from elsewhere) |
+| `vigyl saml status\|configure\|disable` | SAML sign-in to the dashboard with Okta, Google Workspace or Entra, one owner per person (Enterprise; [docs/SAML.md](docs/SAML.md)) |
 | `vigyl license status\|activate` | Plan, usage and licence keys |
 | `vigyl oncall list\|add\|remove` | The on-call schedule: who may also approve teammates' requests during their shift |
 | `vigyl slack connect\|status\|disconnect` | Set up Slack: tokens to `.env`, only allow-listed members can command |

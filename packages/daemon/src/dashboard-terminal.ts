@@ -15,7 +15,7 @@
  *     constant time. Bodies over 8 KB are refused before they are parsed.
  *   - the browser never says "approved". An approval exists only as an id the
  *     daemon's ApprovalStore issued, and claiming it goes through
- *     daemon.approve with the dashboard owner, so the store's owner, expiry
+ *     daemon.approve with the session's owner, so the store's owner, expiry
  *     and single-use checks decide, and its wording is what the page shows.
  *   - commands go through daemon.handleCommand: the free tier, history, the
  *     command policy and the self-heal loop are the same as from Telegram.
@@ -28,10 +28,12 @@ import type { CommandResult } from './daemon';
 import { logger } from './logger';
 import type { ProgressReporter } from './self-heal';
 import {
-  DASHBOARD_OWNER,
   TERMINAL_SECURITY_HEADERS,
+  TERMINAL_SIGNED_IN_SECURITY_HEADERS,
   escapeHtml,
   renderableOutput,
+  signedInBar,
+  type SignedInViewer,
 } from './dashboard-shared';
 
 /** The three daemon calls the terminal needs. VigylDaemon has them; tests fake them. */
@@ -47,6 +49,14 @@ export interface TerminalRequestContext {
   csrfToken: string;
   /** The exact Origin values accepted on a POST. */
   origins: readonly string[];
+  /**
+   * Whose commands, approvals and history these are: `dashboard:local` for
+   * the token-file login, `saml:<email>` for a SAML sign-in. The approval
+   * store checks it, so one user cannot approve or deny another's request.
+   */
+  owner: string;
+  /** Set for a SAML sign-in: the page shows who and a Sign out form. */
+  viewer?: SignedInViewer;
 }
 
 export interface TerminalOptions {
@@ -287,7 +297,7 @@ const STYLE = [
   '.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}',
 ].join('');
 
-export function renderTerminalPage(csrfToken: string): string {
+export function renderTerminalPage(csrfToken: string, viewer?: SignedInViewer): string {
   return [
     '<!doctype html>',
     '<html lang="en"><head><meta charset="utf-8">',
@@ -298,6 +308,7 @@ export function renderTerminalPage(csrfToken: string): string {
     '<script src="' + TERMINAL_PATHS.script + '" defer></script>',
     '</head><body>',
     '<header><h1>Vigyl terminal</h1><a href="/">History &rarr;</a></header>',
+    viewer === undefined ? '' : signedInBar(viewer),
     '<p class="note">Requests run on this computer with the same approvals, history and free-tier limit as Telegram.</p>',
     '<div id="out" role="log" aria-label="Terminal output" aria-live="polite" tabindex="0"></div>',
     '<div class="controls">',
@@ -586,7 +597,9 @@ export class TerminalController {
         return;
       }
       if (pathname === TERMINAL_PATHS.page) {
-        this.send(res, 200, renderTerminalPage(context.csrfToken), 'text/html; charset=utf-8');
+        this.send(res, 200, renderTerminalPage(context.csrfToken, context.viewer), 'text/html; charset=utf-8', {
+          ...(context.viewer === undefined ? {} : TERMINAL_SIGNED_IN_SECURITY_HEADERS),
+        });
       } else {
         this.send(res, 200, TERMINAL_SCRIPT, 'application/javascript; charset=utf-8');
       }
@@ -674,7 +687,7 @@ export class TerminalController {
       if (!this.startAllowed(res, context.sessionId)) return;
       const request = text.trim();
       const id = this.run(context.sessionId, (onProgress) =>
-        this.commands.handleCommand(request, onProgress, { owner: DASHBOARD_OWNER }),
+        this.commands.handleCommand(request, onProgress, { owner: context.owner }),
       );
       this.sendJson(res, 202, { id });
       return;
@@ -689,13 +702,13 @@ export class TerminalController {
     if (pathname === TERMINAL_PATHS.approve) {
       if (!this.startAllowed(res, context.sessionId)) return;
       const id = this.run(context.sessionId, (onProgress) =>
-        this.commands.approve(approvalId, onProgress, { owner: DASHBOARD_OWNER }),
+        this.commands.approve(approvalId, onProgress, { owner: context.owner }),
       );
       this.sendJson(res, 202, { id });
       return;
     }
 
-    const denied = this.commands.deny(approvalId, { owner: DASHBOARD_OWNER });
+    const denied = this.commands.deny(approvalId, { owner: context.owner });
     this.sendJson(res, 200, {
       denied,
       message: denied
