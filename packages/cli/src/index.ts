@@ -1137,6 +1137,81 @@ clusterCommand
     finish(await clusterRun(name, request, flags));
   });
 
+// `vigyl fleet ...` — Raspberry Pi and IoT fleets on top of clusters: tags,
+// health with retries, last seen, and OS update checks. Never approves.
+const fleetCommand = program
+  .command('fleet')
+  .description('Device fleets on top of clusters: tags, health over flaky links, last seen, OS update checks (never approves)');
+
+fleetCommand
+  .command('tag')
+  .description('Add tags to a member, e.g. garage pi4')
+  .argument('<cluster>', 'the cluster name')
+  .argument('<member>', 'the member name')
+  .argument('<tags...>', 'one or more tags (a-z, 0-9, _ and -)')
+  .action(async (cluster: string, member: string, tags: string[]) => {
+    const { fleetTag } = await import('./commands/fleet');
+    finish(fleetTag(cluster, member, tags));
+  });
+
+fleetCommand
+  .command('untag')
+  .description('Remove tags from a member')
+  .argument('<cluster>', 'the cluster name')
+  .argument('<member>', 'the member name')
+  .argument('<tags...>', 'the tags to remove')
+  .action(async (cluster: string, member: string, tags: string[]) => {
+    const { fleetUntag } = await import('./commands/fleet');
+    finish(fleetUntag(cluster, member, tags));
+  });
+
+fleetCommand
+  .command('status')
+  .description("Ask every member's /v1/status (retrying flaky links with backoff) and record who was seen")
+  .argument('<cluster>', 'the cluster name')
+  .option('--tag <tag>', 'only members with this tag')
+  .option('--attempts <n>', 'tries per member, 1 to 8 (default 3)')
+  .option('--json', 'print the results as JSON')
+  .action(async (cluster: string, flags: { tag?: string; attempts?: string; json?: boolean }) => {
+    const { fleetStatus } = await import('./commands/fleet');
+    finish(await fleetStatus(cluster, flags));
+  });
+
+fleetCommand
+  .command('show')
+  .description('Show what was last learned about each member, without asking them (offline members keep their last-seen time)')
+  .argument('<cluster>', 'the cluster name')
+  .option('--tag <tag>', 'only members with this tag')
+  .option('--json', 'print as JSON')
+  .action(async (cluster: string, flags: { tag?: string; json?: boolean }) => {
+    const { fleetShow } = await import('./commands/fleet');
+    finish(fleetShow(cluster, flags));
+  });
+
+fleetCommand
+  .command('updates')
+  .description('Ask each member for an apt-get -s upgrade dry run (read only) and record how many packages wait')
+  .argument('<cluster>', 'the cluster name')
+  .option('--tag <tag>', 'only members with this tag')
+  .option('--attempts <n>', 'tries per unreachable member, 1 to 8 (default 3)')
+  .option('--json', 'print the results as JSON')
+  .action(async (cluster: string, flags: { tag?: string; attempts?: string; json?: boolean }) => {
+    const { fleetUpdates } = await import('./commands/fleet');
+    finish(await fleetUpdates(cluster, flags));
+  });
+
+fleetCommand
+  .command('upgrade')
+  .description("Send an OS upgrade to each member once; every member waits for its own people's approval")
+  .argument('<cluster>', 'the cluster name')
+  .option('--tag <tag>', 'only members with this tag')
+  .option('--all', 'every member of the cluster')
+  .option('--json', 'print the results as JSON')
+  .action(async (cluster: string, flags: { tag?: string; all?: boolean; json?: boolean }) => {
+    const { fleetUpgrade } = await import('./commands/fleet');
+    finish(await fleetUpgrade(cluster, flags));
+  });
+
 // `vigyl saml ...` — SAML sign-in for the local dashboard (Enterprise). Writes
 // only the config's saml block; never takes a licence key.
 const saml = program
