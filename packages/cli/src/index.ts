@@ -401,6 +401,45 @@ webhook
     finish(webhookAllowDestructive(id, value));
   });
 
+// `vigyl audit ...` — the audit log in .vigyl/audit (Month 10). Read-only.
+const auditCommand = program
+  .command('audit')
+  .description('Check, list or export the audit log (who ran, approved, added or signed in)');
+
+auditCommand
+  .command('verify')
+  .description('Recompute the hash chain and report the first edited, missing or reordered entry')
+  .action(async () => {
+    const { auditVerify } = await import('./commands/audit');
+    finish(auditVerify());
+  });
+
+auditCommand
+  .command('list')
+  .description('Show audit entries, oldest first')
+  .option('--type <type>', 'only this event type, e.g. command_run')
+  .option('--actor <actor>', 'only this actor, e.g. a device id, an email or system')
+  .option('--since <date>', 'from this date (2026-12-01) or ISO time')
+  .option('--limit <n>', 'show at most the last n (default 50)')
+  .action(async (flags: { type?: string; actor?: string; since?: string; limit?: string }) => {
+    const { auditList } = await import('./commands/audit');
+    finish(auditList(flags));
+  });
+
+auditCommand
+  .command('export')
+  .description('Write audit entries as CSV or JSON lines, to stdout or --out')
+  .option('--format <format>', 'csv or jsonl', 'jsonl')
+  .option('--since <date>', 'from this date (2026-12-01) or ISO time')
+  .option('--until <date>', 'up to and including this date or ISO time')
+  .option('--type <type>', 'only this event type')
+  .option('--actor <actor>', 'only this actor')
+  .option('--out <file>', 'write to a new file (0600) instead of stdout')
+  .action(async (flags: { format?: string; since?: string; until?: string; type?: string; actor?: string; out?: string }) => {
+    const { auditExport } = await import('./commands/audit');
+    finish(auditExport(flags));
+  });
+
 // `vigyl saml ...` — SAML sign-in for the local dashboard (Enterprise). Writes
 // only the config's saml block; never takes a licence key.
 const saml = program

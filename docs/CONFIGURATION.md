@@ -61,7 +61,20 @@ variables always beat `.env`.
     "cooldown_seconds": 3600,         // minimum gap between repeats of one alert
     "cpu_percent": 90,
     "memory_percent": 90,
-    "disk_percent": 85
+    "disk_percent": 85,
+    "anomaly": {
+      "enabled": false,               // learn normal levels, alert on unusual highs
+      "window_samples": 100,          // readings kept per metric
+      "min_samples": 20,              // readings before anything is judged
+      "warn_sigma": 3,
+      "critical_sigma": 4,
+      "consecutive": 2,               // high readings in a row before an alert
+      "cooldown_minutes": 30          // at most one anomaly alert per metric per this
+    }
+  },
+
+  "audit": {
+    "retention_days": 365             // audit month files older than this are deleted at start
   },
 
   "billing": {
@@ -170,6 +183,36 @@ after 5 seconds.
 Alerts are per service, so one dead service does not mute another, and a service
 that recovers clears its cooldown — the next failure reports immediately instead
 of waiting out `cooldown_seconds`.
+
+## Anomaly alerts
+
+`monitor.anomaly` is off by default. Turned on, every health tick also feeds CPU,
+memory, disk and each answering service's probe latency (ms) into a rolling
+window per metric, kept in `.vigyl/baselines.json` (0600, replaced atomically,
+validated on load; a bad file is ignored and learning starts again).
+
+A reading is compared with the window it has not joined yet:
+
+- nothing is judged until `min_samples` readings are in;
+- the spread used is the window's standard deviation, but never less than a
+  floor: 1% of the usual level, or 2 points for CPU, 1 for memory, 0.5 for disk
+  and 5 ms for a service. A metric that never moves never alerts;
+- only readings above the usual level count;
+- an alert needs `consecutive` readings in a row at `warn_sigma` or more, and is
+  `critical` at `critical_sigma`;
+- each metric alerts at most once per `cooldown_minutes`, independently of the
+  threshold alerts and their `cooldown_seconds`.
+
+Short spikes are kept out of the window, so they do not widen the spread they
+are judged by; a new level that lasts 10 readings is learned. Anomaly alerts go
+where health alerts go: the chats that sent `/monitor on`.
+
+## Audit log
+
+Always on. See [AUDIT.md](AUDIT.md) for what is recorded, the entry format,
+`vigyl audit verify|list|export` and the limits of the hash chain.
+`audit.retention_days` (default 365) deletes whole month files whose last day is
+older than that, when the daemon starts; the newest file is never deleted.
 
 ## Environment variables
 
@@ -664,6 +707,8 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── webhooks.json           incoming webhooks: ids and signing secrets (0600)
 ├── oncall.json             the on-call schedule (0600, under workspace_root)
 ├── server-id               this server's id for the app's server panel (0600, under workspace_root)
+├── baselines.json          anomaly baselines, when monitor.anomaly is on (0600, under workspace_root)
+├── audit/                  the audit log: audit-YYYY-MM.jsonl, head.json (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process

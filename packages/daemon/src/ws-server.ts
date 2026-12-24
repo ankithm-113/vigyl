@@ -38,6 +38,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 
 import { logger } from './logger';
+import { audit } from './audit-log';
 import type { TeamManager } from './team';
 import type { ApprovalDelegate } from './hitl';
 import type { OnCallStore } from './oncall';
@@ -434,6 +435,8 @@ export function loadDevices(workspaceRoot: string): Map<string, AuthorizedDevice
 export async function addDevice(
   workspaceRoot: string,
   label?: string,
+  /** Who added it, for the audit log: 'owner' (the CLI) or the redeeming teammate's name. */
+  actor = 'owner',
 ): Promise<AuthorizedDevice> {
   const file = devicesPath(workspaceRoot);
   const existing = loadDevices(workspaceRoot);
@@ -451,6 +454,7 @@ export async function addDevice(
     // Owner-only: this file is equivalent to a password for the daemon.
     mode: 0o600,
   });
+  audit(path.dirname(file), { type: 'device_added', actor, target: device.deviceId, outcome: 'success', detail: label === undefined ? {} : { label } });
 
   return device;
 }
@@ -471,7 +475,7 @@ export function listDevices(workspaceRoot: string): Array<Omit<AuthorizedDevice,
  * connection is not torn down by this: the daemon drops it at the next
  * reconnect, which is the honest thing to tell the operator.
  */
-export async function revokeDevice(workspaceRoot: string, deviceId: string): Promise<boolean> {
+export async function revokeDevice(workspaceRoot: string, deviceId: string, actor = 'owner'): Promise<boolean> {
   const devices = loadDevices(workspaceRoot);
   if (!devices.delete(deviceId)) return false;
 
@@ -481,6 +485,7 @@ export async function revokeDevice(workspaceRoot: string, deviceId: string): Pro
     encoding: 'utf8',
     mode: 0o600,
   });
+  audit(path.dirname(file), { type: 'device_revoked', actor, target: deviceId, outcome: 'success' });
   return true;
 }
 
@@ -816,9 +821,9 @@ export class VigylWebSocketServer {
     const admins = team.members().filter((m) => m.role === 'admin');
     if (team.isAdmin(target) && admins.length <= 1) return refuse('You cannot remove the last admin.');
 
-    await revokeDevice(this.options.workspaceRoot, target);
+    await revokeDevice(this.options.workspaceRoot, target, by);
     this.devices.delete(target);
-    team.removeMember(target);
+    team.removeMember(target, by);
     logger.info('Team member removed', { deviceId: target, by });
     const snapshot = this.teamSnapshot(team, by);
     this.send(socket, { id, type: 'success', payload: { message: 'Removed', data: snapshot } });
@@ -966,7 +971,7 @@ export class VigylWebSocketServer {
     try {
       const name = body.name;
       const result = await team.redeemInvite(body.token, name, async () => {
-        created = await addDevice(this.options.workspaceRoot, name.trim());
+        created = await addDevice(this.options.workspaceRoot, name.trim(), name.trim());
         this.devices.set(created.deviceId, created);
         return { deviceId: created.deviceId };
       });

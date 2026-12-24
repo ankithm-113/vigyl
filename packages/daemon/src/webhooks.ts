@@ -20,6 +20,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { z } from 'zod';
 import { logger } from './logger';
+import { audit } from './audit-log';
 
 export const WEBHOOKS_FILENAME = 'webhooks.json';
 export const WEBHOOK_SECRET_PREFIX = 'whsec_';
@@ -120,6 +121,7 @@ export class WebhookStore {
     };
     records.push(record);
     this.save(records);
+    audit(path.dirname(this.file), { type: 'webhook_created', actor: 'owner', target: record.id, outcome: 'success', detail: { name: label } });
     return record;
   }
 
@@ -139,6 +141,7 @@ export class WebhookStore {
     const kept = records.filter((record) => record.id !== id);
     if (kept.length === records.length) return false;
     this.save(kept);
+    audit(path.dirname(this.file), { type: 'webhook_deleted', actor: 'owner', target: id, outcome: 'success' });
     return true;
   }
 
