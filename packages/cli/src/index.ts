@@ -362,6 +362,73 @@ runbook
     finishAndExit(await runbookRun(id, flags));
   });
 
+// `vigyl schedule ...` and `vigyl workflow ...` (Month 16): .vigyl/schedules.json and
+// .vigyl/workflows/*.json. Neither can ever run anything destructive.
+const schedule = program
+  .command('schedule')
+  .description('Scheduled requests (.vigyl/schedules.json); nothing destructive is ever scheduled');
+
+schedule
+  .command('list')
+  .description('Every schedule with its next run')
+  .action(async () => {
+    const { scheduleList } = await import('./commands/automation');
+    finish(scheduleList());
+  });
+
+schedule
+  .command('add')
+  .description('Add a schedule with an exact cron; the request runs through the daemon')
+  .argument('<request>', 'what to send to Vigyl each time')
+  .requiredOption('--cron <expression>', 'five fields: minute hour day-of-month month day-of-week')
+  .option('--tz <zone>', 'IANA time zone (default: schedules.timezone or this machine)')
+  .option('--intent <text>', 'a short label')
+  .option('--owner <chatId>', 'the Telegram chat it runs as and that answers its approvals')
+  .action(async (request: string, flags: { cron?: string; tz?: string; intent?: string; owner?: string }) => {
+    const { scheduleAdd } = await import('./commands/automation');
+    finish(scheduleAdd(request, flags));
+  });
+
+schedule
+  .command('delete')
+  .description('Remove a schedule')
+  .argument('<id>', 'the schedule id (s-...)')
+  .action(async (id: string) => {
+    const { scheduleDelete } = await import('./commands/automation');
+    finish(scheduleDelete(id));
+  });
+
+const workflow = program
+  .command('workflow')
+  .description('Workflows (.vigyl/workflows/*.json); a destructive step makes one invalid');
+
+workflow
+  .command('list')
+  .description('Every workflow, and why an invalid one is invalid')
+  .action(async () => {
+    const { workflowList } = await import('./commands/automation');
+    finish(workflowList());
+  });
+
+workflow
+  .command('validate')
+  .description("Check a workflow (name or .json file) and show each step's risk")
+  .argument('<target>', 'a workflow name or a path to a .json file')
+  .action(async (target: string) => {
+    const { workflowValidate } = await import('./commands/automation');
+    finish(workflowValidate(target));
+  });
+
+workflow
+  .command('run')
+  .description('Run a workflow here; write steps are asked at this terminal')
+  .argument('<name>', 'the workflow name')
+  .option('--dry-run', 'show what each step would do and run nothing')
+  .action(async (name: string, flags: { dryRun?: boolean }) => {
+    const { workflowRun } = await import('./commands/automation');
+    finishAndExit(await workflowRun(name, flags));
+  });
+
 const catalog = program
   .command('catalog')
   .description('The service catalog (.vigyl/catalog.json): owners, tiers, dependencies');

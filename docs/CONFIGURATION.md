@@ -178,6 +178,19 @@ variables always beat `.env`.
     "weekends_off": true              // Saturday and Sunday are outside working hours
   },
 
+  // Month 16. Both blocks are optional; these are the defaults.
+  "schedules": {
+    "enabled": true,
+    "timezone": "",                   // default zone for /schedule text that names none; '' = this machine's zone
+    "grace_minutes": 10,              // a run missed while the daemon was down runs once on start if at most this old
+    "tick_seconds": 30                // how often schedules and workflow cron triggers are checked
+  },
+
+  "workflows": {
+    "enabled": true,                  // off: no cron or alert triggers, no dashboard editor
+    "alert_cooldown_seconds": 300     // one alert-triggered run per workflow per this many seconds
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -358,6 +371,15 @@ Runbooks live in `<workspace>/.vigyl/runbooks/*.md` and the service catalog in
 it changes nothing else. `triage` only sets working hours: outside them a SEV3
 alert is marked as able to wait. SEV1 and SEV2 are always "act now". Every write
 or destructive runbook step asks a person whatever is set here.
+
+## Schedules and workflows
+
+Schedules live in `<workspace>/.vigyl/schedules.json` (0600) and workflows in
+`<workspace>/.vigyl/workflows/*.json`; see [SCHEDULES.md](SCHEDULES.md) and
+[WORKFLOWS.md](WORKFLOWS.md). The `schedules` and `workflows` blocks only change
+timing and switch triggers off. Nothing here can let a schedule or workflow run a
+destructive action: that is refused when one is defined and again when it runs, and
+every step that is not read-only asks a person.
 
 ## Environment variables
 
@@ -929,6 +951,9 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── relay-state.json        relay connection state for `vigyl relay status`, no secrets (under workspace_root)
 ├── baselines.json          anomaly baselines, when monitor.anomaly is on (0600, under workspace_root)
 ├── audit/                  the audit log: audit-YYYY-MM.jsonl, head.json (0600, under workspace_root)
+├── schedules.json          scheduled requests and their last run (0600, under workspace_root)
+├── workflows/              workflow definitions, <name>.json (under workspace_root)
+├── workflow-runs.json      the last 50 workflow runs and each cron trigger's last tick (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process
