@@ -201,6 +201,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         if (recordings === undefined) return {};
         return { recordings, terminalOptions: { recorder: { open: (owner: string) => recordings.beginTerminal(owner) } } };
       })(),
+      // Part 2: /health (snapshot, service map, uptime, forecasts), for the token session only.
+      health: daemon.health,
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),

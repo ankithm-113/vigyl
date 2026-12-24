@@ -54,6 +54,7 @@ import { TerminalController, originAllowed, type TerminalCommands, type Terminal
 import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
 import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard-workflows';
 import { RecordingsController, type DashboardRecordingsSource } from './dashboard-recordings';
+import { HEALTH_MAP_PATH, HEALTH_PATH, renderHealthBody, type DashboardHealthSource } from './dashboard-health';
 import {
   TEAM_USAGE_PATH,
   TEAM_USAGE_SCAN_LIMIT,
@@ -142,6 +143,8 @@ export interface DashboardOptions {
    * /recordings answers 404. A SAML sign-in sees only its own.
    */
   recordings?: DashboardRecordingsSource;
+  /** Part 2: the /health page (snapshot, service map, uptime, forecasts). Without it /health answers 404. */
+  health?: DashboardHealthSource;
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -250,6 +253,7 @@ export function renderHistoryPage(
   teamLink = false,
   workflowsLink = false,
   recordingsLink = false,
+  healthLink = false,
 ): string {
   const devices = source.devices?.() ?? [];
   const rows = visibleCommands(source, scope)
@@ -284,6 +288,7 @@ export function renderHistoryPage(
     teamLink ? '<p><a href="' + TEAM_USAGE_PATH + '">Team usage &rarr;</a></p>' : '',
     workflowsLink ? '<p><a href="/workflows">Workflows &rarr;</a></p>' : '',
     recordingsLink ? '<p><a href="/recordings">Recordings &rarr;</a></p>' : '',
+    healthLink ? '<p><a href="' + HEALTH_PATH + '">Server health &rarr;</a></p>' : '',
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
@@ -880,9 +885,25 @@ export class DashboardServer {
         this.send(
           res,
           200,
-          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined),
+          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined, this.options.health !== undefined && session.email === undefined),
           {},
           pageHeaders,
+        );
+        return;
+      }
+      // Part 2: the server's health, for the operator's token session only (not a SAML sign-in).
+      if ((url.pathname === HEALTH_PATH || url.pathname === HEALTH_MAP_PATH) && this.options.health !== undefined && session.email === undefined) {
+        const health = this.options.health;
+        this.runAsync(
+          (async () => {
+            if (url.pathname === HEALTH_MAP_PATH) {
+              this.send(res, 200, JSON.stringify(await health.serviceGraph()), { 'Content-Type': 'application/json; charset=utf-8' }, pageHeaders);
+              return;
+            }
+            const [snapshot, graph, uptime] = await Promise.all([health.snapshot(), health.serviceGraph(), health.uptimeText()]);
+            this.send(res, 200, page('Vigyl health', renderHealthBody(snapshot, graph, uptime, health.forecastText())), {}, pageHeaders);
+          })(),
+          res,
         );
         return;
       }

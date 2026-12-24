@@ -255,6 +255,16 @@ function linesArg(name: string, args: Record<string, unknown>): number {
   return lines;
 }
 
+export const MAX_SINCE_MINUTES = 10_080;
+
+function sinceArg(name: string, args: Record<string, unknown>): number {
+  const since = args.since_minutes;
+  if (typeof since !== 'number' || !Number.isInteger(since) || since < 1 || since > MAX_SINCE_MINUTES) {
+    throw new ReadOnlyRefusal('bad_args', name, `since_minutes must be a whole number from 1 to ${MAX_SINCE_MINUTES}.`);
+  }
+  return since;
+}
+
 /** A file inside the allowed roots, by its real path. */
 export function allowedFile(name: string, raw: unknown, context: CommandContext): string {
   if (typeof raw !== 'string' || raw.trim() === '' || raw.startsWith('~')) {
@@ -329,10 +339,13 @@ export function buildCheckCommand(name: string, rawArgs: unknown, context: Comma
       onlyKeys(name, args, ['unit']);
       argv = ['systemctl', 'status', unitArg(name, args), '--no-pager'];
       break;
-    case 'journal':
-      onlyKeys(name, args, ['unit', 'lines']);
+    case 'journal': {
+      onlyKeys(name, args, ['unit', 'lines', 'since_minutes']);
       argv = ['journalctl', '-u', unitArg(name, args), '--no-pager', '-n', String(linesArg(name, args))];
+      // Part 2 (log search): an optional window, a whole number of minutes, one token.
+      if (args.since_minutes !== undefined) argv.push('--since=-' + String(sinceArg(name, args)) + 'min');
       break;
+    }
     case 'tail_file':
       onlyKeys(name, args, ['path', 'lines']);
       argv = ['tail', '-n', String(linesArg(name, args)), allowedFile(name, args.path, context)];

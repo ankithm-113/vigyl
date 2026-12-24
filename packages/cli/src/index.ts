@@ -82,9 +82,9 @@ program
     finish(status());
   });
 
-program
+const logsCommand = program
   .command('logs')
-  .description('Show recent daemon log lines')
+  .description('Show recent daemon log lines (or: vigyl logs search "<question>")')
   .option('-n, --tail <lines>', 'how many lines to show', '50')
   .option('-f, --follow', 'keep printing new lines until Ctrl+C')
   .action((options: { tail: string; follow?: boolean }) => {
@@ -110,6 +110,70 @@ program
     };
     process.on('SIGINT', finish);
     process.on('SIGTERM', finish);
+  });
+
+// Part 2 (features 73-78): built-in server health. Read-only; `ports baseline` writes only its file.
+logsCommand
+  .command('search <question...>')
+  .description('Find log lines by asking in plain words, e.g. "500 errors from checkout in the last hour"')
+  .option('--json', 'print the query and matches as JSON')
+  .action(async (question: string[], options: { json?: boolean }) => {
+    const { logsSearch } = await import('./commands/builtin-health');
+    finish(await logsSearch(question.join(' '), options));
+  });
+
+program
+  .command('health')
+  .description('One view of CPU, memory, disk per mount, load, network and the top processes')
+  .option('--json', 'print the snapshot as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { health } = await import('./commands/builtin-health');
+    finish(await health(options));
+  });
+
+program
+  .command('uptime')
+  .description('Response-time p50/p95, up % for 24h and 7d, and certificates of monitor.services')
+  .option('--json', 'print the summaries as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { uptime } = await import('./commands/builtin-health');
+    finish(await uptime(options));
+  });
+
+const portsCommand = program
+  .command('ports')
+  .description('What listens on which TCP port, with listeners not in the baseline flagged')
+  .option('--json', 'print the listeners as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { ports } = await import('./commands/builtin-health');
+    finish(await ports(options));
+  });
+
+portsCommand
+  .command('baseline')
+  .description('Approve what listens now as the baseline (.vigyl/ports-baseline.json)')
+  .option('--json', 'print the baseline as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { portsBaseline } = await import('./commands/builtin-health');
+    finish(await portsBaseline(options));
+  });
+
+program
+  .command('service-map')
+  .description('Discovered systemd services, containers and ports, linked, with unhealthy ones marked')
+  .option('--json', 'print the graph as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { serviceMap } = await import('./commands/builtin-health');
+    finish(await serviceMap(options));
+  });
+
+program
+  .command('forecast')
+  .description('When disk, memory or connections will run out, from the health history')
+  .option('--json', 'print the forecasts as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { forecast } = await import('./commands/builtin-health');
+    finish(await forecast(options));
   });
 
 program

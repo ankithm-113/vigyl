@@ -42,6 +42,7 @@ import type { ApprovalRisk } from './channels/types';
 
 import { SecurityError, SecurityLayer } from './security';
 import { HealthMonitor, type HealthAlert, type HealthMetrics } from './health';
+import { BuiltinHealth, BuiltinHealthConfigSchema, parseBuiltinHealthCommand, type BuiltinHealthOptions, type BuiltinHealthRequest } from './builtin-health';
 import { HistoryStore, type HistoryEntry } from './history';
 import { CommandLogStore, type StoredLog } from './log-store';
 import { LOG_DIR, logger } from './logger';
@@ -461,6 +462,8 @@ export class VigylDaemon {
   private readonly logs: CommandLogStore;
   private readonly commands: HistoryStore;
   private readonly monitor: HealthMonitor;
+  /** Part 2 (features 73-78): snapshot, uptime history, log search, ports, service map, forecasts. */
+  private readonly builtinHealth: BuiltinHealth;
   /**
    * Alerts for the phone app (log watcher, health, escalation): the last 50,
    * and the WebSocket server's listener. They also keep going to Telegram and
@@ -542,6 +545,8 @@ export class VigylDaemon {
       mcpFactory?: McpClientFactory;
       /** The second-opinion model (feature 66); tests pass a fake. */
       reviewer?: LlmProvider;
+      /** Part 2: the built-in health's command runner and platform; tests pass fakes. */
+      health?: Pick<BuiltinHealthOptions, 'runner' | 'platform'>;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -638,6 +643,24 @@ export class VigylDaemon {
       stateDir: path.join(config.workspace_root, '.vigyl'),
       // Indirection so the bot can register a sender after construction.
       notify: (chatIds, alerts) => this.onHealthAlert?.(chatIds, alerts.map((alert) => this.withTriage(alert))),
+      // Part 2: each tick's readings feed the uptime ring and the forecast history.
+      onReading: (metrics, statuses) => this.builtinHealth.onReading(metrics, statuses),
+    });
+    this.builtinHealth = new BuiltinHealth({
+      workspaceRoot: config.workspace_root,
+      config: config.builtin_health ?? BuiltinHealthConfigSchema.parse({}),
+      services: config.monitor.services,
+      analyzePaths: config.analyze?.paths ?? [],
+      watchFiles: config.analyze?.watch.files ?? [],
+      llm: () => this.analyzerLlm,
+      ...(parts.health ?? {}),
+      onForecastAlerts: (alerts) => {
+        const chatIds = this.monitor.subscribedChatIds;
+        for (const alert of alerts) {
+          this.alerts.publish({ source: 'health', level: 'warning', title: alert.title, text: alert.text });
+          if (chatIds.length > 0) this.onHealthAlert?.(chatIds, [{ metric: 'forecast:' + alert.resource, message: alert.title + ': ' + alert.text }]);
+        }
+      },
     });
     this.runbooks = new RunbookService({
       workspaceRoot: this.security.workspaceRoot,
@@ -1010,6 +1033,13 @@ export class VigylDaemon {
       if (options.unattended === true) return { status: 'rejected', reason: 'Scheduled jobs and workflows send plain requests, not slash commands.' };
       return this.handleMemoryCommand(memoryCommand, options.owner);
     }
+
+    // Part 2: /health, /uptime, /logs search, /ports, /servicemap, /forecast. Read-only and
+    // free, except /ports stop (files a destructive approval) and the log search (a model
+    // call), which check the allowance themselves. Unattended callers fall through to the
+    // slash-command refusal below.
+    const healthRequest = options.unattended === true ? undefined : parseBuiltinHealthCommand(userMessage);
+    if (healthRequest !== undefined) return this.builtinHealthCommand(healthRequest, userMessage, options);
 
     const allowance = this.billing.checkCommandAllowed();
     if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
@@ -2242,6 +2272,62 @@ export class VigylDaemon {
       const index = this.automationListeners.indexOf(listener);
       if (index !== -1) this.automationListeners.splice(index, 1);
     };
+  }
+
+  /** Part 2: the built-in health service, for the dashboard's /health page. */
+  get health(): BuiltinHealth {
+    return this.builtinHealth;
+  }
+
+  /**
+   * Part 2 (features 73-78). Everything answers as a tool_result and changes
+   * nothing, except /ports stop: it proposes `kill <pid>` for a current
+   * listener, filed as DESTRUCTIVE in the normal approval store, so chats can
+   * only deny it and the app approves it. Policy can refuse it or add
+   * approvers; it never runs from here.
+   */
+  private async builtinHealthCommand(request: BuiltinHealthRequest, userMessage: string, options: HandleOptions): Promise<CommandResult> {
+    if (request.kind === 'ports_stop') {
+      const proposal = await this.builtinHealth.proposeStop(request.pid);
+      if (!proposal.ok) {
+        const refusal: CommandResult = { status: 'rejected', reason: proposal.reason };
+        this.remember(options.owner, userMessage, refusal);
+        return refusal;
+      }
+      const parsed: ParsedCommand = {
+        action: 'stop',
+        target: 'pid ' + proposal.pid,
+        command: proposal.command,
+        isDestructive: true,
+        description: proposal.description,
+        requiresApproval: true,
+      };
+      const policy = this.checkPolicy(options.owner, (context) => commandRequest(parsed, context));
+      if (policy.action === 'deny') {
+        const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason: policy.message };
+        this.remember(options.owner, userMessage, refusal);
+        return refusal;
+      }
+      const allowed = this.billing.checkCommandAllowed();
+      if (!allowed.allowed) return { status: 'limit_reached', message: allowed.message, billing: this.billingStatus() };
+      this.billing.recordCommand();
+      const reasons = [
+        ...(policy.action === 'require_approval' ? policy.reasons : []),
+        'stopping ' + proposal.process + ' (pid ' + proposal.pid + ') ends what it serves: Vigyl never stops a process without approval',
+      ];
+      return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy));
+    }
+    // Only the log search calls a model, so only it is charged.
+    if (request.kind === 'log_search') {
+      const allowed = this.billing.checkCommandAllowed();
+      if (!allowed.allowed) return { status: 'limit_reached', message: allowed.message, billing: this.billingStatus() };
+      this.billing.recordCommand();
+    }
+    const reply = await this.builtinHealth.handle(request);
+    if (request.kind === 'log_search' && reply.isError) this.billing.refundCommand?.();
+    const result: CommandResult = { status: 'tool_result', ...reply };
+    this.remember(options.owner, userMessage, result);
+    return result;
   }
 
   /** The dashboard's workflow editor (dashboard-workflows.ts). */
