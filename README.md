@@ -123,6 +123,7 @@ vigyl start
 | `vigyl oncall list\|add\|remove` | The on-call schedule: who may also approve teammates' requests during their shift |
 | `vigyl slack connect\|status\|disconnect` | Set up Slack: tokens to `.env`, only allow-listed members can command |
 | `vigyl webhook create` / `list` / `delete` / `enable` / `disable` / `allow-destructive` | Signed incoming webhooks for Zapier, n8n or Make (off until `webhooks.enabled`) |
+| `vigyl plugin search\|info\|install\|list\|enable\|disable\|remove` | Third-party MCP plugins from the bundled registry: pinned, no install scripts, integrity-checked, installed disabled, every tool approved ([docs/PLUGINS.md](docs/PLUGINS.md)) |
 
 `vigyl doctor` is the fastest way to find out why something is not working.
 

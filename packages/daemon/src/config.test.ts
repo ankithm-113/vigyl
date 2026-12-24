@@ -240,6 +240,37 @@ describe('loadConfig error reporting', () => {
   });
 });
 
+describe('mcp_servers plugin flags (Month 9)', () => {
+  it('defaults an ordinary server to not a plugin, enabled, trusting nothing', () => {
+    write({ ...validConfig(), mcp_servers: [{ name: 'github', command: 'vigyl-mcp-github' }] });
+    const [server] = loadConfig(configPath).mcp_servers;
+    assert.equal(server?.plugin, false);
+    assert.equal(server?.enabled, true);
+    assert.deepEqual(server?.trust_tools, []);
+  });
+
+  it('keeps a disabled plugin with trusted tools', () => {
+    write({
+      ...validConfig(),
+      mcp_servers: [
+        { name: 'demo', command: 'node', args: ['/x/index.js'], plugin: true, enabled: false, trust_tools: ['demo_read'] },
+      ],
+    });
+    const [server] = loadConfig(configPath).mcp_servers;
+    assert.equal(server?.plugin, true);
+    assert.equal(server?.enabled, false);
+    assert.deepEqual(server?.trust_tools, ['demo_read']);
+  });
+
+  it('refuses trust_tools on a server that is not a plugin', () => {
+    write({
+      ...validConfig(),
+      mcp_servers: [{ name: 'github', command: 'vigyl-mcp-github', trust_tools: ['create_issue'] }],
+    });
+    assert.throws(() => loadConfig(configPath), /trust_tools applies only to a plugin/);
+  });
+});
+
 describe('getConfig', () => {
   it('throws before loadConfig has run', () => {
     assert.equal(isConfigLoaded(), false);
