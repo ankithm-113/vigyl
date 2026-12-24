@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
+import { audit } from './audit-log';
 
 export type TeamRole = 'admin' | 'member';
 
@@ -92,6 +93,9 @@ export class TeamManager {
       }
     }
     const previous = team.members.length;
+    for (const gone of team.members.filter(member => !labels.has(member.deviceId))) {
+      audit(this.options.stateDir, { type: 'team_member_removed', actor: 'system', target: gone.deviceId, outcome: 'success', detail: { reason: 'device revoked' } });
+    }
     team.members = team.members.filter(member => labels.has(member.deviceId));
     let changed = previous !== team.members.length;
     for (const member of team.members) {
@@ -105,6 +109,7 @@ export class TeamManager {
       if (team.members.some(member => member.deviceId === deviceId)) continue;
       // Only the local machine owner can add a device outside an invite.
       team.members.push({ deviceId, name: label ?? deviceId, role: 'admin', addedAt: this.now().toISOString() });
+      audit(this.options.stateDir, { type: 'team_member_added', actor: 'owner', target: deviceId, outcome: 'success', detail: { role: 'admin' } });
       changed = true;
     }
     if (changed) this.save(team);
@@ -158,6 +163,7 @@ export class TeamManager {
       latest.members = latest.members.filter(existing => existing.deviceId !== deviceId);
       latest.members.push(member);
       this.save(latest);
+      audit(this.options.stateDir, { type: 'team_member_added', actor: name, target: deviceId, outcome: 'success', detail: { role: 'member', via: 'invite' } });
       return { ok: true, member: { ...member } };
     } finally {
       this.inFlight.delete(hash);
@@ -190,12 +196,14 @@ export class TeamManager {
     return this.countSeats(this.load(), this.now());
   }
 
-  removeMember(deviceId: string): boolean {
+  /** `by` is who removed it, for the audit log: an admin device id, or 'owner' for the CLI. */
+  removeMember(deviceId: string, by = 'owner'): boolean {
     const team = this.load();
     const index = team.members.findIndex(member => member.deviceId === deviceId);
     if (index === -1) return false;
     team.members.splice(index, 1);
     this.save(team);
+    audit(this.options.stateDir, { type: 'team_member_removed', actor: by, target: deviceId, outcome: 'success' });
     return true;
   }
 

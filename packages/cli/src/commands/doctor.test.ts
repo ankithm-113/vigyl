@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, it } from 'node:test';
-import type { PtySelfTestResult } from '@vigylx/daemon';
+import { VigylConfigSchema, type PtySelfTestResult } from '@vigylx/daemon';
 import {
   APT_BUILD_TOOLS,
   DNF_BUILD_TOOLS,
@@ -9,6 +12,7 @@ import {
   doctor,
   linuxFamily,
   ptyFix,
+  securityChecks,
 } from './doctor';
 
 const NL = String.fromCharCode(10);
@@ -142,5 +146,72 @@ describe('doctor --pty', () => {
       console.log = original;
     }
     assert.equal(code, 1);
+  });
+});
+
+describe('doctor security checks (read-only)', () => {
+  function setup(overrides: Record<string, unknown> = {}) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vigyl-doctor-sec-'));
+    const config = VigylConfigSchema.parse({
+      workspace_root: root,
+      telegram: { bot_token: '1:test', allowed_chat_ids: [1] },
+      openai: { api_key: 'sk-test' },
+      ...overrides,
+    });
+    return { root, config, stateDir: path.join(root, '.vigyl') };
+  }
+
+  it('warns about group/world-readable secret files and leaves every mode as it was', { skip: process.platform === 'win32' }, () => {
+    const { root, config, stateDir } = setup();
+    try {
+      fs.mkdirSync(stateDir, { mode: 0o755 });
+      fs.chmodSync(stateDir, 0o755);
+      const configPath = path.join(root, 'vigyl.config.json');
+      const env = path.join(root, '.env');
+      const devices = path.join(stateDir, 'authorized_devices.json');
+      const key = path.join(stateDir, 'license.key');
+      fs.writeFileSync(configPath, '{}', { mode: 0o644 });
+      fs.writeFileSync(env, 'X=1', { mode: 0o640 });
+      fs.writeFileSync(devices, '[]', { mode: 0o600 });
+      fs.writeFileSync(key, 'k', { mode: 0o604 });
+      for (const [file, mode] of [[configPath, 0o644], [env, 0o640], [key, 0o604]] as const) fs.chmodSync(file, mode);
+      const modes = (): number[] => [configPath, env, devices, key, stateDir].map((file) => fs.statSync(file).mode & 0o777);
+      const before = modes();
+
+      const results = securityChecks(config, { cwd: root, configPath, platform: 'darwin' });
+
+      assert.deepEqual(modes(), before, 'doctor must never chmod');
+      const files = results.find((r) => r.name === 'Secret file modes')?.outcome;
+      assert.equal(files?.status, 'warn');
+      assert.match(files?.detail ?? '', /3 file/);
+      assert.ok(files?.fix?.includes('chmod 600 ' + configPath));
+      assert.ok(!(files?.fix ?? []).some((line) => line.includes('authorized_devices')));
+      assert.equal(results.find((r) => r.name === 'State directory')?.outcome.status, 'warn');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('passes owner-only files and loopback listeners', { skip: process.platform === 'win32' }, () => {
+    const { root, config } = setup({ ws: { enabled: true }, webhooks: { enabled: true } });
+    try {
+      const results = securityChecks(config, { cwd: root, configPath: path.join(root, 'none.json') });
+      assert.ok(results.every((r) => r.outcome.status === 'pass'), JSON.stringify(results));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('warns when the WebSocket or webhook server listens beyond this machine', () => {
+    const { root, config } = setup({ ws: { enabled: true, host: '0.0.0.0' }, webhooks: { enabled: true, host: '192.168.1.5' } });
+    try {
+      const results = securityChecks(config, { cwd: root, platform: 'win32' });
+      assert.equal(results.find((r) => r.name === 'WebSocket (app)')?.outcome.status, 'warn');
+      assert.equal(results.find((r) => r.name === 'Webhooks')?.outcome.status, 'warn');
+      assert.match(results.find((r) => r.name === 'Dashboard')?.outcome.detail ?? '', /127[.]0[.]0[.]1/);
+      assert.equal(results.find((r) => r.name === 'Secret file modes')?.outcome.status, 'pass');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

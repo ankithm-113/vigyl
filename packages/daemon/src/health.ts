@@ -20,6 +20,7 @@
 import * as fs from 'fs';
 import * as net from 'net';
 import * as os from 'os';
+import { AnomalyDetector, type AnomalyAlert, type AnomalySample, type AnomalySettings } from './anomaly';
 import { logger } from './logger';
 
 export type MetricId = 'cpu' | 'memory' | 'disk';
@@ -49,6 +50,8 @@ export interface ServiceStatus {
   up: boolean;
   /** One line, safe to show: status code, or why the connection failed. */
   detail: string;
+  /** How long the probe took, when the service answered. Fed to anomaly detection. */
+  latencyMs?: number;
 }
 
 /** How long a single service probe may take before it counts as down. */
@@ -160,6 +163,8 @@ export async function probeService(
   target: ServiceTarget,
   timeoutMs = SERVICE_PROBE_TIMEOUT_MS,
 ): Promise<ServiceStatus> {
+  const started = performance.now();
+  const elapsed = (): number => Math.round((performance.now() - started) * 10) / 10;
   if (target.url !== undefined && target.url !== '') {
     try {
       const response = await fetch(target.url, {
@@ -168,7 +173,7 @@ export async function probeService(
       });
       return response.status >= 500
         ? { name: target.name, up: false, detail: `HTTP ${response.status}` }
-        : { name: target.name, up: true, detail: `HTTP ${response.status}` };
+        : { name: target.name, up: true, detail: `HTTP ${response.status}`, latencyMs: elapsed() };
     } catch (err) {
       if (err instanceof Error && err.name === 'TimeoutError') {
         return { name: target.name, up: false, detail: 'timed out' };
@@ -194,7 +199,9 @@ export async function probeService(
         resolve(status);
       };
       socket.setTimeout(timeoutMs);
-      socket.once('connect', () => settle({ name: target.name, up: true, detail: `port ${target.port!} open` }));
+      socket.once('connect', () =>
+        settle({ name: target.name, up: true, detail: `port ${target.port!} open`, latencyMs: elapsed() }),
+      );
       socket.once('timeout', () => settle({ name: target.name, up: false, detail: 'timed out' }));
       socket.once('error', (err: Error) => settle({ name: target.name, up: false, detail: err.message }));
       socket.connect(target.port!, host);
@@ -219,6 +226,26 @@ export function evaluateServices(statuses: readonly ServiceStatus[]): HealthAler
       metric: serviceAlertId(status.name),
       message: `Service ${status.name} is DOWN (${status.detail})`,
     }));
+}
+
+/** The readings anomaly detection learns from: machine metrics and each answering service's latency. */
+export function anomalySamples(metrics: HealthMetrics, statuses: readonly ServiceStatus[]): AnomalySample[] {
+  const samples: AnomalySample[] = [
+    { metric: 'cpu', value: metrics.cpuPercent },
+    { metric: 'memory', value: metrics.memoryPercent },
+  ];
+  if (metrics.diskPercent !== undefined) samples.push({ metric: 'disk', value: metrics.diskPercent });
+  for (const status of statuses) {
+    if (status.up && status.latencyMs !== undefined) {
+      samples.push({ metric: serviceAlertId(status.name), value: status.latencyMs });
+    }
+  }
+  return samples;
+}
+
+/** An anomaly as a health alert, namespaced so it never shares a cooldown with a threshold alert. */
+export function anomalyToAlert(anomaly: AnomalyAlert): HealthAlert {
+  return { metric: `anomaly:${anomaly.metric}`, value: anomaly.value, message: anomaly.message };
 }
 
 /** Compare metrics against thresholds. Pure, so the policy is testable. */
@@ -318,6 +345,12 @@ export interface MonitorOptions {
   notify: AlertNotifier;
   /** Services to check for liveness each tick. Empty by default. */
   services?: readonly ServiceTarget[];
+  /** monitor.anomaly. Off unless enabled is true. */
+  anomaly?: AnomalySettings;
+  /** Where baselines.json lives (the workspace's .vigyl). Without it baselines are kept in memory. */
+  stateDir?: string;
+  /** Tests: a detector to use instead of one built from `anomaly`. */
+  anomalyDetector?: AnomalyDetector;
 }
 
 export class HealthMonitor {
@@ -326,10 +359,20 @@ export class HealthMonitor {
   private readonly subscribers = new Set<number>();
   private timer: NodeJS.Timeout | undefined;
   private checking = false;
+  /** Anomaly detection (Month 10); undefined while monitor.anomaly.enabled is false. */
+  private readonly anomaly: AnomalyDetector | undefined;
 
   constructor(options: MonitorOptions) {
     this.options = options;
     this.throttle = new AlertThrottle(options.cooldownSeconds);
+    this.anomaly =
+      options.anomalyDetector ??
+      (options.anomaly?.enabled === true
+        ? new AnomalyDetector({
+            settings: options.anomaly,
+            ...(options.stateDir === undefined ? {} : { stateDir: options.stateDir }),
+          })
+        : undefined);
   }
 
   get isRunning(): boolean {
@@ -392,6 +435,7 @@ export class HealthMonitor {
     }
     this.throttle.reset();
     this.subscribers.clear();
+    this.anomaly?.save();
   }
 
   /** Run one check now. Returns the alerts that were actually sent. */
@@ -407,7 +451,10 @@ export class HealthMonitor {
       // alert people actually want, and it is cheap to check.
       const statuses = services.length === 0 ? [] : await probeServices(services);
       const breaches = [...evaluate(metrics, this.options.thresholds), ...evaluateServices(statuses)];
-      const due = this.throttle.select(breaches);
+      // Anomalies have their own consecutive-reading rule and cooldown, so they
+      // bypass the threshold throttle (which clears whatever is not firing).
+      const anomalies = this.anomaly?.observeAll(anomalySamples(metrics, statuses)).map(anomalyToAlert) ?? [];
+      const due = [...this.throttle.select(breaches), ...anomalies];
 
       if (due.length > 0 && this.subscribers.size > 0) {
         logger.warn('Health thresholds breached', {

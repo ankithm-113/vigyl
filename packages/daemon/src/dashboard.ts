@@ -33,6 +33,7 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as path from 'path';
 import { logger } from './logger';
+import { audit } from './audit-log';
 import { isValidCommandId } from './log-store';
 import type { HistoryEntry } from './history';
 import {
@@ -569,6 +570,7 @@ export class DashboardServer {
   /** The one page every refused SAML sign-in gets. The reason goes to the log only. */
   private signInFailed(res: http.ServerResponse, reason: string): void {
     logger.warn('SAML sign-in refused', { reason });
+    audit(this.options.stateDir, { type: 'saml_sign_in_failed', actor: 'system', target: 'saml', outcome: 'denied', detail: { reason } });
     const body = [
       '<h1>Sign-in failed</h1>',
       '<p>Vigyl could not sign you in. Ask the person who runs this server to check the Vigyl log.</p>',
@@ -664,6 +666,7 @@ export class DashboardServer {
       const owner = SAML_OWNER_PREFIX + outcome.email;
       const cookie = this.createSession(owner, saml.sessionHours * 60 * 60 * 1000, outcome.email);
       logger.info('Dashboard SAML sign-in', { owner });
+      audit(this.options.stateDir, { type: 'saml_sign_in', actor: outcome.email, target: 'dashboard', outcome: 'success' });
       // A 200 page, not a redirect: this request still belongs to the chain
       // the IdP's cross-site POST started, and a browser does not send the
       // SameSite=Strict session cookie on a redirect in that chain. The

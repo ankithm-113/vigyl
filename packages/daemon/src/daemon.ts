@@ -63,6 +63,7 @@ import {
 } from './log-analyzer';
 import { LogWatcher, type LogAlert } from './log-watcher';
 import { MetricsService, type MetricsOutcome } from './metrics';
+import { audit, auditApproval, auditCommandResult, auditDaemonStarted } from './audit-log';
 
 export const DAEMON_VERSION = '0.7.0';
 
@@ -326,6 +327,11 @@ export class VigylDaemon {
   private running = false;
   private startedAt: number | undefined;
 
+  /** The workspace's .vigyl: the audit log is <workspace>/.vigyl/audit (Month 10). */
+  private get auditState(): string {
+    return path.join(this.config.workspace_root, '.vigyl');
+  }
+
   /**
    * @param parts.stateDir where runtime state lives. Defaults to .vigyl beside
    *   the daemon log, which is what production wants — one daemon per project
@@ -390,6 +396,8 @@ export class VigylDaemon {
         diskPercent: config.monitor.disk_percent,
       },
       services: config.monitor.services,
+      ...(config.monitor.anomaly === undefined ? {} : { anomaly: config.monitor.anomaly }),
+      stateDir: path.join(config.workspace_root, '.vigyl'),
       // Indirection so the bot can register a sender after construction.
       notify: (chatIds, alerts) => this.onHealthAlert?.(chatIds, alerts),
     });
@@ -433,6 +441,7 @@ export class VigylDaemon {
     await this.billing.init();
     this.running = true;
     this.startedAt = Date.now();
+    auditDaemonStarted(this.auditState, this.config, DAEMON_VERSION);
     if (this.config.monitor.enabled) this.monitor.start();
     await this.logWatcher?.start();
 
@@ -467,6 +476,7 @@ export class VigylDaemon {
     this.running = false;
     this.startedAt = undefined;
     logger.info('Vigyl daemon stopped', { droppedApprovals: dropped });
+    audit(this.auditState, { type: 'daemon_stopped', actor: 'system', outcome: 'success', detail: { droppedApprovals: dropped } });
   }
 
   get status(): DaemonStatus {
@@ -657,6 +667,7 @@ export class VigylDaemon {
     if (gate.needsApproval) {
       this.counts.approvalsRequested += 1;
       const approval = this.toolApprovals.create(call, gate.reasons, options.owner, options.delegates);
+      auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons: gate.reasons });
       return {
         status: 'approval_required',
         approvalId: approval.id,
@@ -727,6 +738,7 @@ export class VigylDaemon {
   ): ApprovalRequiredResult {
     this.counts.approvalsRequested += 1;
     const approval = this.approvals.create(parsed, reasons, owner, delegates);
+    auditApproval(this.auditState, 'approval_requested', owner, parsed.command, 'pending', { reasons });
     return {
       status: 'approval_required',
       approvalId: approval.id,
@@ -761,6 +773,7 @@ export class VigylDaemon {
     if (toolClaim.ok) {
       this.counts.approvalsGranted += 1;
       const call = toolClaim.approval.subject;
+      auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success');
       onProgress(`📋 ${call.description}`);
       const toolResult = await this.runTool(call);
       this.remember(options.owner, call.description, toolResult);
@@ -773,10 +786,12 @@ export class VigylDaemon {
       // for a command id is noise, but a genuinely expired tool token must
       // still say "expired", so a non-unknown tool failure wins.
       const failure = toolClaim.failure === 'unknown' ? claim.failure : toolClaim.failure;
+      auditApproval(this.auditState, 'approval_granted', options.owner, approvalId, 'denied', { failure });
       return { status: 'rejected', reason: explainClaimFailure(failure) };
     }
 
     this.counts.approvalsGranted += 1;
+    auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success');
     const result = await this.execute(claim.approval.subject, onProgress);
     this.remember(options.owner, claim.approval.subject.description, result);
     return result;
@@ -788,6 +803,7 @@ export class VigylDaemon {
     const deniedTool = this.toolApprovals.deny(approvalId, options.owner);
     const deniedCommand = this.approvals.deny(approvalId, options.owner);
     if (deniedTool || deniedCommand) this.counts.approvalsDenied += 1;
+    if (deniedTool || deniedCommand) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
     return deniedTool || deniedCommand;
   }
 
@@ -1048,6 +1064,7 @@ export class VigylDaemon {
 
   /** Store the outcome so the next message in this chat has context. */
   private remember(owner: ChatKey | undefined, userMessage: string, result: CommandResult): void {
+    auditCommandResult(this.auditState, owner, userMessage, result);
     // No owner means no session. A shared bucket for anonymous callers would
     // be a cross-chat leak waiting to happen.
     if (owner === undefined) return;

@@ -273,6 +273,48 @@ export const EscalationConfigSchema = z
 
 export type EscalationConfig = z.infer<typeof EscalationConfigSchema>;
 
+/**
+ * Anomaly detection on the health monitor's readings (Month 10), under
+ * monitor.anomaly. Off by default. See anomaly.ts for how a reading is judged.
+ */
+export const AnomalyConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    /** Readings kept per metric. */
+    window_samples: z.number().int().min(10).max(1000).default(100),
+    /** Readings needed before anything is judged. */
+    min_samples: z.number().int().min(5).max(1000).default(20),
+    warn_sigma: z.number().min(1).max(20).default(3),
+    critical_sigma: z.number().min(1).max(20).default(4),
+    /** High readings in a row before an alert. */
+    consecutive: z.number().int().min(1).max(20).default(2),
+    /** Quiet time per metric after an anomaly alert. */
+    cooldown_minutes: z.number().int().min(1).max(1440).default(30),
+  })
+  .strict()
+  .refine((anomaly) => anomaly.critical_sigma >= anomaly.warn_sigma, {
+    error: 'critical_sigma must be at least warn_sigma',
+    path: ['critical_sigma'],
+  })
+  .refine((anomaly) => anomaly.min_samples <= anomaly.window_samples, {
+    error: 'min_samples must not exceed window_samples',
+    path: ['min_samples'],
+  });
+
+export type AnomalyConfig = z.infer<typeof AnomalyConfigSchema>;
+
+/**
+ * The audit log (Month 10): <workspace>/.vigyl/audit. Always on; month files
+ * older than retention_days are deleted when the daemon starts.
+ */
+export const AuditConfigSchema = z
+  .object({
+    retention_days: z.number().int().min(1).max(3650).default(365),
+  })
+  .strict();
+
+export type AuditConfig = z.infer<typeof AuditConfigSchema>;
+
 /** Printable text only: no control characters, line separators or lone surrogates. */
 function isPrintableText(value: string): boolean {
   for (const char of value) {
@@ -614,9 +656,12 @@ export const VigylConfigSchema = z
               }),
           )
           .default([]),
+        anomaly: AnomalyConfigSchema.prefault({}),
       })
       .strict()
       .prefault({}),
+
+    audit: AuditConfigSchema.prefault({}),
 
     daemon: z
       .object({

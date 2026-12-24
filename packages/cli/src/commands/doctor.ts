@@ -19,13 +19,17 @@ import {
   checkLlmKey,
   resolveLlm,
   checkTelegramToken,
+  dashboardTokenPath,
+  devicesPath,
   diskUsagePercent,
   loadConfig,
   nodePtyDir,
   nodePtyNativeDir,
   ptySelfTest,
+  resolveConfigPath,
   resolveShell,
   spawnHelperPath,
+  webhooksPath,
   type CheckResult,
   type PtySelfTestResult,
   type VigylConfig,
@@ -261,6 +265,131 @@ function daemonState(): CheckOutcome {
   return { status: 'warn', detail: 'Not running — start it with `vigyl start`.' };
 }
 
+export interface SecurityCheckContext {
+  platform?: NodeJS.Platform;
+  /** Where .env is read from (dotenv's default: the current directory). */
+  cwd?: string;
+  /** The config file in use. */
+  configPath?: string;
+}
+
+function isLoopbackHost(host: string): boolean {
+  const h = host.trim().toLowerCase();
+  return h === 'localhost' || h === '::1' || h === '[::1]' || h.startsWith('127.');
+}
+
+/** A listener that is off, on loopback, or open to the network (a warning, never a change). */
+function exposure(what: string, enabled: boolean, host: string, port: number, advice: string): CheckOutcome {
+  if (!enabled) return { status: 'pass', detail: 'Off' };
+  if (isLoopbackHost(host)) return { status: 'pass', detail: `On, ${host}:${port} (this machine only)` };
+  return {
+    status: 'warn',
+    detail: `${what} listens on ${host}:${port}, reachable from other machines.`,
+    fix: [advice],
+  };
+}
+
+/**
+ * Read-only security checks (Month 10). They print advice and never change a
+ * file: the Month 10 guide's "hardening" step chmodded files silently at
+ * start-up, which hides the problem and surprises whoever set the mode.
+ */
+export function securityChecks(
+  config: VigylConfig,
+  ctx: SecurityCheckContext = {},
+): Array<{ name: string; outcome: CheckOutcome }> {
+  const platform = ctx.platform ?? process.platform;
+  const results: Array<{ name: string; outcome: CheckOutcome }> = [];
+  const stateDir = path.join(config.workspace_root, '.vigyl');
+
+  if (platform === 'win32') {
+    results.push({ name: 'Secret file modes', outcome: { status: 'pass', detail: 'Not checked on Windows (no POSIX modes)' } });
+  } else {
+    const files = [
+      ctx.configPath ?? resolveConfigPath(),
+      path.join(ctx.cwd ?? process.cwd(), '.env'),
+      devicesPath(config.workspace_root),
+      webhooksPath(config.workspace_root),
+      dashboardTokenPath(stateDir),
+      ...['team.json', 'license.key', 'license.json', 'oncall.json', 'baselines.json'].map((name) => path.join(stateDir, name)),
+    ];
+    const open: string[] = [];
+    for (const file of [...new Set(files)]) {
+      try {
+        const stat = fs.statSync(file);
+        if (stat.isFile() && (stat.mode & 0o077) !== 0) open.push(file);
+      } catch {
+        // Not there: nothing to protect.
+      }
+    }
+    results.push({
+      name: 'Secret file modes',
+      outcome:
+        open.length === 0
+          ? { status: 'pass', detail: 'Config, .env and state files are owner-only' }
+          : {
+              status: 'warn',
+              detail: `${open.length} file(s) readable by other users`,
+              fix: open.map((file) => `chmod 600 ${file}`),
+            },
+    });
+    let dirOpen = false;
+    try {
+      dirOpen = (fs.statSync(stateDir).mode & 0o077) !== 0;
+    } catch {
+      dirOpen = false;
+    }
+    if (dirOpen) {
+      results.push({
+        name: 'State directory',
+        outcome: { status: 'warn', detail: `${stateDir} is open to other users`, fix: [`chmod 700 ${stateDir}`] },
+      });
+    }
+  }
+
+  results.push({
+    name: 'WebSocket (app)',
+    outcome: exposure(
+      'The WebSocket server',
+      config.ws.enabled,
+      config.ws.host,
+      config.ws.port,
+      'Set ws.host to 127.0.0.1 and reach it through a tunnel (SSH, Tailscale), or firewall the port to your devices.',
+    ),
+  });
+  results.push({
+    name: 'Dashboard',
+    outcome: config.dashboard.enabled
+      ? { status: 'pass', detail: `127.0.0.1:${config.dashboard.port} only${config.dashboard.terminal ? ', terminal on' : ''}` }
+      : { status: 'pass', detail: 'Off' },
+  });
+  results.push({
+    name: 'Webhooks',
+    outcome: exposure(
+      'The webhook server',
+      config.webhooks.enabled,
+      config.webhooks.host,
+      config.webhooks.port,
+      'Put it behind HTTPS (a reverse proxy) and a firewall, or set webhooks.host to 127.0.0.1 if callers are local.',
+    ),
+  });
+  // An API listener, when this build has one (read defensively: older configs lack it).
+  const api = (config as unknown as { api?: { enabled?: unknown; host?: unknown; port?: unknown } }).api;
+  if (api !== undefined && api.enabled === true) {
+    results.push({
+      name: 'API',
+      outcome: exposure(
+        'The API server',
+        true,
+        typeof api.host === 'string' ? api.host : '127.0.0.1',
+        typeof api.port === 'number' ? api.port : 0,
+        'Put it behind HTTPS and a firewall, or bind it to 127.0.0.1.',
+      ),
+    });
+  }
+  return results;
+}
+
 /** Preflight reports ok/detail; doctor grades pass/warn/fail. */
 function fromCheck(result: CheckResult): CheckOutcome {
   return { status: result.ok ? 'pass' : 'fail', detail: result.detail };
@@ -316,6 +445,7 @@ export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {})
     add('Disk headroom', diskHeadroom(config));
     add('Authorized chats', chatsAuthorized(config));
     add('Daemon', daemonState());
+    for (const check of securityChecks(config)) add(check.name, check.outcome);
 
     if (options.offline === true) {
       add('Slack', await slackDoctorOutcome(config.slack, { offline: true }));
