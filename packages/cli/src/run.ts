@@ -165,6 +165,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     dashboard = await startDashboard({
       port: config.dashboard.port,
       stateDir: path.join(workspaceRoot, '.vigyl'),
+      // Month 16: the workflow editor at /workflows (validated JSON; dry run only).
+      ...(config.workflows?.enabled === false ? {} : { workflows: daemon.workflowEditor() }),
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),
@@ -239,6 +241,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         daemon.onProposal((proposal) => {
           void candidate.notify(':rotating_light: ' + proposal.title + ': ' + proposal.text).catch(() => undefined);
         });
+        // Month 16: a workflow's notify.slack step posts to the same channel.
+        daemon.setAutomationSlack((text) => candidate.notify(text));
       }
     } catch (err) {
       await candidate.stop().catch(() => undefined);

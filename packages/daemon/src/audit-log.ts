@@ -66,6 +66,10 @@ export const AUDIT_EVENT_TYPES = [
   'grant',
   // Month 15: `vigyl compliance export` wrote an evidence folder.
   'compliance_export',
+  // Month 16: schedules (detail.event says which) and workflows, one entry per run and per step.
+  'schedule',
+  'workflow_run',
+  'workflow_step',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

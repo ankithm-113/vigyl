@@ -1021,6 +1021,44 @@ export {
   type StepStatus,
 } from './runbooks';
 
+// Month 16: schedules and workflows.
+export {
+  SCHEDULE_ID_PATTERN,
+  SCHEDULE_LIMITS,
+  addSchedule,
+  checkScheduleDefinition,
+  decideDue,
+  deleteSchedule,
+  formatInZone,
+  formatSchedules,
+  isValidTimeZone,
+  nextRun,
+  parseCron,
+  readSchedules,
+  requestRisk,
+  systemTimeZone,
+  type CronExpression,
+  type Schedule,
+  type ScheduleDefinition,
+} from './schedules';
+export {
+  WORKFLOW_NAME_PATTERN,
+  findWorkflow,
+  formatPlan,
+  formatRun,
+  loadWorkflows,
+  readRuns,
+  runWorkflow,
+  validateWorkflowSource,
+  workflowsDir,
+  type StepResult as WorkflowStepResult,
+  type Workflow,
+  type WorkflowRiskContext,
+  type WorkflowRunDeps,
+  type WorkflowValidation,
+} from './workflows';
+export { SchedulesConfigSchema, WorkflowsConfigSchema } from './config';
+
 export {
   RunbookService,
   alertTriageText,

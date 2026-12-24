@@ -84,7 +84,24 @@ import {
   type RegressionNotice,
 } from './deploy-watch';
 import { probeServices } from './health';
-import { parseRunbookCommand, type RunbookRequest } from './runbooks';
+import { classifyShellCommand, parseRunbookCommand, type RunbookRequest } from './runbooks';
+import {
+  Scheduler,
+  parseScheduleCommand,
+  requestRisk,
+  systemTimeZone,
+  type AutomationNotice,
+} from './schedules';
+import {
+  WorkflowService,
+  findWorkflow,
+  formatPlan,
+  parseWorkflowCommand,
+  saveWorkflow,
+  validateWorkflowSource,
+} from './workflows';
+import type { WorkflowEditorSource } from './dashboard-workflows';
+import { SchedulesConfigSchema, WorkflowsConfigSchema } from './config';
 import { RunbookService, alertTriageText, type AlertAssessment, type RunbookSuggestion } from './runbook-service';
 import { formatTriage } from './triage';
 import { IncidentService, isIncidentCommand, runIncidentCommand } from './incident-service';
@@ -272,6 +289,13 @@ export interface HandleOptions {
    * the device on call). Only the WebSocket server sets it, for team devices.
    */
   delegates?: readonly ApprovalDelegate[];
+  /**
+   * Month 16: a scheduled job or a workflow step, with nobody watching. Only
+   * ever makes things stricter: slash commands are refused, anything
+   * destructive is refused before or after parsing, and anything that is not
+   * read-only asks a person even where a typed request would not.
+   */
+  unattended?: boolean;
 }
 
 /**
@@ -423,6 +447,14 @@ export class VigylDaemon {
    * first by stop(). Their approvals go through daemon.approve/deny.
    */
   readonly channels: ChannelRegistry;
+  /** Month 16: scheduled requests and workflows. Neither ever runs anything destructive. */
+  private readonly scheduler: Scheduler;
+  private readonly workflows: WorkflowService;
+  private automationTimer: NodeJS.Timeout | undefined;
+  private stopAlertTrigger: (() => void) | undefined;
+  private readonly automationListeners: Array<(notice: AutomationNotice) => void> = [];
+  /** A workflow's notify.slack step: Slack's notify(), registered by run.ts when Slack is up. */
+  private automationSlack: ((text: string) => Promise<boolean>) | undefined;
 
   private running = false;
   private startedAt: number | undefined;
@@ -596,6 +628,49 @@ export class VigylDaemon {
       requestApproval: (call, reasons, options) => this.requestToolApproval(call, reasons, options.owner, options.delegates),
       onStopped: (report) => this.emitProposal({ title: 'Kubernetes playbook stopped', text: report }),
     });
+    // Month 16: schedules and workflows. Both run requests through handleCommand
+    // unattended, and both ask through approval stores claimed in approve().
+    const schedules = config.schedules ?? SchedulesConfigSchema.parse({});
+    const workflowSettings = config.workflows ?? WorkflowsConfigSchema.parse({});
+    const defaultTz = schedules.timezone !== '' ? schedules.timezone : systemTimeZone();
+    const automationState = path.join(config.workspace_root, '.vigyl');
+    this.scheduler = new Scheduler({
+      stateDir: automationState,
+      llm: this.llm,
+      defaultTz,
+      graceMs: schedules.grace_minutes * 60_000,
+      approvalTimeoutSeconds: config.hitl.timeout_seconds,
+      security: this.security,
+      run: (request, owner) => this.handleCommand(request, () => undefined, { ...(owner === undefined ? {} : { owner }), unattended: true }),
+      deny: (approvalId, owner) => void this.deny(approvalId, owner === undefined ? {} : { owner }),
+      notify: (notice) => this.notifyAutomation(notice),
+      audit: (input) => audit(this.auditState, input),
+    });
+    this.workflows = new WorkflowService({
+      workspaceRoot: this.security.workspaceRoot,
+      stateDir: automationState,
+      timeoutSeconds: config.hitl.timeout_seconds,
+      riskContext: () => ({ findTool: (name) => this.mcp.findTool(name), triggers: this.config.hitl.require_for, security: this.security }),
+      callTool: (call) => this.runTool(call),
+      // The Executor, not the self-heal loop, as for runbooks.
+      runShell: async (command) => {
+        const result = await this.executor.execute(command);
+        return { exitCode: result.exitCode, output: result.cleanOutput };
+      },
+      runRequest: (text, owner, delegates) => this.handleCommand(text, () => undefined, { owner, delegates, unattended: true }),
+      deny: (approvalId, owner) => void this.deny(approvalId, { owner }),
+      approvers: () => this.ciRoute?.approvers() ?? [],
+      notify: (notice) => this.notifyAutomation(notice),
+      notifySlack: async (text) => (this.automationSlack === undefined ? false : this.automationSlack(text).catch(() => false)),
+      notifyApp: (title, text, level) => {
+        this.alerts.publish({ source: 'health', level, title, text });
+      },
+      audit: (input) => audit(this.auditState, input),
+      defaultTz,
+      graceMs: schedules.grace_minutes * 60_000,
+      alertCooldownMs: workflowSettings.alert_cooldown_seconds * 1000,
+    });
+
     const deployWatch = config.deploy_watch ?? DeployWatchConfigSchema.parse({});
     const sources: HealthSource[] = [];
     if (config.monitor.services.length > 0) {
@@ -673,6 +748,7 @@ export class VigylDaemon {
       }
     }, 60_000);
     this.grantTimer.unref?.();
+    this.startAutomation();
     logger.info('Vigyl daemon started', {
       version: DAEMON_VERSION,
       workspace: this.security.workspaceRoot,
@@ -702,8 +778,12 @@ export class VigylDaemon {
     this.k8sTimer = undefined;
     if (this.grantTimer !== undefined) clearInterval(this.grantTimer);
     this.grantTimer = undefined;
+    if (this.automationTimer !== undefined) clearInterval(this.automationTimer);
+    this.automationTimer = undefined;
+    this.stopAlertTrigger?.();
+    this.stopAlertTrigger = undefined;
     this.playbooks.clear();
-    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear();
+    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear();
     await this.mcp.close();
     this.sessions.clearAll();
     // Nothing is running any more; the done flash timer must not outlive stop.
@@ -721,7 +801,7 @@ export class VigylDaemon {
       version: DAEMON_VERSION,
       workspaceRoot: this.security.workspaceRoot,
       model: resolveLlm(this.config).model,
-      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size + this.grantApprovals.size,
+      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size + this.grantApprovals.size + this.scheduler.drafts.size + this.workflows.approvals.size,
       mcpServers: this.mcp.connectedServers,
       mcpTools: this.mcp.getToolManifest().map((tool) => tool.name),
       ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
@@ -842,6 +922,33 @@ export class VigylDaemon {
       return { status: 'busy', reason: 'A command is already running. Wait for it to finish.' };
     }
 
+    // Month 16: a scheduled or workflow request. Refused before any model sees it
+    // when it is a slash command or reads as destructive.
+    if (options.unattended === true) {
+      const refusal = this.unattendedRefusal(userMessage);
+      if (refusal !== undefined) return refusal;
+    }
+
+    // Month 16: "/schedule ..." and "/workflow ..." (schedules.ts, workflows.ts).
+    const scheduleRequest = parseScheduleCommand(userMessage);
+    if (scheduleRequest !== undefined) {
+      const result = await this.scheduler.handle(scheduleRequest, {
+        ...(options.owner === undefined ? {} : { owner: options.owner }),
+        ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
+        charge: () => this.billing.recordCommand(),
+      });
+      if (result.status === 'approval_required') this.counts.approvalsRequested += 1;
+      return result;
+    }
+    const workflowCommand = parseWorkflowCommand(userMessage);
+    if (workflowCommand !== undefined) {
+      return this.workflows.handle(workflowCommand, {
+        ...(options.owner === undefined ? {} : { owner: options.owner }),
+        ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
+        charge: () => this.billing.recordCommand(),
+      });
+    }
+
     // Month 9: a custom agent runs only when called by name, never on a keyword.
     const agentRequest = parseAgentCommand(userMessage);
     if (agentRequest !== undefined) return this.runCustomAgent(agentRequest, userMessage, onProgress, options);
@@ -933,6 +1040,23 @@ export class VigylDaemon {
       ...(policy.action === 'require_approval' ? policy.reasons : []),
       ...approvalReasons(parsed, this.config.hitl.require_for, this.security),
     ];
+    // Month 16: unattended work runs without a person only when the command is read-only,
+    // and never when it is destructive, whatever the model said about it.
+    if (options.unattended === true) {
+      const shell = classifyShellCommand(parsed.command);
+      if (parsed.isDestructive || shell.risk === 'destructive') {
+        this.billing.refundCommand?.();
+        const refusal: CommandResult = {
+          status: 'rejected',
+          command: parsed.command,
+          reason: 'Scheduled jobs and workflows never run destructive actions (' + (shell.risk === 'destructive' ? shell.reason : 'the action is destructive') + ').',
+        };
+        audit(this.auditState, { type: 'schedule', actor: options.owner === undefined ? 'system' : String(options.owner), target: parsed.command.slice(0, 200), outcome: 'denied', detail: { event: 'unattended_refused' } });
+        this.remember(options.owner, userMessage, refusal);
+        return refusal;
+      }
+      if (shell.risk !== 'read') reasons.push('it was started by a schedule or workflow, and ' + shell.reason);
+    }
     if (reasons.length > 0) {
       return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy));
     }
@@ -990,6 +1114,9 @@ export class VigylDaemon {
     // The gate reads the tool's own annotations and the operator's keywords.
     // Nothing the model said about its request is consulted here.
     const gate = toolGate(this.mcp.findTool(call.tool), call, this.config.hitl.require_for);
+    if (options.unattended === true && this.mcp.findTool(call.tool)?.destructive === true) {
+      return { status: 'rejected', command: call.tool, reason: 'Scheduled jobs and workflows never run destructive actions (' + call.tool + ' declares itself destructive).' };
+    }
     const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons];
     if (gate.needsApproval || reasons.length > 0) {
       this.counts.approvalsRequested += 1;
@@ -1394,7 +1521,22 @@ export class VigylDaemon {
       onProgress(`📋 ${call.description}`);
       const toolResult = await this.runTool(call);
       this.remember(options.owner, call.description, toolResult);
+      this.automationSettled(approvalId, 'approved', toolResult);
       return toolResult;
+    }
+
+    // Month 16: a /schedule confirmation saves the schedule; a workflow step's yes continues the run.
+    const draftClaim = this.scheduler.drafts.claim(approvalId, options.owner);
+    if (draftClaim.ok) {
+      this.counts.approvalsGranted += 1;
+      auditApproval(this.auditState, 'approval_granted', options.owner, 'schedule', 'success');
+      return this.scheduler.confirm(draftClaim.approval);
+    }
+    const workflowClaim = this.workflows.approvals.claim(approvalId, options.owner);
+    if (workflowClaim.ok) {
+      this.counts.approvalsGranted += 1;
+      auditApproval(this.auditState, 'approval_granted', options.owner, 'workflow ' + workflowClaim.approval.subject.workflow.name, 'success');
+      return this.workflows.resume(workflowClaim.approval);
     }
 
     // Month 13: a runbook step's approval, from its own store.
@@ -1434,6 +1576,7 @@ export class VigylDaemon {
     auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success');
     const result = await this.execute(claim.approval.subject, onProgress);
     this.remember(options.owner, claim.approval.subject.description, result);
+    this.automationSettled(approvalId, 'approved', result);
     return result;
   }
 
@@ -1449,9 +1592,11 @@ export class VigylDaemon {
     const deniedCommand = this.approvals.deny(approvalId, options.owner);
     const deniedRunbook = this.runbooks.deny(approvalId, options.owner);
     const deniedGrant = this.denyGrant(approvalId, options.owner);
-    const denied = deniedTool || deniedCommand || deniedRunbook || deniedGrant;
+    const deniedAutomation = this.scheduler.denyDraft(approvalId, options.owner) || this.workflows.deny(approvalId, options.owner);
+    const denied = deniedTool || deniedCommand || deniedRunbook || deniedGrant || deniedAutomation;
     if (denied) this.counts.approvalsDenied += 1;
     if (denied) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
+    if (deniedTool || deniedCommand) this.automationSettled(approvalId, 'denied');
     return denied;
   }
 
@@ -1593,6 +1738,152 @@ export class VigylDaemon {
     const denied = this.grantApprovals.deny(approvalId, owner);
     if (denied) audit(this.auditState, { type: 'grant', actor: owner === undefined ? 'system' : String(owner), target: approvalId, outcome: 'denied', detail: { step: 'denied' } });
     return denied;
+  }
+
+  // -------------------------------------------------------------------------
+  // Month 16: schedules and workflows
+  // -------------------------------------------------------------------------
+
+  /** Refusals for unattended requests that need no parsing. Undefined: carry on. */
+  private unattendedRefusal(userMessage: string): CommandResult | undefined {
+    const text = userMessage.trim();
+    if (text.startsWith('/')) {
+      return { status: 'rejected', reason: 'Scheduled jobs and workflows send plain requests, not slash commands.' };
+    }
+    const risk = requestRisk(text, { security: this.security });
+    if (risk.risk === 'destructive') {
+      return { status: 'rejected', reason: 'Scheduled jobs and workflows never run destructive actions (' + risk.reasons.join('; ') + ').' };
+    }
+    return undefined;
+  }
+
+  /**
+   * The timer for schedules and workflow cron triggers. unref'd: it only
+   * starts work, nothing awaits it, and the daemon is kept alive by its
+   * interfaces (Telegram polling, the servers), never by this.
+   */
+  private startAutomation(): void {
+    this.workflows.init();
+    const schedules = this.config.schedules ?? SchedulesConfigSchema.parse({});
+    const workflowSettings = this.config.workflows ?? WorkflowsConfigSchema.parse({});
+    if (workflowSettings.enabled && this.stopAlertTrigger === undefined) {
+      this.stopAlertTrigger = this.alerts.on((alert) => {
+        try {
+          this.workflows.onAlert(alert);
+        } catch (err) {
+          logger.warn('Workflow alert trigger failed', { reason: err instanceof Error ? err.message : String(err) });
+        }
+      });
+    }
+    if (this.automationTimer !== undefined) return;
+    void this.automationTick(true);
+    this.automationTimer = setInterval(() => void this.automationTick(false), schedules.tick_seconds * 1000);
+    this.automationTimer.unref?.();
+  }
+
+  /** One pass of schedules and workflow cron triggers. Public for tests. Never throws. */
+  async automationTick(starting = false): Promise<void> {
+    const schedules = this.config.schedules ?? SchedulesConfigSchema.parse({});
+    const workflowSettings = this.config.workflows ?? WorkflowsConfigSchema.parse({});
+    try {
+      if (schedules.enabled) await this.scheduler.tick(starting);
+      else this.scheduler.sweep();
+      if (workflowSettings.enabled) await this.workflows.tick();
+      else this.workflows.sweep();
+    } catch (err) {
+      logger.warn('Schedule tick failed', { reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  /** A forwarded approval was answered: tell the schedule or workflow waiting on it. */
+  private automationSettled(approvalId: string, outcome: 'approved' | 'denied', result?: CommandResult): void {
+    try {
+      if (!this.scheduler.settled(approvalId, outcome, result)) this.workflows.settled(approvalId, outcome, result);
+    } catch (err) {
+      logger.warn('Schedule bookkeeping failed', { reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  /**
+   * What schedules and workflows say: to the app's alerts, and to the
+   * creator. An approval goes to the proposal listeners (run.ts sends it to
+   * the owner's private chats with buttons); anything else to the
+   * automation listeners (the bot sends it to the creator's chat).
+   */
+  private notifyAutomation(notice: AutomationNotice): void {
+    this.alerts.publish({
+      source: 'health',
+      level: notice.level,
+      title: notice.title,
+      text: notice.text + (notice.approval === undefined ? '' : ' Approve or deny it in Telegram.'),
+    });
+    if (notice.approval !== undefined) {
+      for (const listener of [...this.proposalListeners]) {
+        try {
+          listener({ title: notice.title, text: notice.text, approval: notice.approval });
+        } catch (err) {
+          logger.warn('Proposal listener failed', { reason: err instanceof Error ? err.message : String(err) });
+        }
+      }
+      return;
+    }
+    for (const listener of [...this.automationListeners]) {
+      try {
+        listener(notice);
+      } catch (err) {
+        logger.warn('Automation listener failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
+
+  /** Where a workflow's notify.slack step posts (run.ts: Slack's notify channel). */
+  setAutomationSlack(sender: ((text: string) => Promise<boolean>) | undefined): void {
+    this.automationSlack = sender;
+  }
+
+  /**
+   * Hear schedule and workflow reports (not approvals: those are proposals).
+   * Returns a function that stops it.
+   */
+  onAutomationReport(listener: (notice: AutomationNotice) => void): () => void {
+    this.automationListeners.push(listener);
+    return () => {
+      const index = this.automationListeners.indexOf(listener);
+      if (index !== -1) this.automationListeners.splice(index, 1);
+    };
+  }
+
+  /** The dashboard's workflow editor (dashboard-workflows.ts). */
+  workflowEditor(): WorkflowEditorSource {
+    const root = this.security.workspaceRoot;
+    return {
+      list: () =>
+        this.workflows.load().files.map((entry) => ({
+          name: entry.name,
+          source: entry.source,
+          ok: entry.validation.ok,
+          errors: entry.validation.ok ? [] : entry.validation.errors,
+        })),
+      validate: (source) => {
+        const validation = validateWorkflowSource(source, this.workflows.riskContext());
+        return {
+          ok: validation.ok,
+          errors: validation.ok ? [] : validation.errors,
+          ...(validation.workflow === undefined ? {} : { name: validation.workflow.name }),
+          steps: validation.plan.map((entry) => ({ index: entry.index, run: entry.run, risk: entry.risk, verdict: entry.verdict, reasons: [...entry.reasons, ...entry.warnings] })),
+          plan: formatPlan(validation),
+        };
+      },
+      save: (name, source) => {
+        const saved = saveWorkflow(root, name, source, this.workflows.riskContext());
+        if (saved.ok) audit(this.auditState, { type: 'config_changed', actor: 'dashboard:local', target: 'workflow ' + name, outcome: 'success', detail: { what: 'workflow saved' } });
+        return saved.ok ? { ok: true, errors: [] } : { ok: false, errors: saved.errors };
+      },
+      dryRun: (name) => {
+        const found = findWorkflow(root, name, this.workflows.riskContext());
+        return found === undefined ? undefined : formatPlan(found.validation);
+      },
+    };
   }
 
   /** Where heals started by a CI webhook ask for approval (run.ts: the Telegram bot's private chats). */

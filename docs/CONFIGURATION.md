@@ -196,6 +196,19 @@ variables always beat `.env`.
     "weekends_off": true              // Saturday and Sunday are outside working hours
   },
 
+  // Month 16. Both blocks are optional; these are the defaults.
+  "schedules": {
+    "enabled": true,
+    "timezone": "",                   // default zone for /schedule text that names none; '' = this machine's zone
+    "grace_minutes": 10,              // a run missed while the daemon was down runs once on start if at most this old
+    "tick_seconds": 30                // how often schedules and workflow cron triggers are checked
+  },
+
+  "workflows": {
+    "enabled": true,                  // off: no cron or alert triggers, no dashboard editor
+    "alert_cooldown_seconds": 300     // one alert-triggered run per workflow per this many seconds
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -506,6 +519,15 @@ Both are off by default and are routes on the webhook listener, so
 `VIGYL_EMAIL_TOKEN` and `MAILGUN_SIGNING_KEY` are read only from `.env`; a
 copy in the config file is refused. Email never runs a write. Setup:
 [WHATSAPP.md](WHATSAPP.md), [EMAIL-INTAKE.md](EMAIL-INTAKE.md).
+
+## Schedules and workflows
+
+Schedules live in `<workspace>/.vigyl/schedules.json` (0600) and workflows in
+`<workspace>/.vigyl/workflows/*.json`; see [SCHEDULES.md](SCHEDULES.md) and
+[WORKFLOWS.md](WORKFLOWS.md). The `schedules` and `workflows` blocks only change
+timing and switch triggers off. Nothing here can let a schedule or workflow run a
+destructive action: that is refused when one is defined and again when it runs, and
+every step that is not read-only asks a person.
 
 ## Environment variables
 
@@ -1192,6 +1214,9 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── policy.json             the command policy, written by you (POLICY.md; under workspace_root)
 ├── grants.json             just-in-time grants (0600, under workspace_root)
 ├── compliance/             `vigyl compliance export` output (0600 files, under workspace_root)
+├── schedules.json          scheduled requests and their last run (0600, under workspace_root)
+├── workflows/              workflow definitions, <name>.json (under workspace_root)
+├── workflow-runs.json      the last 50 workflow runs and each cron trigger's last tick (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process

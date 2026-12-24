@@ -534,6 +534,30 @@ export const RunbooksConfigSchema = z
   .strict();
 
 /**
+ * Schedules and workflows (Month 16): .vigyl/schedules.json and
+ * .vigyl/workflows/*.json. Neither can ever run anything destructive; these
+ * settings only change timing. `timezone` is the default zone for a schedule
+ * whose text names none ('' means this machine's zone). A run missed while
+ * the daemon was down runs once on start if it is at most grace_minutes old.
+ */
+export const SchedulesConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    timezone: z.string().max(64).default(''),
+    grace_minutes: z.number().int().min(0).max(1440).default(10),
+    tick_seconds: z.number().int().min(5).max(300).default(30),
+  })
+  .strict();
+
+export const WorkflowsConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    /** One alert-triggered run per workflow per this many seconds. */
+    alert_cooldown_seconds: z.number().int().min(0).max(86400).default(300),
+  })
+  .strict();
+
+/**
  * Triage (Month 13): SEV1-SEV4 for every alert, from the catalog's tier and
  * blast radius, the alert level, repeats and the time of day. Working hours
  * are local time; outside them a SEV3 is marked as able to wait.
@@ -1133,6 +1157,11 @@ export const VigylConfigSchema = z
     runbooks: RunbooksConfigSchema.optional(),
 
     triage: TriageConfigSchema.optional(),
+
+    // Month 16. Optional like runbooks: the daemon uses the schema defaults when absent.
+    schedules: SchedulesConfigSchema.optional(),
+
+    workflows: WorkflowsConfigSchema.optional(),
 
     mcp_servers: z
       .array(

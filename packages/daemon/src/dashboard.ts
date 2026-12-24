@@ -52,6 +52,7 @@ import {
 } from './dashboard-shared';
 import { TerminalController, originAllowed, type TerminalCommands, type TerminalOptions } from './dashboard-terminal';
 import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
+import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard-workflows';
 import {
   TEAM_USAGE_PATH,
   TEAM_USAGE_SCAN_LIMIT,
@@ -130,6 +131,11 @@ export interface DashboardOptions {
   saml?: DashboardSaml;
   /** The Team usage page (team-usage.ts). Without it /team answers 404. */
   teamUsage?: TeamUsageOptions;
+  /**
+   * Month 16: the workflow editor (dashboard-workflows.ts). Without it
+   * /workflows answers 404. Only the token-file session gets it.
+   */
+  workflows?: WorkflowEditorSource;
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -236,6 +242,7 @@ export function renderHistoryPage(
   terminalLink = false,
   scope?: DashboardScope,
   teamLink = false,
+  workflowsLink = false,
 ): string {
   const devices = source.devices?.() ?? [];
   const rows = visibleCommands(source, scope)
@@ -268,6 +275,7 @@ export function renderHistoryPage(
       (scope === undefined ? '' : ' Only your own requests.') + '</p>',
     terminalLink ? '<p><a href="/terminal">Open the terminal &rarr;</a></p>' : '',
     teamLink ? '<p><a href="' + TEAM_USAGE_PATH + '">Team usage &rarr;</a></p>' : '',
+    workflowsLink ? '<p><a href="/workflows">Workflows &rarr;</a></p>' : '',
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
@@ -394,6 +402,7 @@ export class DashboardServer {
   /** Session id to its expiry, CSRF token (the terminal's POSTs need it) and owner. */
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly terminal: TerminalController | undefined;
+  private readonly workflowEditor: WorkflowEditorController | undefined;
   private failures: number[] = [];
   private lockedUntil = 0;
 
@@ -404,6 +413,7 @@ export class DashboardServer {
       options.terminal !== false && commands !== undefined
         ? new TerminalController(commands, options.terminalOptions)
         : undefined;
+    this.workflowEditor = options.workflows === undefined ? undefined : new WorkflowEditorController(options.workflows);
   }
 
   get port(): number {
@@ -799,6 +809,23 @@ export class DashboardServer {
         return;
       }
 
+      if (this.workflowEditor !== undefined && WorkflowEditorController.handles(url.pathname)) {
+        const session = this.session(req);
+        if (session === undefined) {
+          req.resume();
+          this.send(res, 401, 'Unauthorized. Run: vigyl dashboard');
+          return;
+        }
+        // A saved workflow runs on this machine: the operator's session only, never a SAML sign-in.
+        if (session.email !== undefined) {
+          req.resume();
+          this.send(res, 404, 'Not found.');
+          return;
+        }
+        this.workflowEditor.handle(req, res, url, { csrfToken: session.csrfToken, origins: this.origins() });
+        return;
+      }
+
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         this.send(res, 405, 'Method not allowed.', { Allow: 'GET, HEAD' });
         return;
@@ -824,7 +851,13 @@ export class DashboardServer {
       const pageHeaders = scope === undefined ? SECURITY_HEADERS : SIGNED_IN_SECURITY_HEADERS;
 
       if (url.pathname === '/') {
-        this.send(res, 200, renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible), {}, pageHeaders);
+        this.send(
+          res,
+          200,
+          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined),
+          {},
+          pageHeaders,
+        );
         return;
       }
       if (url.pathname === TEAM_USAGE_PATH && this.options.teamUsage !== undefined) {
