@@ -14,6 +14,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { EventEmitter } from 'events';
+import { execFile } from 'child_process';
 import type * as PtyModule from 'node-pty';
 import { logger } from './logger';
 import { SecurityError, SecurityLayer } from './security';
@@ -26,6 +27,35 @@ export const EXIT_TIMEOUT = 124;
 const DEFAULT_TIMEOUT_MS = 120_000;
 /** Hard cap on retained output. Beyond this we keep the head and the tail. */
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+/**
+ * Stop a command started through node-pty, and on Windows everything it started too.
+ *
+ * node-pty's kill() on Windows asks a helper process to end the console's process tree. On some hosts (GitHub's
+ * windows-latest runners, found Month 8 Day 3) that helper dies with "AttachConsole failed" and the command keeps
+ * running: a timed-out command would not stop. taskkill /T /F ends the tree itself; it is resolved from System32
+ * (SystemRoot) rather than PATH, runs without a shell and is capped at 5 s. Errors are ignored: the process may
+ * already be gone.
+ */
+export function killProcessTree(
+  proc: { pid: number; kill(signal?: string): void },
+  signal: string | undefined,
+  run: typeof execFile = execFile,
+): void {
+  try {
+    proc.kill(process.platform === 'win32' ? undefined : signal);
+  } catch {
+    // already gone
+  }
+  if (process.platform !== 'win32' || !Number.isInteger(proc.pid) || proc.pid <= 0) return;
+  const systemRoot = process.env['SystemRoot'] ?? process.env['SYSTEMROOT'] ?? 'C:/Windows';
+  const taskkill = path.join(systemRoot, 'System32', 'taskkill.exe');
+  try {
+    run(taskkill, ['/pid', String(proc.pid), '/T', '/F'], { windowsHide: true, timeout: 5_000 }, () => undefined);
+  } catch {
+    // taskkill missing or refused: nothing more to do
+  }
+}
+
 /** Grace period between SIGTERM and SIGKILL on POSIX. */
 const KILL_GRACE_MS = 3_000;
 
@@ -596,11 +626,7 @@ export async function ptySelfTest(options: PtySelfTestOptions = {}): Promise<Pty
     };
 
     const timer = setTimeout(() => {
-      try {
-        proc.kill(process.platform === 'win32' ? undefined : 'SIGKILL');
-      } catch {
-        // already gone
-      }
+      killProcessTree(proc, 'SIGKILL');
       finish({
         ok: false,
         stage: 'timeout',
@@ -764,12 +790,8 @@ export class Executor extends EventEmitter {
       const timeoutTimer = setTimeout(() => {
         timedOut = true;
         logger.warn('Command timed out — killing', { command, timeoutMs });
-        try {
-          proc.kill(process.platform === 'win32' ? undefined : 'SIGTERM');
-        } catch {
-          // already gone
-        }
-        // If SIGTERM is ignored, escalate. Windows kills outright, so no escalation.
+        killProcessTree(proc, 'SIGTERM');
+        // If SIGTERM is ignored, escalate. Windows kills the whole tree outright, so no escalation.
         if (process.platform !== 'win32') {
           killTimer = setTimeout(() => {
             try {
@@ -821,10 +843,6 @@ export class Executor extends EventEmitter {
   kill(signal: string = 'SIGTERM'): void {
     const proc = this.active;
     if (proc === undefined) return;
-    try {
-      proc.kill(process.platform === 'win32' ? undefined : signal);
-    } catch (err) {
-      logger.debug('kill() failed', { reason: err instanceof Error ? err.message : String(err) });
-    }
+    killProcessTree(proc, signal);
   }
 }

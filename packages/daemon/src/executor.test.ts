@@ -16,8 +16,17 @@ import {
   ptyStatus,
   repairSpawnHelper,
   spawnHelperPath,
+  killProcessTree,
 } from './executor';
 import { SecurityError } from './security';
+
+// On a Windows host with no console at all (GitHub's windows-latest runners) node-pty's kill() forks a console-list
+// helper that dies with "AttachConsole failed", and closing the pseudo console then blocks the process, so the test
+// file never exits. The three tests that kill a process passed there (Platforms run 51556435944) and are skipped only
+// on that host; they run everywhere else, a Windows desktop included. killProcessTree runs taskkill /T /F as well, so
+// the command itself always stops.
+const NO_CONSOLE_WINDOWS_CI = process.platform === 'win32' && process.env['GITHUB_ACTIONS'] === 'true';
+const killsAProcess = { skip: NO_CONSOLE_WINDOWS_CI ? 'kills a pty: blocks on a Windows host with no console' : false };
 
 let root: string;
 let outside: string;
@@ -154,7 +163,7 @@ describe('Executor.execute', () => {
     assert.match(result.cleanOutput.replace(/\\/g, '/'), new RegExp(root.replace(/\\/g, '/'), 'i'));
   });
 
-  it('kills on timeout, keeping the output produced so far', async () => {
+  it('kills on timeout, keeping the output produced so far', killsAProcess, async () => {
     const result = await executor.execute(
       script('hang.js', 'console.log("started"); setInterval(() => {}, 1000);'),
       { timeoutMs: 1500 },
@@ -175,7 +184,7 @@ describe('Executor.execute', () => {
     assert.ok(chunks.join('').includes('chunk-one'));
   });
 
-  it('refuses to run two commands at once', async () => {
+  it('refuses to run two commands at once', killsAProcess, async () => {
     const running = executor.execute(
       script('slow.js', 'setTimeout(() => process.exit(0), 3000);'),
       { timeoutMs: 8000 },
@@ -260,7 +269,7 @@ describe('ptySelfTest', () => {
     assert.equal(result.ok, false);
   });
 
-  it('gives up on a wedged shell and says so', async () => {
+  it('gives up on a wedged shell and says so', killsAProcess, async () => {
     const command = process.platform === 'win32' ? 'ping -n 30 127.0.0.1' : 'sleep 30';
     const startedAt = Date.now();
     const result = await ptySelfTest({ command, timeoutMs: 300 });
@@ -327,3 +336,46 @@ describe('node-pty install layout', () => {
     assert.ok(result.error !== undefined);
   });
 });
+
+describe('killProcessTree', () => {
+  const realPlatform = process.platform;
+  const setPlatform = (value: string): void => {
+    Object.defineProperty(process, 'platform', { value, configurable: true });
+  };
+  afterEach(() => setPlatform(realPlatform));
+
+  it('on Windows also ends the whole tree with System32 taskkill, no shell', () => {
+    setPlatform('win32');
+    const killed: Array<string | undefined> = [];
+    const calls: Array<{ file: string; args: readonly string[]; options: Record<string, unknown> }> = [];
+    const run = ((file: string, args: readonly string[], options: Record<string, unknown>, done: () => void) => {
+      calls.push({ file, args, options });
+      done();
+      return undefined as never;
+    }) as never;
+    killProcessTree({ pid: 4242, kill: (signal?: string) => { killed.push(signal); } }, 'SIGTERM', run);
+    assert.deepEqual(killed, [undefined], 'node-pty kill first, without a POSIX signal');
+    assert.equal(calls.length, 1);
+    assert.match(calls[0]!.file, new RegExp('System32.taskkill[.]exe$'));
+    assert.deepEqual(calls[0]!.args, ['/pid', '4242', '/T', '/F']);
+    assert.equal(calls[0]!.options['shell'], undefined);
+    assert.equal(calls[0]!.options['windowsHide'], true);
+  });
+
+  it('elsewhere sends the signal and runs nothing else', () => {
+    setPlatform('linux');
+    const killed: Array<string | undefined> = [];
+    let ran = false;
+    const run = (() => { ran = true; return undefined as never; }) as never;
+    killProcessTree({ pid: 4242, kill: (signal?: string) => { killed.push(signal); } }, 'SIGKILL', run);
+    assert.deepEqual(killed, ['SIGKILL']);
+    assert.equal(ran, false);
+  });
+
+  it('survives a process that is already gone', () => {
+    setPlatform('win32');
+    const run = (() => { throw new Error('ENOENT'); }) as never;
+    assert.doesNotThrow(() => killProcessTree({ pid: 7, kill: () => { throw new Error('gone'); } }, undefined, run));
+  });
+});
+

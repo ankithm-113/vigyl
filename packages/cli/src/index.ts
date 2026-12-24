@@ -27,6 +27,18 @@ function finish(code: number): void {
   process.exitCode = code;
 }
 
+/**
+ * For commands that start a pty (doctor runs a command through node-pty): on a Windows host with no console
+ * node-pty leaves its pipes open after the command has exited, so the CLI would never return (seen on GitHub's
+ * windows-latest runners). Exit explicitly once stdout and stderr have flushed.
+ */
+function finishAndExit(code: number): void {
+  process.exitCode = code;
+  process.stdout.write('', () => {
+    process.stderr.write('', () => process.exit(code));
+  });
+}
+
 program
   .command('init')
   .description('Interactive setup: validates your credentials, then writes vigyl.config.json')
@@ -44,7 +56,7 @@ program
   .option('--offline', 'skip the checks that need the network or cost tokens')
   .option('--pty', 'only run a command through node-pty (no config needed); exit 0 or 1')
   .action(async (options: { offline?: boolean; pty?: boolean }) => {
-    finish(await doctor(options));
+    finishAndExit(await doctor(options));
   });
 
 program

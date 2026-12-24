@@ -270,7 +270,8 @@ describe('file access (M7-2)', () => {
 
   it('parses a remote argument: slash means a path (relative to the workspace), else a service', () => {
     assert.deepEqual(parseAnalyzeTarget('logs/app.log', workspace), { kind: 'file', path: path.join(workspace, 'logs', 'app.log') });
-    assert.deepEqual(parseAnalyzeTarget('/var/log/syslog', workspace), { kind: 'file', path: '/var/log/syslog' });
+    // An absolute path stays absolute: on Windows it lands on the workspace's drive (C:/var/log/syslog in native form when the workspace is on C:).
+    assert.deepEqual(parseAnalyzeTarget('/var/log/syslog', workspace), { kind: 'file', path: path.resolve(workspace, '/var/log/syslog') });
     assert.deepEqual(parseAnalyzeTarget(' nginx ', workspace), { kind: 'service', name: 'nginx' });
     assert.throws(() => parseAnalyzeTarget('   ', workspace), LogAnalysisError);
   });
