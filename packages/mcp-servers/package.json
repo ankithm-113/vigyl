@@ -15,7 +15,8 @@
     "vigyl-mcp-aws": "dist/aws/index.js",
     "vigyl-mcp-datadog": "dist/datadog/index.js",
     "vigyl-mcp-pagerduty": "dist/pagerduty/index.js",
-    "vigyl-mcp-argocd": "dist/argocd/index.js"
+    "vigyl-mcp-argocd": "dist/argocd/index.js",
+    "vigyl-mcp-kubernetes": "dist/kubernetes/index.js"
   },
   "files": [
     "dist",

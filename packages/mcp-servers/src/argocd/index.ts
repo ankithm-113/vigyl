@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
+import { isDnsLabel, isDnsSubdomain } from '../shared/k8s-names';
 import { riskAnnotations, riskLabel, type Risk } from '../shared/risk';
 import { asUntrustedData, capSize, dataResult, errorResult } from '../shared/untrusted';
 
@@ -208,20 +209,7 @@ function printable(value: string): boolean {
   return true;
 }
 
-const LOWER_ALNUM = 'abcdefghijklmnopqrstuvwxyz0123456789';
-
-/** Kubernetes object names (RFC 1123 subdomain): lowercase alphanumerics, '-' and '.', alphanumeric at both ends. */
-export function isDnsSubdomain(value: string): boolean {
-  if (value.length < 1 || value.length > 253) return false;
-  if (!LOWER_ALNUM.includes(value[0]!) || !LOWER_ALNUM.includes(value[value.length - 1]!)) return false;
-  for (const char of value) if (!LOWER_ALNUM.includes(char) && char !== '-' && char !== '.') return false;
-  return true;
-}
-
-/** Kubernetes namespaces (RFC 1123 label): as above without '.', at most 63. */
-export function isDnsLabel(value: string): boolean {
-  return value.length <= 63 && !value.includes('.') && isDnsSubdomain(value);
-}
+export { isDnsLabel, isDnsSubdomain };
 
 const REVISION_CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/+-';
 
