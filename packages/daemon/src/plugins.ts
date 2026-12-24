@@ -36,6 +36,8 @@ import { isEnvName } from './mcp-guy';
 // ---------------------------------------------------------------------------
 
 const PLUGIN_NAME = new RegExp('^[a-z0-9][a-z0-9-]{0,39}$');
+const STRIPE_PRICE_ID = new RegExp('^[A-Za-z0-9_]{1,200}$');
+const GITHUB_LOGIN = new RegExp('^[A-Za-z0-9]([A-Za-z0-9-]{0,37}[A-Za-z0-9])?$');
 const NPM_NAME_PART = '[a-z0-9][a-z0-9._~-]*';
 const NPM_PACKAGE = new RegExp('^(@' + NPM_NAME_PART + '/)?' + NPM_NAME_PART + '$');
 const NUM = '(0|[1-9][0-9]*)';
@@ -104,8 +106,32 @@ export const PluginEntrySchema = z
     bin: z.string().refine(isSafeBinPath, 'must be a relative .js path inside the package'),
     env: z.array(z.string().refine(isEnvName, 'must be an environment variable name')).default([]),
     homepage: z.string().refine(isHttpsUrl, 'must be an https URL'),
+    // Paid plugins (Month 16): a one-time price, the Stripe price the billing
+    // server sells it at, the author's GitHub login and their share of each
+    // sale (0.8 when absent). Free plugins leave all four out.
+    price_cents: z.number().int().min(1).max(1_000_000).optional(),
+    stripe_price: z.string().regex(STRIPE_PRICE_ID, 'must be a Stripe price id').optional(),
+    author: z.string().regex(GITHUB_LOGIN, 'must be a GitHub login').optional(),
+    author_payout_share: z.number().min(0).max(1).optional(),
   })
-  .strict();
+  .strict()
+  .refine((entry) => entry.price_cents === undefined
+    ? entry.stripe_price === undefined && entry.author === undefined && entry.author_payout_share === undefined
+    : entry.stripe_price !== undefined && entry.author !== undefined, {
+    error: 'a paid plugin needs price_cents, stripe_price and author together; a free one has none of them',
+  });
+
+/** Is this a paid plugin? Its install then needs a licence that bought it. */
+export function isPaidPlugin(entry: Pick<PluginEntry, 'price_cents'>): boolean {
+  return entry.price_cents !== undefined;
+}
+
+/** The author's share of each sale: 0.8 unless the entry says otherwise. */
+export function payoutShare(entry: Pick<PluginEntry, 'author_payout_share'>): number {
+  return entry.author_payout_share ?? DEFAULT_AUTHOR_SHARE;
+}
+
+export const DEFAULT_AUTHOR_SHARE = 0.8;
 
 export const PluginRegistrySchema = z
   .object({
@@ -130,7 +156,8 @@ export type PluginErrorCode =
   | 'name_taken'
   | 'npm_failed'
   | 'integrity_mismatch'
-  | 'bad_bin';
+  | 'bad_bin'
+  | 'purchase_required';
 
 export class PluginError extends Error {
   constructor(

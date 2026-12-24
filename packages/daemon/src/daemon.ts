@@ -54,7 +54,7 @@ import { CiHealConfigSchema, DeployWatchConfigSchema, IncidentsConfigSchema, Inv
 import { CiHealer, execResult, healKey, outcomeResult, parseCiCommand, parseGithubEvent, parseGitlabEvent, type CiFailureEvent } from './ci-heal';
 import { InvestigationError } from './investigate';
 import { buildInvestigateDeps, parseInvestigateArgument, runInvestigation, type InvestigationOutcome } from './investigate-command';
-import { BillingManager } from './billing';
+import { BillingManager, type Branding } from './billing';
 import { loadOrCreateServerId, type DaemonServerFacts } from './server-identity';
 import { PagerDutyEscalation, escalationSummary, type EscalationOutcome, type GiveUpEvent } from './pagerduty-escalation';
 import { createProvider, type LlmProvider } from './llm';
@@ -205,6 +205,11 @@ export interface BillingStatus {
   upgradeUrl: string;
   /** The billing server's POST /checkout; the app checks it is https. */
   checkoutUrl: string;
+  /**
+   * Month 16, optional: the MSP client org's branding when this server runs
+   * on a client licence. Older apps ignore it; nothing secret is in it.
+   */
+  branding?: Branding;
 }
 
 export interface BusyResult {
@@ -368,7 +373,7 @@ export interface DaemonProposal {
 export class VigylDaemon {
   private readonly config: VigylConfig;
   private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand'>>;
+    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding'>>;
   private readonly security: SecurityLayer;
   private readonly executor: Executor;
   private readonly supervisor: Supervisor;
@@ -481,7 +486,7 @@ export class VigylDaemon {
       executor?: Executor;
       stateDir?: string;
       billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand'>>;
+        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding'>>;
       /** The model /analyze calls; tests pass a fake. */
       llm?: LlmProvider;
       /** Where give-ups are escalated; tests pass a fake. Default: PagerDuty when configured. */
@@ -827,12 +832,14 @@ export class VigylDaemon {
   /** Plan and usage for the app's paywall and /billing. */
   billingStatus(): BillingStatus {
     const summary = this.billing.getUsageSummary?.();
+    const branding = this.billing.branding?.();
     return {
       plan: summary?.plan ?? 'free',
       used: summary?.used ?? 0,
       limit: summary === undefined ? this.config.billing.free_command_limit : summary.limit,
       upgradeUrl: this.config.billing.upgrade_url,
       checkoutUrl: new URL('/checkout', this.config.billing.url).toString(),
+      ...(branding === undefined ? {} : { branding }),
     };
   }
 

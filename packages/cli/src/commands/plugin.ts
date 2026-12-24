@@ -9,21 +9,28 @@
  *
  * Environment values are never asked for or stored here: the config names the
  * variables and the operator puts the values in .env.
+ *
+ * Paid plugins (Month 16): installing one needs this server's licence to list
+ * it as bought, asked of the billing server at install time. `vigyl plugin
+ * buy` only prints a Stripe Checkout link; nothing is charged from here.
  */
 import * as fs from 'fs';
 import * as path from 'path';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
 import {
+  BillingManager,
   ConfigError,
   PluginError,
   addPluginServer,
   findPlugin,
   findPluginServer,
   installPlugin,
+  isPaidPlugin,
   listPluginServers,
   loadConfig,
   loadRegistry,
+  payoutShare,
   pluginDir,
   readPluginRecord,
   removePluginDir,
@@ -33,7 +40,9 @@ import {
   setPluginEnabled,
   verifyInstalled,
   type NpmRunner,
+  type PluginCheckout,
   type PluginEntry,
+  type RefreshResult,
   type PluginRegistry,
   type VigylConfig,
 } from '@vigylx/daemon';
@@ -51,6 +60,28 @@ export interface PluginCommandOptions {
   yes?: boolean;
   /** Where missing variables are looked for; defaults to process.env. */
   env?: NodeJS.ProcessEnv;
+  /** The licence check for paid plugins; defaults to the server's BillingManager. */
+  billing?: (config: VigylConfig) => PluginBilling;
+}
+
+/** What a paid plugin's install and purchase need from billing. */
+export interface PluginBilling {
+  refresh(): Promise<RefreshResult>;
+  purchasedPlugins(): string[];
+  pluginCheckout(plugin: string): Promise<PluginCheckout>;
+}
+
+function billingOf(options: PluginCommandOptions, config: VigylConfig): PluginBilling {
+  if (options.billing) return options.billing(config);
+  return new BillingManager({
+    stateDir: path.join(config.workspace_root, '.vigyl'),
+    billingUrl: config.billing.url,
+    freeLimit: config.billing.free_command_limit,
+  });
+}
+
+function priceOf(entry: PluginEntry): string {
+  return '$' + ((entry.price_cents ?? 0) / 100).toFixed(2);
 }
 
 const NL = String.fromCharCode(10);
@@ -126,6 +157,9 @@ function describeEntry(entry: PluginEntry): string[] {
     `  Runs:      ${entry.command} ${entry.bin} (inside the package)`,
     `  Needs:     ${entry.env.length > 0 ? entry.env.join(', ') + ' (values go in .env; Vigyl never stores them)' : 'no environment variables'}`,
     `  Homepage:  ${entry.homepage}`,
+    ...(isPaidPlugin(entry)
+      ? [`  Price:     ${priceOf(entry)} once, per licence (${Math.round(payoutShare(entry) * 100)}% to ${entry.author})`]
+      : []),
   ];
 }
 
@@ -181,6 +215,24 @@ export async function pluginInstall(name: string, options: PluginCommandOptions 
       );
     }
 
+    // A paid plugin needs a licence that bought it, checked now with the
+    // billing server. Unreachable means no: the install never guesses.
+    if (isPaidPlugin(entry)) {
+      const billing = billingOf(options, ctx.config);
+      const state = await billing.refresh();
+      if (state === 'unavailable' || state === 'malformed') {
+        throw new PluginError('purchase_required',
+          `${entry.name} is a paid plugin and the billing server could not confirm the purchase. Try again later.`);
+      }
+      if (!billing.purchasedPlugins().includes(entry.name)) {
+        throw new PluginError('purchase_required', [
+          `${entry.name} is a paid plugin (${priceOf(entry)}) and this server's licence has not bought it.`,
+          ...(state === 'none' ? ['Activate a licence first: vigyl license activate <key>'] : []),
+          `Buy it: vigyl plugin buy ${entry.name}  (prints a Stripe Checkout link), then run this install again.`,
+        ].join(NL));
+      }
+    }
+
     for (const line of describeEntry(entry)) console.log(line);
     console.log('');
     console.log(chalk.yellow('⚠ This runs third-party code on this server.'));
@@ -208,6 +260,28 @@ export async function pluginInstall(name: string, options: PluginCommandOptions 
     const missing = missingEnv(entry.env, options.env ?? process.env);
     if (missing.length > 0) console.log(`  Put these in .env before enabling: ${missing.join(', ')}`);
     console.log(`  Next: vigyl plugin enable ${entry.name}, then restart the daemon.`);
+    return 0;
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+// ---- buy --------------------------------------------------------------------
+
+/** Prints a Stripe Checkout link for a paid plugin. Paying happens in the browser. */
+export async function pluginBuy(name: string, options: PluginCommandOptions = {}): Promise<number> {
+  try {
+    const entry = findPlugin(registryOf(options), name);
+    if (!isPaidPlugin(entry)) {
+      console.log(`${entry.name} is free. Install it: vigyl plugin install ${entry.name}`);
+      return 0;
+    }
+    const config = options.loadConfig ? options.loadConfig() : loadConfig(resolveConfigPath(options.configPath));
+    const checkout = await billingOf(options, config).pluginCheckout(entry.name);
+    if (!checkout.ok) throw new PluginError('purchase_required', checkout.message);
+    console.log(`${entry.name}: ${priceOf(entry)} once, for this server's licence.`);
+    console.log('Pay in your browser: ' + checkout.url);
+    console.log(`Then: vigyl plugin install ${entry.name}`);
     return 0;
   } catch (err) {
     return fail(err);
