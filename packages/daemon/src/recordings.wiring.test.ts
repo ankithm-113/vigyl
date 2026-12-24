@@ -47,7 +47,7 @@ function scripted(answers: unknown[]): Supervisor {
       return { parsed, stopReason: 'end_turn', totalTokens: 1 } as never;
     },
   };
-  return new Supervisor({ provider: 'anthropic', api_key: 'sk-ant-test', model: 'test-model' }, { provider });
+  return new Supervisor({ provider: 'anthropic', api_key: 'test-key', model: 'test-model' }, { provider });
 }
 
 function makeConfig(): VigylConfig {
@@ -55,7 +55,7 @@ function makeConfig(): VigylConfig {
     workspace_root: workspace,
     telegram: { bot_token: '1:x', allowed_chat_ids: [1] },
     provider: 'anthropic',
-    anthropic: { api_key: 'sk-ant-test', model: 'test-model' },
+    anthropic: { api_key: 'test-key', model: 'test-model' },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
     relay: { enabled: false, url: '' },

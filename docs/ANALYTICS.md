@@ -26,8 +26,8 @@ Median is the middle value (the mean of the two middle values for an even
 count); p90 is the nearest-rank value at position ceil(0.9 x n).
 
 Approvals are paired by a short one-way reference (`detail.approvalRef`) that
-the daemon writes on the request and on its decision from v1.6 on. Older
-entries without one are paired with the next decision by the same person on the
+the daemon writes on the request and on its decision (since session replay and
+analytics were added). Older entries without one are paired with the next decision by the same person on the
 same target.
 
 ## Honesty rules
