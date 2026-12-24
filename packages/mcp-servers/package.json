@@ -40,7 +40,9 @@
     "vigyl-mcp-linear": "dist/linear/index.js",
     "vigyl-mcp-opsgenie": "dist/opsgenie/index.js",
     "vigyl-mcp-incidentio": "dist/incidentio/index.js",
-    "vigyl-mcp-servicenow": "dist/servicenow/index.js"
+    "vigyl-mcp-servicenow": "dist/servicenow/index.js",
+    "vigyl-mcp-cost": "dist/cost/index.js",
+    "vigyl-mcp-reaper": "dist/reaper/index.js"
   },
   "files": [
     "dist",

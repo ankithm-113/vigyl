@@ -63,6 +63,8 @@ const WRITES = [
   'rerun_failed_jobs',
   'create_pull_request',
   'gitlab_create_mr',
+  // Month 15: the reaper's delete.
+  'reaper_delete',
 ];
 
 const READS = [

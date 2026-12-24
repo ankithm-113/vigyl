@@ -1035,7 +1035,8 @@ tools run without asking; every `write` and `destructive` tool waits for a
 person. On top of that, the daemon keeps its own list of acting tools that
 always require approval even if a server claims they are read-only (deploys,
 retries and triggered builds, restarts, scale and apply, DNS and cache changes,
-VM power actions, silences and mutes, incident changes, notes and work items).
+VM power actions, silences and mutes, incident changes, notes and work items,
+and the reaper's deletes).
 The list is `ALWAYS_APPROVE` in
 [packages/daemon/src/mcp-guy.ts](../packages/daemon/src/mcp-guy.ts), and each
 server's page names its own acting tools.
@@ -1046,6 +1047,51 @@ by being configured.
 A value written exactly as `${NAME}` is replaced with the daemon's own `NAME`
 (from its environment or `.env`) when the server starts; if `NAME` is not set
 the variable is left out. Anything else is passed as written.
+
+A value written as `${vault:<provider>:<ref>}` is read from a secret manager
+when the server starts and passed only to that server: `op` (1Password CLI),
+`vault` (HashiCorp Vault KV v2), `doppler` (Doppler CLI) or `aws-sm` (AWS
+Secrets Manager). The value is never written to disk or the logs, and is
+redacted wherever it would appear. An unknown provider or a malformed
+reference stops startup; one that cannot be resolved leaves that server not
+configured. See [docs/VAULTS.md](VAULTS.md).
+
+```json
+{
+  "name": "github",
+  "command": "vigyl-mcp-github",
+  "env": { "GITHUB_TOKEN": "${vault:op:op://Ops/GitHub bot/token}" }
+}
+```
+
+The cost server (`vigyl-mcp-cost`, [docs/COST.md](COST.md)) reads AWS Cost
+Explorer, a GCP BigQuery billing export and Azure Cost Management; the idle
+resource reaper (`vigyl-mcp-reaper`, [docs/REAPER.md](REAPER.md)) finds idle
+AWS resources and deletes one at a time with approval:
+
+```json
+{
+  "mcp_servers": [
+    {
+      "name": "cost",
+      "command": "vigyl-mcp-cost",
+      "env": {
+        "AWS_PROFILE": "${AWS_PROFILE}",
+        "GCP_SERVICE_ACCOUNT_JSON": "${GCP_SERVICE_ACCOUNT_JSON}",
+        "GCP_PROJECT": "my-project",
+        "GCP_BILLING_DATASET": "billing_export",
+        "GCP_BILLING_TABLE": "gcp_billing_export_v1_XXXXXX_XXXXXX_XXXXXX",
+        "AZURE_SUBSCRIPTION_ID": "${AZURE_SUBSCRIPTION_ID}"
+      }
+    },
+    {
+      "name": "reaper",
+      "command": "vigyl-mcp-reaper",
+      "env": { "AWS_REGION": "us-east-1", "AWS_PROFILE": "${AWS_PROFILE}" }
+    }
+  ]
+}
+```
 
 Each `mcp_servers` entry also takes three fields, written for you by
 `vigyl plugin` ([docs/PLUGINS.md](PLUGINS.md)):
