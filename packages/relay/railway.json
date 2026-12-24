@@ -1,0 +1,10 @@
+{
+  "build": {
+    "builder": "RAILPACK",
+    "buildCommand": "npm run build -w @vigylx/relay"
+  },
+  "deploy": {
+    "startCommand": "node packages/relay/dist/index.js",
+    "healthcheckPath": "/health"
+  }
+}

@@ -488,7 +488,51 @@ export {
   type ClientMessage,
   type ServerEvent,
   type WsServerOptions,
+  type DeviceSocket,
+  type RelayGrantSource,
+  HEADER_DEVICE,
+  HEADER_NONCE,
+  HEADER_SIGNATURE,
+  HEADER_TIMESTAMP,
 } from './ws-server';
+
+export {
+  E2EError,
+  E2ESession,
+  E2E_VERSION,
+  REPLAY_WINDOW,
+  deriveSessionKeys,
+  e2eInitFrame,
+  makeServerNonce,
+  parseE2EInit,
+  type E2EFailure,
+  type HandshakeFacts,
+} from './e2e';
+
+export {
+  CLIENT_CREDENTIAL_TTL_MS,
+  CLIENT_SIGNING_PREFIX,
+  RELAY_MAX_FRAME_BYTES,
+  RELAY_PATH,
+  RelayChannel,
+  RelayClient,
+  RelayCredentialError,
+  billingCredentialSource,
+  isRoomId,
+  loadOrCreateRelayKey,
+  mintClientCredential,
+  parseServerCredential,
+  readRelayState,
+  relayConnectUrl,
+  relayStatePath,
+  relayUrlProblem,
+  type RelayClientOptions,
+  type RelayGrant,
+  type RelayKey,
+  type RelayStatus,
+  type ServerCredential,
+  type ServerCredentialSource,
+} from './relay-client';
 
 export {
   DEFAULT_WEBHOOK_NAME,

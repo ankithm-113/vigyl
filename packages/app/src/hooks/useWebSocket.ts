@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from 'react';
 import { createConnectionController, type ConnectionController } from '../lib/connectionController';
 import { notifier } from '../lib/expoNotifications';
 import { secureRandomBytes } from '../lib/random';
+import { expoAead } from '../lib/aesGcm';
 import { VIGYLWSClient } from '../lib/wsClient';
 import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
@@ -23,7 +24,14 @@ export function createAppController(): ConnectionController {
     paywall: usePaywallStore,
     alerts: useAlertStore,
     createClient: (workspace, getCredentials) =>
-      new VIGYLWSClient(workspace, { getCredentials, randomBytes: secureRandomBytes }),
+      new VIGYLWSClient(workspace, {
+        getCredentials,
+        randomBytes: secureRandomBytes,
+        // Month 10: servers reached through the relay, end-to-end encrypted.
+        aead: expoAead,
+        getRelayCredential: id => useWorkspaceStore.getState().getRelayCredential(id),
+        saveRelayCredential: (id, credential) => useWorkspaceStore.getState().saveRelayCredential(id, credential),
+      }),
     // Fire and forget: the notifier catches its own errors and dedupes by key.
     notify: (event) => {
       void notifier.handle(event);

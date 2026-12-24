@@ -28,6 +28,9 @@ export interface Config {
   githubClientSecret?: string;
   // Referrals exist only when this Stripe coupon id is set (README: Referrals).
   stripeReferralCoupon?: string;
+  // The relay (Month 10): POST /relay/credential exists only when this is set
+  // (32+ characters). The relay holds the same value; nothing else does.
+  relaySigningKey?: string;
 }
 
 export type Billing = 'monthly' | 'annual';
@@ -179,6 +182,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     referralCoupon = undefined;
   }
 
+  let relaySigningKey = optional('RELAY_SIGNING_KEY');
+  if (relaySigningKey && relaySigningKey.length < 32) {
+    console.warn('Relay credentials disabled: RELAY_SIGNING_KEY must be at least 32 characters');
+    relaySigningKey = undefined;
+  }
+
   return {
     stripeSecretKey: required('STRIPE_SECRET_KEY'),
     stripeWebhookSecret: required('STRIPE_WEBHOOK_SECRET'),
@@ -201,5 +210,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webOrigins: web.origins,
     ...(github ? { githubClientId, githubClientSecret } : {}),
     ...(referralCoupon ? { stripeReferralCoupon: referralCoupon } : {}),
+    ...(relaySigningKey ? { relaySigningKey } : {}),
   };
 }

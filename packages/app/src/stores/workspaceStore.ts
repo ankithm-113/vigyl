@@ -2,7 +2,8 @@ import { create } from 'zustand';
 import type { Workspace, WorkspaceStorage } from '../lib/storage';
 import type { DeviceCredentials } from '../lib/auth';
 
-type Storage = Pick<WorkspaceStorage, 'listWorkspaces' | 'saveWorkspace' | 'removeWorkspace' | 'getCredentials' | 'confirmPlaintext'>;
+type Storage = Pick<WorkspaceStorage, 'listWorkspaces' | 'saveWorkspace' | 'removeWorkspace' | 'getCredentials' | 'confirmPlaintext'> &
+  Partial<Pick<WorkspaceStorage, 'getRelayCredential' | 'saveRelayCredential'>>;
 
 export interface WorkspaceState {
   workspaces: Workspace[];
@@ -22,12 +23,16 @@ export interface WorkspaceState {
   /** The user's one-time go-ahead for plain ws:// to this server's host. */
   confirmPlaintext(id: string): Promise<void>;
   getCredentials(id: string): Promise<DeviceCredentials | null>;
+  /** The relay client credential for a server reached via the relay (Month 10). */
+  getRelayCredential(id: string): Promise<string | null>;
+  saveRelayCredential(id: string, credential: string): Promise<void>;
 }
 
-function metadata({ id, name, host, port, deviceId, plaintextConfirmedHost }: Workspace): Workspace {
+function metadata({ id, name, host, port, deviceId, plaintextConfirmedHost, relay }: Workspace): Workspace {
   return {
     id, name: name.trim(), host, port, deviceId,
     ...(plaintextConfirmedHost === host ? { plaintextConfirmedHost } : {}),
+    ...(relay ? { relay: { url: relay.url, serverId: relay.serverId } } : {}),
   };
 }
 
@@ -100,6 +105,10 @@ function buildWorkspaceStore(getStorage: () => Storage) {
     }),
 
     getCredentials: id => run(() => getStorage().getCredentials(id)),
+    getRelayCredential: id => run(async () => (await getStorage().getRelayCredential?.(id)) ?? null),
+    saveRelayCredential: (id, credential) => run(async () => {
+      await getStorage().saveRelayCredential?.(id, credential);
+    }),
   }));
 }
 

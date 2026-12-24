@@ -341,6 +341,37 @@ slack
     finish(await slackDisconnect(options));
   });
 
+// `vigyl relay ...` — reach this machine from any network through the hosted
+// relay (Month 10). Frames through it are end-to-end encrypted.
+const relayCommand = program
+  .command('relay')
+  .description('Reach this server from the app on any network, through the end-to-end encrypted relay');
+
+relayCommand
+  .command('status')
+  .description('Show whether the relay is on, connected, and this server id on it')
+  .action(async () => {
+    const { relayStatus } = await import('./commands/relay');
+    finish(relayStatus());
+  });
+
+relayCommand
+  .command('enable')
+  .description('Turn the relay on in vigyl.config.json (default wss://relay.vigyl.dev)')
+  .argument('[url]', 'the relay origin, wss:// only (ws:// only to 127.0.0.1)')
+  .action(async (url?: string) => {
+    const { relayEnable } = await import('./commands/relay');
+    finish(relayEnable(url));
+  });
+
+relayCommand
+  .command('disable')
+  .description('Turn the relay off in vigyl.config.json')
+  .action(async () => {
+    const { relayDisable } = await import('./commands/relay');
+    finish(relayDisable());
+  });
+
 // `vigyl webhook ...` — incoming webhooks (Zapier, n8n, Make). The secret is
 // shown once by create; listing is CLI-only, never over HTTP.
 const webhook = program

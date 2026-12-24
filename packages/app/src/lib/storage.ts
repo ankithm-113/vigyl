@@ -17,9 +17,56 @@ export interface Workspace {
    * Only kept while it equals host; editing the server clears it.
    */
   plaintextConfirmedHost?: string;
+  /**
+   * Month 10: reach this server through the relay instead of host:port. The
+   * connection is then end-to-end encrypted (e2e.ts); the relay's client
+   * credential lives in SecureStore beside the device secret.
+   */
+  relay?: RelayEndpoint;
+}
+
+export interface RelayEndpoint {
+  /** The relay's origin, e.g. wss://relay.vigyl.dev. */
+  url: string;
+  /** This server's id on the relay (`vigyl relay status`). */
+  serverId: string;
+}
+
+const RELAY_SERVER_ID = new RegExp('^[A-Za-z0-9_-]{8,64}$');
+const RELAY_CREDENTIAL = new RegExp('^[A-Za-z0-9_-]{16,2048}[.][A-Za-z0-9_-]{16,256}$');
+
+/**
+ * A relay origin: wss:// only, or ws://127.0.0.1 (a relay on this machine,
+ * for tests). The same rule as the daemon's relay.url.
+ */
+export function validateRelayEndpoint(relay: unknown): RelayEndpoint {
+  if (typeof relay !== 'object' || relay === null) throw new Error('Invalid relay');
+  const { url, serverId } = relay as RelayEndpoint;
+  if (typeof serverId !== 'string' || !RELAY_SERVER_ID.test(serverId)) throw new Error('Invalid relay server id');
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('Relay URL must be a wss:// address');
+  }
+  const local = parsed.protocol === 'ws:' && parsed.hostname === '127.0.0.1';
+  if ((parsed.protocol !== 'wss:' && !local) || parsed.username || parsed.password || parsed.search || parsed.hash ||
+      (parsed.pathname !== '/' && parsed.pathname !== '')) {
+    throw new Error('Relay URL must be a wss:// address with no path');
+  }
+  return { url: parsed.origin, serverId };
+}
+
+export function isRelayCredential(value: unknown): value is string {
+  return typeof value === 'string' && RELAY_CREDENTIAL.test(value);
 }
 
 export const WORKSPACES_KEY = 'vigyl.workspaces';
+
+function relayCredentialKey(id: string): string {
+  secretKey(id);
+  return 'vigyl.relaycred.' + id;
+}
 
 function secretKey(id: string): string {
   if (typeof id !== 'string' || !id || /[^A-Za-z0-9._-]/.test(id)) {
@@ -44,7 +91,7 @@ function validateWorkspace(value: unknown): Workspace {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Invalid workspace');
   }
-  const { id, name, host, port, deviceId, plaintextConfirmedHost } = value as Workspace;
+  const { id, name, host, port, deviceId, plaintextConfirmedHost, relay } = value as Workspace;
   secretKey(id);
   validateEndpoint(host, port);
   if (typeof name !== 'string' || !name.trim()) throw new Error('Workspace name is required');
@@ -55,6 +102,7 @@ function validateWorkspace(value: unknown): Workspace {
   return {
     id, name: name.trim(), host, port, deviceId,
     ...(plaintextConfirmedHost === host ? { plaintextConfirmedHost } : {}),
+    ...(relay === undefined ? {} : { relay: validateRelayEndpoint(relay) }),
   };
 }
 
@@ -129,6 +177,7 @@ export class WorkspaceStorage {
       const key = secretKey(id);
       const list = await this.readList();
       await this.store.deleteItemAsync(key);
+      await this.store.deleteItemAsync(relayCredentialKey(id));
       await this.store.setItemAsync(WORKSPACES_KEY, JSON.stringify(list.filter(entry => entry.id !== id)));
     });
   }
@@ -145,6 +194,21 @@ export class WorkspaceStorage {
       if (entry.host !== host) throw new Error('Server changed; confirm again');
       list[index] = { ...entry, plaintextConfirmedHost: host };
       await this.store.setItemAsync(WORKSPACES_KEY, JSON.stringify(list));
+    });
+  }
+
+  /** The relay client credential the daemon handed this device (`/relay`). */
+  saveRelayCredential(id: string, credential: string): Promise<void> {
+    return this.run(async () => {
+      if (!isRelayCredential(credential)) throw new Error('Invalid relay credential');
+      await this.store.setItemAsync(relayCredentialKey(id), credential);
+    });
+  }
+
+  getRelayCredential(id: string): Promise<string | null> {
+    return this.run(async () => {
+      const value = await this.store.getItemAsync(relayCredentialKey(id));
+      return isRelayCredential(value) ? value : null;
     });
   }
 
