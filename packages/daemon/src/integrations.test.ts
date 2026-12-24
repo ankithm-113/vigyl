@@ -73,7 +73,8 @@ describe('IntegrationHealthStore', () => {
     store.record('github', { ok: true }, new Date('2026-12-24T10:06:00Z'));
 
     const file = path.join(workspace, '.vigyl', 'integrations.json');
-    assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+    // Windows has no POSIX modes (it reports 0o666), as in the other tests.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(file).mode & 0o777, 0o600);
     assert.ok(!fs.readFileSync(file, 'utf8').includes(SECRET));
     const records = store.read();
     assert.equal(records.vercel?.lastSuccess, '2026-12-24T10:00:00.000Z');
