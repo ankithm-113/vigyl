@@ -111,6 +111,16 @@ describe('live: billing limit over the WebSocket server', () => {
     assert.deepEqual(reached, []);
   });
 
+  it('/billing carries the MSP client branding as an optional field (Month 16)', async () => {
+    const branding = { display_name: 'Acme Ops', accent_color: '#ff6600' };
+    const device = await addDevice(workspace);
+    server = new VigylWebSocketServer({ ...daemon(true), billingStatus: () => ({ ...STATUS, plan: 'team', branding }) } as never,
+      { workspaceRoot: workspace, port: 0 });
+    const got = await frames(await server.start(), device, '/billing');
+    assert.deepEqual(got[0]?.payload['data'], { status: 'billing', ...STATUS, plan: 'team', branding });
+    assert.deepEqual(reached, []);
+  });
+
   it('/billing is refused when the daemon offers no status', async () => {
     const { port, device } = await start(false);
     const got = await frames(port, device, '/billing');

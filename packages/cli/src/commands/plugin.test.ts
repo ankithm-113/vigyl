@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test
 import { VigylConfigSchema, sha512Integrity, type NpmRunner, type VigylConfig } from '@vigylx/daemon';
 import {
   bundledRegistryPath,
+  pluginBuy,
   pluginDisable,
   pluginEnable,
   pluginInfo,
@@ -14,6 +15,7 @@ import {
   pluginRemove,
   pluginSearch,
 } from './plugin';
+import type { PluginBilling } from './plugin';
 
 const LF = String.fromCharCode(10);
 const INTEGRITY = sha512Integrity('demo tarball');
@@ -238,5 +240,111 @@ describe('vigyl plugin search / info', () => {
     output(t);
     assert.ok(fs.existsSync(bundledRegistryPath()), bundledRegistryPath());
     assert.equal(pluginSearch(undefined, { registry: bundledRegistryPath() }), 0);
+  });
+});
+
+// Month 16: paid plugins. The install asks the billing server, through the
+// licence, whether this plugin was bought; the integrity check still decides
+// what may be installed, bought or not.
+describe('paid plugins', () => {
+  const PAID = { ...ENTRY, price_cents: 1500, stripe_price: 'price_demo', author: 'alice' };
+
+  function paidRegistry(entry: object = PAID): void {
+    fs.writeFileSync(registryPath, JSON.stringify({ version: 1, plugins: [entry] }));
+  }
+
+  function billing(state: 'valid' | 'invalid' | 'unavailable' | 'malformed' | 'none', bought: string[],
+      checkout: Awaited<ReturnType<PluginBilling['pluginCheckout']>> = { ok: true, url: 'https://checkout.example.test/s' }) {
+    const asked: string[] = [];
+    const fake: PluginBilling = {
+      refresh: async () => { asked.push('refresh'); return state; },
+      purchasedPlugins: () => bought,
+      pluginCheckout: async (name) => { asked.push('checkout ' + name); return checkout; },
+    };
+    return { asked, factory: () => fake };
+  }
+
+  it('refuses a paid plugin the licence has not bought, says how to buy, and runs nothing', async (t) => {
+    paidRegistry();
+    const out = output(t);
+    const calls: NpmCall[] = [];
+    const fake = billing('valid', ['other-plugin']);
+    const code = await pluginInstall('demo', options({ npm: fakeNpm(calls), yes: true, billing: fake.factory }));
+    assert.equal(code, 1);
+    assert.deepEqual(fake.asked, ['refresh']);
+    assert.match(out(), /paid plugin [(][$]15[.]00[)]/);
+    assert.match(out(), /vigyl plugin buy demo/);
+    assert.equal(calls.length, 0);
+    assert.equal(servers().length, 1);
+  });
+
+  it('refuses when the purchase cannot be confirmed, or no licence is active', async (t) => {
+    paidRegistry();
+    const out = output(t);
+    for (const state of ['unavailable', 'malformed'] as const) {
+      const calls: NpmCall[] = [];
+      assert.equal(await pluginInstall('demo', options({ npm: fakeNpm(calls), yes: true, billing: billing(state, ['demo']).factory })), 1);
+      assert.equal(calls.length, 0);
+    }
+    assert.match(out(), /could not confirm the purchase/);
+    assert.equal(await pluginInstall('demo', options({ npm: fakeNpm([]), yes: true, billing: billing('none', []).factory })), 1);
+    assert.match(out(), /vigyl license activate/);
+    assert.equal(servers().length, 1);
+  });
+
+  it('installs a bought plugin, showing its price and the author share', async (t) => {
+    paidRegistry();
+    const out = output(t);
+    const calls: NpmCall[] = [];
+    const code = await pluginInstall('demo', options({ npm: fakeNpm(calls), yes: true, billing: billing('valid', ['demo']).factory }));
+    assert.equal(code, 0, out());
+    assert.equal(calls.length, 1);
+    assert.match(out(), /Price: +[$]15[.]00 once, per licence [(]80% to alice[)]/);
+    assert.equal(servers().find((server) => server['name'] === 'demo')?.['enabled'], false);
+  });
+
+  it('a forged entry with the wrong checksum is still refused, bought or not', async (t) => {
+    paidRegistry();
+    const out = output(t);
+    const code = await pluginInstall('demo', options({ npm: fakeNpm([], sha512Integrity('tampered')), yes: true,
+      billing: billing('valid', ['demo']).factory }));
+    assert.equal(code, 1);
+    assert.match(out(), /does not match the registry/);
+    assert.equal(fs.existsSync(pluginPath()), false);
+    assert.equal(servers().length, 1);
+  });
+
+  it('a free plugin never asks billing', async (t) => {
+    output(t);
+    const code = await pluginInstall('demo', options({ npm: fakeNpm([]), yes: true,
+      billing: () => { throw new Error('billing asked for a free plugin'); } }));
+    assert.equal(code, 0);
+  });
+
+  it('the registry refuses half a sale: a price without a price id or author, or a share outside 0..1', async (t) => {
+    const out = output(t);
+    for (const entry of [{ ...ENTRY, price_cents: 1500 }, { ...ENTRY, stripe_price: 'price_demo', author: 'alice' },
+      { ...PAID, author_payout_share: 1.5 }, { ...PAID, author_payout_share: -0.2 }, { ...PAID, price_cents: 0 }]) {
+      paidRegistry(entry);
+      assert.equal(await pluginInstall('demo', options({ npm: fakeNpm([]), yes: true, billing: billing('valid', ['demo']).factory })), 1);
+    }
+    assert.match(out(), /not valid/);
+    assert.equal(servers().length, 1);
+  });
+
+  it('buy prints the Checkout link from the billing server; a free plugin needs no purchase', async (t) => {
+    paidRegistry();
+    const out = output(t);
+    const fake = billing('valid', []);
+    assert.equal(await pluginBuy('demo', options({ billing: fake.factory })), 0);
+    assert.deepEqual(fake.asked, ['checkout demo']);
+    assert.match(out(), /https:[/][/]checkout[.]example[.]test[/]s/);
+    assert.match(out(), /vigyl plugin install demo/);
+    const refused = billing('valid', [], { ok: false, message: 'This licence has already bought demo.' });
+    assert.equal(await pluginBuy('demo', options({ billing: refused.factory })), 1);
+    assert.match(out(), /already bought/);
+    paidRegistry(ENTRY);
+    assert.equal(await pluginBuy('demo', options({ billing: () => { throw new Error('asked'); } })), 0);
+    assert.match(out(), /demo is free/);
   });
 });
