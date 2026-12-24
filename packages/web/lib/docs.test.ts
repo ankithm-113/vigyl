@@ -9,7 +9,8 @@ const topics = {
   configuration: ['config-file', 'environment'],
   agents: ['overview', 'supervisor', 'monitor', 'mcp-hub'],
   integrations: ['slack', 'datadog', 'pagerduty', 'github', 'firebase', 'database'],
-  features: ['self-healing', 'approvals', 'dashboard', 'desktop', 'webhooks', 'teams', 'saml', 'plans-and-licences'],
+  features: ['self-healing', 'approvals', 'dashboard', 'desktop', 'webhooks', 'teams', 'saml', 'audit-log', 'plans-and-licences'],
+  automation: ['rest-api', 'plugins', 'custom-agents'],
   reference: ['cli', 'troubleshooting'],
 };
 
@@ -56,7 +57,7 @@ test('search finds headings, prose, code and reference rows with anchored result
 });
 
 test('every documented vigyl command exists in CLI help and the reference covers them all', () => {
-  const allowed = new Set('init doctor start stop status logs dashboard device license team slack webhook slm analyze oncall saml help'.split(' '));
+  const allowed = new Set('init doctor start stop status logs dashboard device license team slack webhook slm analyze oncall saml agent audit api-key api plugin help'.split(' '));
   const documented = new Set<string>();
   for (const page of pages) {
     for (const match of JSON.stringify(page).matchAll(/(^|[^a-zA-Z0-9])vigyl +([a-zA-Z0-9_-]+)/g)) {
@@ -105,4 +106,21 @@ test('the Month 8 pages state the desktop, SAML and platform limits', () => {
   for (const term of ['no wsl', 'pwsh', 'powershell 5.1', 'not a service', 'install.ps1']) assert.ok(doc('windows').includes(term), term);
   for (const term of ['not been through these steps', 'npm rebuild -g node-pty', '64-bit raspberry pi os']) assert.ok(doc('arm').includes(term), term);
   assert.ok(doc('cli').includes('vigyl doctor --pty'));
+});
+
+test('the Month 9 and 10 pages state the API, plugin, agent and audit limits', () => {
+  const doc = (slug: string) => JSON.stringify(pages.find(page => page.slug === slug)).toLowerCase();
+  for (const term of ['off by default', '127.0.0.1 port 8475', 'can never approve', 'there is no approve endpoint', 'authorization: bearer <your-api-key>', 'too many requests', 'no cors header']) {
+    assert.ok(doc('rest-api').includes(term), term);
+  }
+  assert.doesNotMatch(doc('rest-api'), /vgk_[a-z0-9_-]{8,}/);
+  for (const term of ['--ignore-scripts', 'type yes', 'integrity', 'installs disabled', 'readonlyhint is ignored', 'trust_tools', 'never sees openai_api_key']) {
+    assert.ok(doc('plugins').includes(term), term);
+  }
+  for (const term of ['/agent <name> <request>', 'cannot skip an approval', 'no requireapproval', 'no flag that approves in advance']) {
+    assert.ok(doc('custom-agents').includes(term), term);
+  }
+  for (const term of ['always on', 'hash of the one before it', 'never a key', 'retention_days', 'exits 1', 'monitor.anomaly is off by default']) {
+    assert.ok(doc('audit-log').includes(term), term);
+  }
 });
