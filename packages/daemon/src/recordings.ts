@@ -720,14 +720,14 @@ export class RecordingStore implements CommandRecorder {
     };
   }
 
-  /** Newest first. */
+  /** Newest first: by start time (ids only resolve to the second). */
   list(): RecordingMeta[] {
     const out: RecordingMeta[] = [];
-    for (const id of this.ids().reverse()) {
+    for (const id of this.ids()) {
       const meta = this.get(id);
       if (meta !== undefined) out.push(meta);
     }
-    return out;
+    return out.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt) || b.id.localeCompare(a.id));
   }
 
   read(id: string): CastData | undefined {
@@ -757,6 +757,7 @@ export class RecordingStore implements CommandRecorder {
     const removed: string[] = [];
     const cutoff = this.now() - this.settings.retention_days * DAY_MS;
     const sizes = new Map<string, number>();
+    const written = new Map<string, number>();
     for (const id of this.ids()) {
       if (this.active.has(id)) {
         sizes.set(id, this.sizeOf(id));
@@ -773,11 +774,13 @@ export class RecordingStore implements CommandRecorder {
         removed.push(id);
       } else {
         sizes.set(id, this.sizeOf(id));
+        written.set(id, mtime);
       }
     }
     const limit = this.settings.max_mb * MB;
     let total = [...sizes.values()].reduce((sum, size) => sum + size, 0);
-    for (const id of [...sizes.keys()].sort()) {
+    const oldestFirst = [...sizes.keys()].sort((a, b) => (written.get(a) ?? 0) - (written.get(b) ?? 0) || a.localeCompare(b));
+    for (const id of oldestFirst) {
       if (total <= limit) break;
       if (this.active.has(id)) continue;
       total -= sizes.get(id) ?? 0;
