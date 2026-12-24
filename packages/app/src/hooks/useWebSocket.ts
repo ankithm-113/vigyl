@@ -57,7 +57,12 @@ function attempt(action: () => string | undefined): boolean {
  * the controller; HomeScreen keeps the bar disabled then, so this only guards
  * the gap between a drop and the next render.
  */
-export type AppActions = HomeActions & MetricsActions & ServerInfoActions & OnCallActions & { team: TeamActions; billing: BillingActions };
+export type AppActions = HomeActions & MetricsActions & ServerInfoActions & OnCallActions & {
+  team: TeamActions;
+  billing: BillingActions;
+  /** Read-only refresh for the status notification. False when not connected. */
+  refreshAlerts: () => boolean;
+};
 
 export function useWebSocket(createController: () => ConnectionController = createAppController): AppActions {
   const controller = useRef<ConnectionController | null>(null);
@@ -95,6 +100,13 @@ export function useWebSocket(createController: () => ConnectionController = crea
       },
       billing: {
         billing: () => controller.current?.billing.billing() ?? notConnected(),
+      },
+      refreshAlerts: () => {
+        try {
+          return controller.current?.refreshAlerts() ?? false;
+        } catch {
+          return false;
+        }
       },
     }),
     [],

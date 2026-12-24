@@ -1,16 +1,18 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { View, TextInput, Pressable, Text, StyleSheet } from 'react-native';
 
 type Props = {
   /** Return false when the command was not accepted: the text is kept. */
   onSend: (text: string) => boolean | void;
   disabled?: boolean;
+  /** Drawn between the input and send (the push-to-talk button). */
+  accessory?: ReactNode;
 } & (
   | { value: string; onChangeText: (text: string) => void }
   | { value?: never; onChangeText?: never }
 );
 
-export function CommandBar({ onSend, disabled = false, value, onChangeText }: Props) {
+export function CommandBar({ onSend, disabled = false, value, onChangeText, accessory }: Props) {
   const [draft, setDraft] = useState('');
   const text = value ?? draft;
   const setText = onChangeText ?? setDraft;
@@ -41,6 +43,7 @@ export function CommandBar({ onSend, disabled = false, value, onChangeText }: Pr
           editable={!disabled}
           accessibilityState={{ disabled }}
         />
+        {accessory}
         <Pressable
           style={[styles.sendButton, disabled && styles.sendButtonDisabled]}
           accessibilityRole="button"

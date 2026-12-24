@@ -44,7 +44,37 @@
         }
       ],
       "expo-font",
-      "expo-system-ui"
+      "expo-system-ui",
+      [
+        "expo-speech-recognition",
+        {
+          "microphonePermission": "Vigyl turns your speech into text on this phone to fill the command box. No audio is stored or sent.",
+          "speechRecognitionPermission": "Vigyl turns your speech into text on this phone to fill the command box. No audio is stored or sent.",
+          "androidSpeechServicePackages": [
+            "com.google.android.as",
+            "com.google.android.googlequicksearchbox"
+          ]
+        }
+      ],
+      [
+        "react-native-android-widget",
+        {
+          "widgets": [
+            {
+              "name": "VigylStatus",
+              "label": "Vigyl status",
+              "description": "Server health and deploys. Tap to open Vigyl.",
+              "minWidth": "180dp",
+              "minHeight": "110dp",
+              "targetCellWidth": 3,
+              "targetCellHeight": 2,
+              "resizeMode": "horizontal|vertical",
+              "widgetCategory": "home_screen",
+              "updatePeriodMillis": 1800000
+            }
+          ]
+        }
+      ]
     ]
   }
 }

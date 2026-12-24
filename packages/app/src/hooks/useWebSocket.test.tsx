@@ -8,7 +8,7 @@ function fakeController(): jest.Mocked<ConnectionController> {
     send: jest.fn(), approve: jest.fn(), deny: jest.fn(), dispose: jest.fn(),
     metrics: jest.fn(), serverInfo: jest.fn(), oncall: jest.fn(), addShift: jest.fn(), removeShift: jest.fn(),
     team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
-    billing: { billing: jest.fn() },
+    billing: { billing: jest.fn() }, refreshAlerts: jest.fn(() => true),
   } as jest.Mocked<ConnectionController>;
 }
 

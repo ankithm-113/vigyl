@@ -12,6 +12,10 @@ import { useWorkspaceStore } from '../stores/workspaceStore';
 import { paywallVisible, usePaywallStore } from '../stores/paywallStore';
 import { PaywallScreen } from './PaywallScreen';
 import { AlertBanner } from '../components/AlertBanner';
+import { VoiceButton } from '../components/VoiceButton';
+import { useSettingsStore } from '../stores/settingsStore';
+import { useApprovalFocusStore } from '../stores/approvalFocusStore';
+import type { SpeechApi } from '../lib/voice';
 
 /** Each returns false when the action was refused (nothing was sent). */
 export interface HomeActions {
@@ -22,7 +26,7 @@ export interface HomeActions {
 
 const EXAMPLES = ['run the tests', 'show disk usage', 'what changed on main?'];
 
-export function HomeScreen({ actions }: { actions: HomeActions }) {
+export function HomeScreen({ actions, speech }: { actions: HomeActions; speech?: () => SpeechApi | null }) {
   const [draft, setDraft] = useState('');
   const commands = useCommandStore(s => s.commands);
   const status = useConnectionStore(s => s.status);
@@ -33,7 +37,12 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
   const dismissPaywall = () => usePaywallStore.getState().dismiss();
   // The store prepends entries, so the first matching entry is the newest.
   const serverNow = useConnectionStore(s => s.serverNow);
-  const pending = workspace && commands.find(entry => entry.status === 'awaiting_approval' && entry.approval);
+  // A notification action may ask for one approval in particular (Wear OS).
+  const focus = useApprovalFocusStore();
+  const awaiting = commands.filter(entry => entry.status === 'awaiting_approval' && entry.approval);
+  const pending = workspace && (awaiting.find(entry => entry.approval?.approvalId === focus.approvalId) ?? awaiting[0]);
+  const voiceEnabled = useSettingsStore(s => s.voice);
+  const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
   // Approvals are answered over the socket. While it is down the modal hides
   // (a tap would go nowhere) and comes back on reconnect: the daemon still
   // holds the approval for this device.
@@ -119,7 +128,25 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
         </View>
       )}
 
-      <CommandBar onSend={handleSend} disabled={disabled} value={draft} onChangeText={setDraft} />
+      {voiceEnabled && voiceMessage !== null && (
+        <Text style={styles.voiceMessage} accessibilityLiveRegion="polite" testID="voice-message">{voiceMessage}</Text>
+      )}
+
+      <CommandBar
+        onSend={handleSend}
+        disabled={disabled}
+        value={draft}
+        onChangeText={setDraft}
+        accessory={voiceEnabled ? (
+          // Speech only fills the box; with an approval on screen it stays off.
+          <VoiceButton
+            onTranscript={setDraft}
+            disabled={disabled || Boolean(waiting)}
+            onMessage={setVoiceMessage}
+            {...(speech ? { getApi: speech } : {})}
+          />
+        ) : undefined}
+      />
 
       {pending && !connected && (
         <Text style={styles.held}>
@@ -133,6 +160,8 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
           approval={waiting.approval}
           request={waiting.text}
           now={serverNow}
+          confirmOnOpen={focus.confirm && focus.approvalId === waiting.approval.approvalId}
+          onConfirmOnOpen={() => focus.take(waiting.approval!.approvalId)}
           onApprove={(approvalId) => actions.approve(waiting.id, approvalId)}
           onDeny={(approvalId) => actions.deny(waiting.id, approvalId)}
         />
@@ -167,6 +196,7 @@ const styles = StyleSheet.create({
     letterSpacing: 4,
   },
   workspace: { fontFamily: 'SpaceMono', fontSize: 11, color: '#888', marginTop: 4 },
+  voiceMessage: { color: '#ffd24e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, paddingHorizontal: 16, paddingBottom: 8 },
   held: { color: '#ffd24e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, paddingHorizontal: 16, paddingBottom: 8 },
   unauthorized: { color: '#ff4e4e', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18, padding: 16 },
   list: { paddingHorizontal: 16, paddingBottom: 8 },

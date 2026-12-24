@@ -57,6 +57,9 @@ export function WorkspacesScreen({ navigation }: Props) {
               <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Paywall')} style={styles.teamButton}>
                 <Text style={styles.teamText}>PLANS</Text>
               </Pressable>
+              <Pressable accessibilityRole="button" onPress={() => navigation.navigate('Settings')} style={styles.teamButton}>
+                <Text style={styles.teamText}>SETTINGS</Text>
+              </Pressable>
             </View>
           </View>
         }

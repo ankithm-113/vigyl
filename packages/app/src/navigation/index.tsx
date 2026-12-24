@@ -17,13 +17,10 @@ import { TeamScreen } from '../screens/TeamScreen';
 import { PaywallScreen } from '../screens/PaywallScreen';
 import type { BillingActions } from '../lib/billing';
 import type { TeamActions } from '../lib/teamProtocol';
+import { SettingsScreen } from '../screens/SettingsScreen';
+import { navigationRef, type RootTabParamList } from './ref';
 
-type TabParamList = {
-  Home: undefined;
-  Pipeline: undefined;
-  History: undefined;
-  Workspaces: undefined;
-};
+type TabParamList = RootTabParamList;
 
 export type WorkspacesStackParamList = {
   WorkspacesList: undefined;
@@ -32,6 +29,7 @@ export type WorkspacesStackParamList = {
   Team: undefined;
   OnCall: undefined;
   Paywall: undefined;
+  Settings: undefined;
 };
 
 export type PipelineStackParamList = {
@@ -87,6 +85,7 @@ function WorkspacesStack({ actions, team, billing }: WorkspaceActions) {
       <Stack.Screen name="Paywall" options={{ title: 'Plans' }}>
         {() => <PaywallScreen billing={billing} />}
       </Stack.Screen>
+      <Stack.Screen name="Settings" component={SettingsScreen} options={{ title: 'Settings' }} />
     </Stack.Navigator>
   );
 }
@@ -110,7 +109,7 @@ function PipelineStack({ metrics }: Partial<MetricsActions>) {
 
 export function Navigation({ actions, team, billing }: WorkspaceActions) {
   return (
-    <NavigationContainer theme={theme}>
+    <NavigationContainer ref={navigationRef} theme={theme}>
       <Tab.Navigator
         screenOptions={{
           tabBarStyle: { backgroundColor: '#000', borderTopColor: '#1a1a1a' },

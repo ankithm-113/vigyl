@@ -10,6 +10,8 @@ import { Navigation } from './src/navigation';
 import { useWebSocket } from './src/hooks/useWebSocket';
 import { useWorkspaceStore } from './src/stores/workspaceStore';
 import { notifier } from './src/lib/expoNotifications';
+import { useDeviceSurfaces } from './src/hooks/useDeviceSurfaces';
+import { useSettingsStore } from './src/stores/settingsStore';
 
 // The screens use fontFamily 'SpaceMono' throughout (guide key decision 3), so the
 // family is registered under exactly that name. The font ships inside the app bundle;
@@ -36,11 +38,14 @@ export default function App() {
   // The one connection for the whole app. Called before the font gate so the
   // hook order never changes between renders.
   const actions = useWebSocket();
+  // Month 14: widget data, the status notification and notification actions.
+  useDeviceSurfaces(actions);
 
   useEffect(() => {
     // Saved servers come from secure storage; the controller connects to the
     // active one as soon as they arrive.
     void useWorkspaceStore.getState().load();
+    void useSettingsStore.getState().load();
     // Handler and local permission only; nothing registers for remote push.
     void notifier.init();
   }, []);
