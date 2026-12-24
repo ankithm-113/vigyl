@@ -42,6 +42,11 @@ What works today:
   Grafana dashboards, alerts and Loki logs with approved annotations and
   silences ([docs/PROMETHEUS.md](docs/PROMETHEUS.md),
   [docs/GRAFANA.md](docs/GRAFANA.md)). Not yet tested against live servers.
+- **Google Cloud:** Cloud Run, GKE, Cloud Logging and Pub/Sub, with an
+  approved traffic rollback and publish ([docs/GCP.md](docs/GCP.md)).
+- **Azure:** VMs, AKS, App Service, Monitor metrics and the activity log, with
+  approved VM start, restart, stop and deallocate and web app restart
+  ([docs/AZURE.md](docs/AZURE.md)). Neither is tested against a live account yet.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,

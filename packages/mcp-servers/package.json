@@ -16,7 +16,9 @@
     "vigyl-mcp-datadog": "dist/datadog/index.js",
     "vigyl-mcp-pagerduty": "dist/pagerduty/index.js",
     "vigyl-mcp-prometheus": "dist/prometheus/index.js",
-    "vigyl-mcp-grafana": "dist/grafana/index.js"
+    "vigyl-mcp-grafana": "dist/grafana/index.js",
+    "vigyl-mcp-gcp": "dist/gcp/index.js",
+    "vigyl-mcp-azure": "dist/azure/index.js"
   },
   "files": [
     "dist",

@@ -48,7 +48,7 @@ export function parseServiceUrl(variable: string, raw: string): string {
   return url.origin + path;
 }
 
-export type Method = 'GET' | 'POST';
+export type Method = 'GET' | 'POST' | 'PATCH';
 export type Query = Record<string, string | number | boolean | undefined>;
 export type JsonApi = <T>(method: Method, path: string, query?: Query, body?: object) => Promise<T>;
 
@@ -109,6 +109,9 @@ function errorStrings(text: string): string[] {
       for (const key of ['error', 'message']) {
         if (typeof parsed[key] === 'string') out.push(parsed[key] as string);
       }
+      // Google and Azure nest it: { error: { code, message } }.
+      const nested = parsed.error as Record<string, unknown> | null | undefined;
+      if (nested && typeof nested === 'object' && typeof nested.message === 'string') out.push(nested.message);
       if (Array.isArray(parsed.errors)) {
         for (const e of parsed.errors.slice(0, 5)) if (typeof e === 'string') out.push(e);
       }

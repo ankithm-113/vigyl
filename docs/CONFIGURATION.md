@@ -733,13 +733,17 @@ email addresses or phone numbers.
 
 Prometheus (`vigyl-mcp-prometheus`) and Grafana (`vigyl-mcp-grafana`) have
 their own pages with config examples and least-privilege setup:
-[PROMETHEUS.md](PROMETHEUS.md) and [GRAFANA.md](GRAFANA.md).
+[PROMETHEUS.md](PROMETHEUS.md) and [GRAFANA.md](GRAFANA.md). So do Google
+Cloud (`vigyl-mcp-gcp`, [GCP.md](GCP.md)) and Azure (`vigyl-mcp-azure`,
+[AZURE.md](AZURE.md)).
 
 The daemon always requires approval for `vercel_redeploy`, `railway_deploy`,
 `trigger_workflow`, `create_issue`, `datadog_post_event`, `datadog_mute_monitor`,
 `pd_acknowledge_incident`, `pd_resolve_incident`, `pd_create_incident`,
-`grafana_create_annotation` and `grafana_silence_alert`, even if a server claims
-they are read-only.
+`grafana_create_annotation`, `grafana_silence_alert`, `gcp_run_update_traffic`,
+`gcp_pubsub_publish`, `az_vm_start`, `az_vm_restart`, `az_webapp_restart`,
+`az_vm_stop` and `az_vm_deallocate`, even if a server claims they are
+read-only.
 Other tools that declare themselves destructive or do not declare themselves
 read-only also require approval. These integrations do not take action merely
 by being configured.

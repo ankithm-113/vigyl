@@ -19,6 +19,13 @@ const WRITES = [
   'pd_create_incident',
   'grafana_create_annotation',
   'grafana_silence_alert',
+  'gcp_run_update_traffic',
+  'gcp_pubsub_publish',
+  'az_vm_start',
+  'az_vm_restart',
+  'az_webapp_restart',
+  'az_vm_deallocate',
+  'az_vm_stop',
 ];
 
 const READS = [
