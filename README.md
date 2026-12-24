@@ -62,6 +62,11 @@ What works today:
   and comments. Not yet tested with real accounts. Setup and least-privilege
   tokens: [GitLab](docs/MCP-GITLAB.md), [Jenkins](docs/MCP-JENKINS.md),
   [CircleCI](docs/MCP-CIRCLECI.md), [Azure DevOps](docs/MCP-AZURE-DEVOPS.md).
+- **Google Cloud:** Cloud Run, GKE, Cloud Logging and Pub/Sub, with an
+  approved traffic rollback and publish ([docs/GCP.md](docs/GCP.md)).
+- **Azure:** VMs, AKS, App Service, Monitor metrics and the activity log, with
+  approved VM start, restart, stop and deallocate and web app restart
+  ([docs/AZURE.md](docs/AZURE.md)). Neither is tested against a live account yet.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,

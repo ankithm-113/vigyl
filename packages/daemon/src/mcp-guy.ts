@@ -142,6 +142,14 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'circleci_rerun_failed',
   'azdo_run_pipeline',
   'azdo_create_work_item',
+  // Month 12: GCP traffic rollback and publish; Azure VM and web app actions.
+  'gcp_run_update_traffic',
+  'gcp_pubsub_publish',
+  'az_vm_start',
+  'az_vm_restart',
+  'az_webapp_restart',
+  'az_vm_deallocate',
+  'az_vm_stop',
 ]);
 
 export interface ToolGateVerdict {

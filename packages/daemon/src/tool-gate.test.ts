@@ -46,6 +46,13 @@ const WRITES = [
   'circleci_rerun_failed',
   'azdo_run_pipeline',
   'azdo_create_work_item',
+  'gcp_run_update_traffic',
+  'gcp_pubsub_publish',
+  'az_vm_start',
+  'az_vm_restart',
+  'az_webapp_restart',
+  'az_vm_deallocate',
+  'az_vm_stop',
 ];
 
 const READS = [

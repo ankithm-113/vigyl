@@ -733,7 +733,9 @@ email addresses or phone numbers.
 
 Prometheus (`vigyl-mcp-prometheus`) and Grafana (`vigyl-mcp-grafana`) have
 their own pages with config examples and least-privilege setup:
-[PROMETHEUS.md](PROMETHEUS.md) and [GRAFANA.md](GRAFANA.md).
+[PROMETHEUS.md](PROMETHEUS.md) and [GRAFANA.md](GRAFANA.md). So do Google
+Cloud (`vigyl-mcp-gcp`, [GCP.md](GCP.md)) and Azure (`vigyl-mcp-azure`,
+[AZURE.md](AZURE.md)).
 
 The daemon always requires approval for `vercel_redeploy`, `railway_deploy`,
 `trigger_workflow`, `create_issue`, `datadog_post_event`, `datadog_mute_monitor`,
@@ -747,6 +749,10 @@ The CI servers' write tools are on the same list: `gitlab_retry_pipeline`,
 `circleci_rerun_failed`, `azdo_run_pipeline` and `azdo_create_work_item`. Their
 setup is in [MCP-GITLAB.md](MCP-GITLAB.md), [MCP-JENKINS.md](MCP-JENKINS.md),
 [MCP-CIRCLECI.md](MCP-CIRCLECI.md) and [MCP-AZURE-DEVOPS.md](MCP-AZURE-DEVOPS.md).
+`grafana_create_annotation`, `grafana_silence_alert`, `gcp_run_update_traffic`,
+`gcp_pubsub_publish`, `az_vm_start`, `az_vm_restart`, `az_webapp_restart`,
+`az_vm_stop` and `az_vm_deallocate`, even if a server claims they are
+read-only.
 Other tools that declare themselves destructive or do not declare themselves
 read-only also require approval. These integrations do not take action merely
 by being configured.
