@@ -331,6 +331,38 @@ export const AuditConfigSchema = z
 
 export type AuditConfig = z.infer<typeof AuditConfigSchema>;
 
+/** A Kubernetes DNS label: lowercase letters, digits and hyphens, 1-63, no hyphen at either end. */
+const K8S_LABEL = new RegExp('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$');
+
+/**
+ * Kubernetes self-heal playbooks (Month 11, feature 10). `/k8s heal` works
+ * whenever the Kubernetes MCP server is connected; this section only turns on
+ * the monitor hook, which reads pods in `namespaces` on the health interval
+ * and asks a person before starting a playbook. Off by default.
+ */
+export const KubernetesConfigSchema = z
+  .object({
+    playbooks: z
+      .object({
+        enabled: z.boolean().default(false),
+        namespaces: z
+          .array(z.string().regex(K8S_LABEL, 'must be a Kubernetes namespace name'))
+          .max(20, 'at most 20 namespaces')
+          .default([]),
+        /** How much the OOMKilled playbook proposes to raise a memory limit. */
+        memory_increase_percent: z.number().int().min(1).max(100).default(25),
+      })
+      .strict()
+      .refine((p) => !p.enabled || p.namespaces.length > 0, {
+        error: 'needs at least one namespace when enabled',
+        path: ['namespaces'],
+      })
+      .prefault({}),
+  })
+  .strict();
+
+export type KubernetesConfig = z.infer<typeof KubernetesConfigSchema>;
+
 /** Printable text only: no control characters, line separators or lone surrogates. */
 function isPrintableText(value: string): boolean {
   for (const char of value) {
@@ -341,6 +373,31 @@ function isPrintableText(value: string): boolean {
   }
   return true;
 }
+
+/**
+ * Deploy watch (Month 11, feature 9): after a deploy, watch health for
+ * `minutes` and propose a rollback (never run one) when the error rate reaches
+ * `ratio` times the pre-deploy baseline or a healthy probe fails twice. Off by
+ * default. `error_rate` is optional: a Prometheus or Datadog query, read
+ * through that MCP server.
+ */
+export const DeployWatchConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    minutes: z.number().int().min(1).max(60).default(5),
+    ratio: z.number().min(1.5).max(100).default(3),
+    interval_seconds: z.number().int().min(5).max(300).default(30),
+    error_rate: z
+      .object({
+        source: z.enum(['prometheus', 'datadog']),
+        query: z.string().min(1).max(500).refine(isPrintableText, 'must be printable text'),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+export type DeployWatchConfig = z.infer<typeof DeployWatchConfigSchema>;
 
 /**
  * One Datadog metric for the app's metrics widget (Month 7). The name and
@@ -765,6 +822,11 @@ export const VigylConfigSchema = z
       .prefault({}),
 
     audit: AuditConfigSchema.prefault({}),
+
+    /** Month 11: optional, so a config written by hand keeps working; read with defaults. */
+    kubernetes: KubernetesConfigSchema.optional(),
+
+    deploy_watch: DeployWatchConfigSchema.optional(),
 
     daemon: z
       .object({

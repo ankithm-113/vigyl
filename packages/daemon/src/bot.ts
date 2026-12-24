@@ -652,6 +652,7 @@ export class TelegramInterface {
     this.installLogsCommand();
     this.installAnalyzeCommand();
     this.installAgentCommand();
+    this.installK8sCommand();
     this.installApprovalButtons();
     this.installNaturalLanguage();
     this.installErrorHandler();
@@ -864,6 +865,24 @@ export class TelegramInterface {
       const presenter = new ProgressPresenter(ctx);
       try {
         const result = await this.daemon.handleCommand(`/agent ${ctx.match.trim()}`, (line) => presenter.push(line), {
+          owner: ctx.chat.id,
+        });
+        await this.send(ctx, result);
+      } catch (err) {
+        await this.reportUnexpected(ctx, err);
+      } finally {
+        presenter.dispose();
+      }
+    });
+  }
+
+  /** /k8s heal <namespace> [deployment] (Month 11): routed through handleCommand like /agent. */
+  private installK8sCommand(): void {
+    this.bot.command('k8s', async (ctx) => {
+      await ctx.replyWithChatAction('typing').catch(() => undefined);
+      const presenter = new ProgressPresenter(ctx);
+      try {
+        const result = await this.daemon.handleCommand(`/k8s ${ctx.match.trim()}`, (line) => presenter.push(line), {
           owner: ctx.chat.id,
         });
         await this.send(ctx, result);
@@ -1182,6 +1201,7 @@ const HELP = `<b>Vigyl command reference</b>
 /logs &lt;id&gt; — a specific command
 /analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
 /agent &lt;name&gt; &lt;request&gt; — ask one of your custom agents (vigyl agent list)
+/k8s heal &lt;namespace&gt; [deployment] — run a Kubernetes playbook (changes ask first)
 
 Anything destructive shows Approve / Deny buttons.
 If a build fails, I will try to fix it and run it again.`;

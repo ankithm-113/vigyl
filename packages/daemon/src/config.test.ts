@@ -15,6 +15,8 @@ import {
   resetConfig,
   getDefaultConfig,
   resolveLlm,
+  DeployWatchConfigSchema,
+  KubernetesConfigSchema,
 } from './config';
 import { getLogLevel, setLogLevel } from './logger';
 
@@ -761,5 +763,56 @@ describe('relay config (Month 10)', () => {
 
   it('is in the init skeleton, off', () => {
     assert.deepEqual(getDefaultConfig(tmpDir)['relay'], { enabled: false, url: '' });
+  });
+});
+
+describe('kubernetes and deploy_watch (Month 11)', () => {
+  it('leaves both off when the file does not mention them', () => {
+    write(validConfig());
+    const config = loadConfig(configPath);
+    assert.equal(config.kubernetes, undefined);
+    assert.equal(config.deploy_watch, undefined);
+    assert.equal(KubernetesConfigSchema.parse({}).playbooks.enabled, false);
+    assert.deepEqual(KubernetesConfigSchema.parse({}).playbooks.namespaces, []);
+    assert.equal(KubernetesConfigSchema.parse({}).playbooks.memory_increase_percent, 25);
+    assert.equal(DeployWatchConfigSchema.parse({}).enabled, false);
+  });
+
+  it('reads the playbook monitor hook and the deploy watch', () => {
+    write({
+      ...validConfig(),
+      kubernetes: { playbooks: { enabled: true, namespaces: ['prod', 'staging-2'] } },
+      deploy_watch: { enabled: true, minutes: 10, ratio: 2.5, error_rate: { source: 'prometheus', query: 'sum(rate(http_errors[5m]))' } },
+    });
+    const config = loadConfig(configPath);
+    assert.deepEqual(config.kubernetes?.playbooks.namespaces, ['prod', 'staging-2']);
+    assert.equal(config.deploy_watch?.minutes, 10);
+    assert.equal(config.deploy_watch?.ratio, 2.5);
+    assert.equal(config.deploy_watch?.interval_seconds, 30);
+    assert.equal(config.deploy_watch?.error_rate?.source, 'prometheus');
+  });
+
+  it('needs a namespace when the hook is on, and only real namespace names', () => {
+    for (const playbooks of [{ enabled: true }, { enabled: true, namespaces: ['Prod'] }, { namespaces: ['-x'] }, { memory_increase_percent: 101 }]) {
+      resetConfig();
+      write({ ...validConfig(), kubernetes: { playbooks } });
+      assert.throws(() => loadConfig(configPath), ConfigError, JSON.stringify(playbooks));
+    }
+  });
+
+  it('has no switch that rolls back or heals on its own', () => {
+    for (const extra of [{ deploy_watch: { auto_rollback: true } }, { kubernetes: { playbooks: { auto_approve: true } } }, { kubernetes: { auto: true } }]) {
+      resetConfig();
+      write({ ...validConfig(), ...extra });
+      assert.throws(() => loadConfig(configPath), /Unrecognized key/);
+    }
+  });
+
+  it('refuses a ratio under 1.5 and a window over an hour', () => {
+    for (const deploy_watch of [{ ratio: 1 }, { minutes: 61 }, { interval_seconds: 1 }, { error_rate: { source: 'grafana', query: 'x' } }]) {
+      resetConfig();
+      write({ ...validConfig(), deploy_watch });
+      assert.throws(() => loadConfig(configPath), ConfigError, JSON.stringify(deploy_watch));
+    }
   });
 });

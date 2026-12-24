@@ -327,7 +327,34 @@ export {
   type AnalyzeOptions,
   type RejectedResult,
   type SelfHealEvent,
+  type DaemonProposal,
 } from './daemon';
+
+export {
+  K8S_PLAYBOOKS,
+  K8S_USAGE,
+  NEVER_FROM_PLAYBOOK,
+  PLAYBOOK_START_TOOL,
+  PlaybookRunner,
+  matchPlaybook,
+  parseK8sCommand,
+  parsePods,
+  type PodEvidence,
+  type Playbook,
+  type PlannedStep,
+} from './k8s-playbooks';
+
+export {
+  DEPLOY_TOOLS,
+  DeployWatch,
+  isDeployCommand,
+  planRollback,
+  type DeployEvent,
+  type HealthReading,
+  type HealthSource,
+  type RegressionNotice,
+  type RollbackPlan,
+} from './deploy-watch';
 
 export {
   HARD_MAX_RETRIES,
