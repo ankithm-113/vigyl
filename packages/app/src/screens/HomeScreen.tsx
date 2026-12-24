@@ -16,17 +16,31 @@ import { VoiceButton } from '../components/VoiceButton';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useApprovalFocusStore } from '../stores/approvalFocusStore';
 import type { SpeechApi } from '../lib/voice';
+import { QueuePanel } from '../components/QueuePanel';
+import { IncidentBanner } from '../components/IncidentBanner';
 
 /** Each returns false when the action was refused (nothing was sent). */
 export interface HomeActions {
   send(text: string): boolean | void;
   approve(entryId: string, approvalId: string): boolean | void;
   deny(entryId: string, approvalId: string): boolean | void;
+  /**
+   * Part 2 (feature 67): keep a command typed with no connection for later.
+   * Without it the bar stays off while disconnected, as before.
+   */
+  queue?(workspaceId: string, text: string): { ok: true } | { ok: false; message: string };
+  /** Part 2 (feature 71): the full output behind a summarized result. */
+  fullLogs?(entryId: string): Promise<boolean>;
 }
 
 const EXAMPLES = ['run the tests', 'show disk usage', 'what changed on main?'];
 
-export function HomeScreen({ actions, speech }: { actions: HomeActions; speech?: () => SpeechApi | null }) {
+export function HomeScreen({ actions, speech, openIncident }: {
+  actions: HomeActions;
+  speech?: () => SpeechApi | null;
+  /** Part 2 (feature 72): enter incident mode from the banner. */
+  openIncident?: () => void;
+}) {
   const [draft, setDraft] = useState('');
   const commands = useCommandStore(s => s.commands);
   const status = useConnectionStore(s => s.status);
@@ -47,10 +61,21 @@ export function HomeScreen({ actions, speech }: { actions: HomeActions; speech?:
   // (a tap would go nowhere) and comes back on reconnect: the daemon still
   // holds the approval for this device.
   const waiting = connected ? pending : undefined;
-  const disabled = !connected || !workspace;
+  // Offline, a command is queued (part 2) unless the server refused this
+  // device or plain ws:// still needs the user's go-ahead.
+  const queueable = !connected && workspace !== undefined && typeof actions.queue === 'function' &&
+    status !== 'unauthorized' && !needsPlaintextConfirmation(workspace);
+  const disabled = !workspace || (!connected && !queueable);
 
   const handleSend = (text: string): boolean => {
-    if (disabled) return false;
+    if (disabled || !workspace) return false;
+    if (!connected) {
+      const queued = actions.queue?.(workspace.id, text);
+      // A refusal (an approval, a full queue) keeps the text; the queue says why.
+      if (!queued || !queued.ok) return false;
+      void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      return true;
+    }
     if (actions.send(text) === false) return false;
     // Haptic support must not determine whether a command is sent.
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -69,6 +94,8 @@ export function HomeScreen({ actions, speech }: { actions: HomeActions; speech?:
         </View>
         <StatusBadge status={status} />
       </View>
+
+      {openIncident && <IncidentBanner onOpen={openIncident} />}
 
       <AlertBanner />
 
@@ -103,7 +130,12 @@ export function HomeScreen({ actions, speech }: { actions: HomeActions; speech?:
           inverted={commands.length > 0}
           contentContainerStyle={styles.list}
           keyboardShouldPersistTaps="handled"
-          renderItem={({ item }) => <OutputStream entry={item} />}
+          renderItem={({ item }) => (
+            <OutputStream
+              entry={item}
+              {...(actions.fullLogs && connected ? { onFullLog: actions.fullLogs } : {})}
+            />
+          )}
           ListEmptyComponent={connected ? (
             <View style={styles.ready}>
               <Text style={styles.emptyText}>Server is ready. Try a command:</Text>
@@ -127,6 +159,8 @@ export function HomeScreen({ actions, speech }: { actions: HomeActions; speech?:
           <Text style={styles.emptyText}>No workspace selected. Add or select a server under SERVERS.</Text>
         </View>
       )}
+
+      {workspace && typeof actions.queue === 'function' && <QueuePanel workspaceId={workspace.id} />}
 
       {voiceEnabled && voiceMessage !== null && (
         <Text style={styles.voiceMessage} accessibilityLiveRegion="polite" testID="voice-message">{voiceMessage}</Text>

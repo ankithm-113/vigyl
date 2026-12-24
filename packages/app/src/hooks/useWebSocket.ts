@@ -15,6 +15,9 @@ import type { TeamActions } from '../lib/teamProtocol';
 import type { BillingActions } from '../lib/billing';
 import { usePaywallStore } from '../stores/paywallStore';
 import { useAlertStore } from '../stores/alertStore';
+import { useMobileSettingsStore } from '../stores/mobileSettingsStore';
+import { offlineQueue, useQueueStore } from '../stores/queueStore';
+import type { IncidentSummary, TimelineItem } from '../lib/incidentMode';
 
 export function createAppController(): ConnectionController {
   return createConnectionController({
@@ -62,7 +65,19 @@ export type AppActions = HomeActions & MetricsActions & ServerInfoActions & OnCa
   billing: BillingActions;
   /** Read-only refresh for the status notification. False when not connected. */
   refreshAlerts: () => boolean;
+  /** Part 2: send for the offline queue; the request id, or null when nothing was sent. */
+  sendQueued: (text: string) => string | null;
+  queue: NonNullable<HomeActions['queue']>;
+  fullLogs: NonNullable<HomeActions['fullLogs']>;
+  features: () => readonly string[];
+  incidents: () => Promise<IncidentSummary[] | null>;
+  incidentTimeline: (id: string) => Promise<TimelineItem[] | null>;
 };
+
+/** Low-bandwidth mode is read at send time, so a change applies to the next command. */
+function lowBandwidth(): { lowBandwidth: boolean } {
+  return { lowBandwidth: useMobileSettingsStore.getState().lowBandwidth };
+}
 
 export function useWebSocket(createController: () => ConnectionController = createAppController): AppActions {
   const controller = useRef<ConnectionController | null>(null);
@@ -85,7 +100,23 @@ export function useWebSocket(createController: () => ConnectionController = crea
     () => ({
       // Each returns whether the action was accepted, so the UI can keep the
       // user's text or unlock a decision when nothing was sent.
-      send: (text) => attempt(() => controller.current?.send(text)),
+      send: (text) => attempt(() => controller.current?.send(text, lowBandwidth())),
+      sendQueued: (text) => {
+        try {
+          return controller.current?.send(text, lowBandwidth()) ?? null;
+        } catch {
+          return null;
+        }
+      },
+      queue: (workspaceId, text) => {
+        const result = offlineQueue.enqueue(workspaceId, text);
+        useQueueStore.getState().setNotice(result.ok ? null : result.message);
+        return result.ok ? { ok: true } : { ok: false, message: result.message };
+      },
+      fullLogs: (entryId) => controller.current?.fullLogs(entryId) ?? Promise.resolve(false),
+      features: () => controller.current?.features() ?? [],
+      incidents: () => controller.current?.incidents() ?? notConnected(),
+      incidentTimeline: (id) => controller.current?.incidentTimeline(id) ?? notConnected(),
       approve: (entryId, approvalId) => attempt(() => controller.current?.approve(entryId, approvalId)),
       deny: (entryId, approvalId) => attempt(() => controller.current?.deny(entryId, approvalId)),
       metrics: () => controller.current?.metrics() ?? notConnected(),

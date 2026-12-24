@@ -18,6 +18,8 @@ import { PaywallScreen } from '../screens/PaywallScreen';
 import type { BillingActions } from '../lib/billing';
 import type { TeamActions } from '../lib/teamProtocol';
 import { SettingsScreen } from '../screens/SettingsScreen';
+import { IncidentModeScreen, type IncidentModeActions } from '../screens/IncidentModeScreen';
+import { useApprovalFocusStore } from '../stores/approvalFocusStore';
 import { navigationRef, type RootTabParamList } from './ref';
 
 type TabParamList = RootTabParamList;
@@ -59,7 +61,11 @@ const theme: Theme = {
   },
 };
 
-type WorkspaceActions = { actions: HomeActions & Partial<ServerInfoActions & OnCallActions & MetricsActions>; team?: TeamActions; billing?: BillingActions };
+type WorkspaceActions = {
+  actions: HomeActions & Partial<ServerInfoActions & OnCallActions & MetricsActions & Pick<IncidentModeActions, 'incidentTimeline'>>;
+  team?: TeamActions;
+  billing?: BillingActions;
+};
 
 function WorkspacesStack({ actions, team, billing }: WorkspaceActions) {
   const { serverInfo, oncall, addShift, removeShift } = actions;
@@ -122,7 +128,7 @@ export function Navigation({ actions, team, billing }: WorkspaceActions) {
         }}
       >
         <Tab.Screen name="Home" options={{ tabBarLabel: 'CMD', tabBarButtonTestID: 'tab-cmd' }}>
-          {() => <HomeScreen actions={actions} />}
+          {({ navigation }) => <HomeScreen actions={actions} openIncident={() => navigation.navigate('Incident')} />}
         </Tab.Screen>
         <Tab.Screen name="Pipeline" options={{ tabBarLabel: 'AGENTS', tabBarButtonTestID: 'tab-agents' }}>
           {() => <PipelineStack metrics={actions.metrics} />}
@@ -130,6 +136,23 @@ export function Navigation({ actions, team, billing }: WorkspaceActions) {
         <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarLabel: 'HISTORY', tabBarButtonTestID: 'tab-history' }} />
         <Tab.Screen name="Workspaces" options={{ tabBarLabel: 'SERVERS', tabBarButtonTestID: 'tab-servers' }}>
           {() => <WorkspacesStack actions={actions} team={team} billing={billing} />}
+        </Tab.Screen>
+        {/* Part 2 (feature 72): no tab of its own, no tab bar: entered from the incident banner. */}
+        <Tab.Screen
+          name="Incident"
+          options={{ tabBarButton: () => null, tabBarItemStyle: { display: 'none' }, tabBarStyle: { display: 'none' } }}
+        >
+          {({ navigation }) => (
+            <IncidentModeScreen
+              actions={actions}
+              onApprove={(approvalId) => {
+                // The same path as "Approve on phone": the approval comes up and the biometric prompt runs.
+                useApprovalFocusStore.getState().focus(approvalId, true);
+                navigation.navigate('Home');
+              }}
+              onExit={() => navigation.navigate('Home')}
+            />
+          )}
         </Tab.Screen>
       </Tab.Navigator>
     </NavigationContainer>

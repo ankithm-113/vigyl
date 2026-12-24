@@ -11,10 +11,19 @@ const STATES: Record<CommandEntry['status'], { icon: string; color: string; labe
   denied: { icon: '⊘', color: '#ff914e', label: 'Denied' },
 };
 
-export function OutputStream({ entry }: { entry: CommandEntry }) {
+export function OutputStream({ entry, onFullLog }: { entry: CommandEntry; onFullLog?: (entryId: string) => Promise<boolean> }) {
   const { text, output, status, timestamp, message } = entry;
   const state = STATES[status];
   const [expanded, setExpanded] = useState(false);
+  const [loadingLog, setLoadingLog] = useState(false);
+  const [logFailed, setLogFailed] = useState(false);
+  const fetchFullLog = () => {
+    if (!onFullLog || loadingLog) return;
+    setLoadingLog(true);
+    setLogFailed(false);
+    onFullLog(entry.id).then(ok => { setLogFailed(!ok); }, () => { setLogFailed(true); })
+      .finally(() => { setLoadingLog(false); });
+  };
   const visibleOutput = expanded ? output : output.slice(-8);
 
   return (
@@ -46,6 +55,28 @@ export function OutputStream({ entry }: { entry: CommandEntry }) {
           ))}
         </View>
       )}
+      {entry.summarized && (
+        <View style={styles.summary} testID="summarized-output">
+          <Text style={styles.summaryText}>
+            Low-bandwidth: {entry.summarized.omittedLines} of {entry.summarized.totalLines} lines left out.
+          </Text>
+          {onFullLog && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Load the full log"
+              disabled={loadingLog}
+              onPress={fetchFullLog}
+              style={styles.fullLog}
+            >
+              <Text style={styles.fullLogText}>{loadingLog ? 'LOADING...' : 'FULL LOG'}</Text>
+            </Pressable>
+          )}
+          {logFailed && <Text style={styles.summaryText}>The full log is no longer on the server.</Text>}
+        </View>
+      )}
+      {entry.fullLog?.truncated && (
+        <Text style={styles.summaryText}>Full log: only the end fitted.</Text>
+      )}
       {status === 'awaiting_approval' && (
         <Text style={[styles.message, { color: state.color }]}>{state.label}</Text>
       )}
@@ -57,6 +88,10 @@ export function OutputStream({ entry }: { entry: CommandEntry }) {
 }
 
 const styles = StyleSheet.create({
+  summary: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 6 },
+  summaryText: { color: '#888', fontFamily: 'SpaceMono', fontSize: 11 },
+  fullLog: { borderWidth: 1, borderColor: '#444', borderRadius: 6, minHeight: 44, justifyContent: 'center', paddingHorizontal: 12 },
+  fullLogText: { color: '#fff', fontFamily: 'SpaceMono', fontSize: 11 },
   container: {
     marginBottom: 12,
     paddingBottom: 12,
