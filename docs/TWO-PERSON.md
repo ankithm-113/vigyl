@@ -85,6 +85,14 @@ Every step is in the audit log (`vigyl audit list --type approval_granted`):
 The actor of each entry is who pressed Approve. `approvalRef` ties all of them
 to the request's own `approval_requested` entry.
 
+## What it covers
+
+Shell commands and MCP tool calls: routed requests, custom agents' tool calls,
+Kubernetes playbook steps and proposed rollbacks. Runbook steps, workflow
+steps, schedule confirmations, CI heals and grant requests have their own
+approval stores and keep their own rules (a grant already needs an admin who is
+not the requester); two-person rules do not reach them yet.
+
 ## Where it is enforced
 
 `ApprovalStore.claim` in `packages/daemon/src/hitl.ts`: an approval created
