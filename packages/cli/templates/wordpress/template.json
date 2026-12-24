@@ -1,0 +1,61 @@
+{
+  "name": "wordpress",
+  "title": "WordPress site",
+  "description": "A WordPress site behind nginx or Apache with a MySQL or MariaDB database.",
+  "catalog": [
+    {
+      "name": "wordpress-web",
+      "owner": "platform-team",
+      "tier": 1,
+      "description": "The WordPress site (PHP-FPM behind the web server)",
+      "depends_on": [
+        "wordpress-db"
+      ],
+      "runbooks": [
+        "wp-site-down",
+        "wp-white-screen"
+      ]
+    },
+    {
+      "name": "wordpress-db",
+      "owner": "platform-team",
+      "tier": 1,
+      "description": "MySQL or MariaDB for WordPress",
+      "runbooks": [
+        "wp-db-connection"
+      ]
+    }
+  ],
+  "health": [
+    {
+      "name": "wordpress-home",
+      "url": "http://127.0.0.1/",
+      "ask": "the WordPress home page"
+    },
+    {
+      "name": "wordpress-db",
+      "port": 3306,
+      "host": "127.0.0.1",
+      "ask": "the database's address"
+    }
+  ],
+  "runbooks": [
+    "wp-site-down",
+    "wp-db-connection",
+    "wp-white-screen"
+  ],
+  "alerts": [
+    {
+      "title": "Home page down",
+      "detail": "wordpress-home stops answering for two checks in a row."
+    },
+    {
+      "title": "Database unreachable",
+      "detail": "wordpress-db refuses connections; every page shows \"Error establishing a database connection\"."
+    },
+    {
+      "title": "Disk almost full",
+      "detail": "Uploads and backups fill the disk; keep monitor.disk_percent at 85."
+    }
+  ]
+}

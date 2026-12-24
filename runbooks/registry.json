@@ -1,0 +1,66 @@
+{
+  "version": 1,
+  "runbooks": [
+    {
+      "name": "disk-almost-full",
+      "title": "Disk almost full",
+      "description": "Find what filled the disk before deleting anything: logs, build output, Docker images.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "disk-almost-full.md",
+      "sha256": "dd706016173bb07e957901c4700e0b077c2e45597ffdddcd2adf9251ab9625ae",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "disk",
+        "linux",
+        "docker"
+      ]
+    },
+    {
+      "name": "nginx-502",
+      "title": "nginx returns 502 Bad Gateway",
+      "description": "nginx is up but cannot reach the app behind it: upstream down, wrong port or too slow.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "nginx-502.md",
+      "sha256": "74cb8d58d04d512d46747530a5501c07bd4f0bb0fa1d74b7dc4b902f73625dc8",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "nginx",
+        "web"
+      ]
+    },
+    {
+      "name": "node-crash-loop",
+      "title": "Node service in a crash loop",
+      "description": "A Node.js service that keeps restarting: find the crash before restarting it again.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "node-crash-loop.md",
+      "sha256": "1cdfcb03dd228498155c6bfd479eb5f108917809b512abf62a1de27b4ca19728",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "node",
+        "systemd"
+      ]
+    },
+    {
+      "name": "postgres-pool-exhausted",
+      "title": "Postgres connection pool exhausted",
+      "description": "PostgreSQL refuses new connections: find who holds them before raising limits.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "postgres-pool-exhausted.md",
+      "sha256": "2b543582700ff4b48fbb43ed377a3a0f7e221d132d377391b60d525ebc371eb8",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "postgres",
+        "database"
+      ]
+    }
+  ]
+}

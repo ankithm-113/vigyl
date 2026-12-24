@@ -11,6 +11,7 @@
   "files": [
     "dist",
     "!dist/**/*.map",
+    "templates",
     "README.md",
     "LICENSE"
   ],
@@ -20,7 +21,7 @@
     "typecheck": "tsc -b --noEmit false --emitDeclarationOnly",
     "clean": "node -e \"for (const p of ['dist','test-dist']) require('fs').rmSync(p,{recursive:true,force:true}); require('fs').rmSync('tsconfig.tsbuildinfo',{force:true})\"",
     "test": "tsc -p tsconfig.test.json && node --test --test-force-exit --test-timeout=120000 \"test-dist/**/*.test.js\"",
-    "prepack": "node -e \"for (const f of ['README.md','LICENSE']) require('fs').copyFileSync('../../'+f, f); require('fs').mkdirSync('dist/plugins', { recursive: true }); require('fs').copyFileSync('../../plugins/registry.json', 'dist/plugins/registry.json')\""
+    "prepack": "node -e \"for (const f of ['README.md','LICENSE']) require('fs').copyFileSync('../../'+f, f); require('fs').mkdirSync('dist/plugins', { recursive: true }); require('fs').copyFileSync('../../plugins/registry.json', 'dist/plugins/registry.json'); require('fs').cpSync('../../runbooks', 'dist/runbooks', { recursive: true })\""
   },
   "dependencies": {
     "@vigylx/daemon": "^1.6.0",

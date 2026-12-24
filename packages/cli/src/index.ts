@@ -416,6 +416,30 @@ runbook
     finish(runbookValidate(file));
   });
 
+// Part 2 feature 105: the community runbook hub (runbooks/registry.json, bundled). Nothing is fetched.
+runbook
+  .command('search')
+  .description('Search the community runbook hub bundled with this CLI')
+  .argument('[query]', 'words to look for')
+  .option('--hub <file>', 'use this hub registry instead of the bundled one')
+  .action(async (query: string | undefined, flags: { hub?: string }) => {
+    const { runbookSearch } = await import('./commands/runbook');
+    finish(runbookSearch(query, flags));
+  });
+
+runbook
+  .command('install')
+  .description('Install a hub runbook: checks its sha256, shows each step with its effective risk, asks first')
+  .argument('<name>', 'the runbook name')
+  .option('--unreviewed', 'allow a runbook nobody at Vigyl has reviewed (it gets a warning banner)')
+  .option('--force', 'replace a runbook file of the same name')
+  .option('--yes', 'do not ask for the typed confirmation (for scripts)')
+  .option('--hub <file>', 'use this hub registry instead of the bundled one')
+  .action(async (name: string, flags: { unreviewed?: boolean; force?: boolean; yes?: boolean; hub?: string }) => {
+    const { runbookInstall } = await import('./commands/runbook');
+    finish(await runbookInstall(name, flags, flags.hub === undefined ? {} : { hub: flags.hub }));
+  });
+
 runbook
   .command('run')
   .description('Run a runbook here; read steps run, every other step is asked at this terminal')
@@ -1256,6 +1280,28 @@ plugin
   });
 
 plugin
+  .command('approve')
+  .description("Approve an installed plugin's permission manifest (needed before it can start)")
+  .argument('<name>', 'the plugin name')
+  .option('--yes', 'do not ask for the typed confirmation (for scripts)')
+  .option('--registry <file>', 'use this registry file instead of the bundled one')
+  .action(async (name: string, options: { yes?: boolean; registry?: string }) => {
+    const { pluginApprove } = await import('./commands/plugin');
+    finish(await pluginApprove(name, options));
+  });
+
+plugin
+  .command('upgrade')
+  .description("Install the registry's version; a changed permission manifest is shown and must be approved again")
+  .argument('<name>', 'the plugin name')
+  .option('--yes', 'do not ask for the typed confirmation (for scripts)')
+  .option('--registry <file>', 'use this registry file instead of the bundled one')
+  .action(async (name: string, options: { yes?: boolean; registry?: string }) => {
+    const { pluginUpgrade } = await import('./commands/plugin');
+    finish(await pluginUpgrade(name, options));
+  });
+
+plugin
   .command('buy')
   .description("Print a Stripe Checkout link for a paid plugin, for this server's licence")
   .argument('<name>', 'the plugin name')
@@ -1299,6 +1345,70 @@ plugin
   .action(async (name: string) => {
     const { pluginRemove } = await import('./commands/plugin');
     finish(pluginRemove(name));
+  });
+
+// `vigyl template ...` (part 2, feature 104): ready setups as data in packages/cli/templates.
+const template = program
+  .command('template')
+  .description('One-click setups (catalog, health probes, runbooks, suggested alerts) for common stacks');
+
+template
+  .command('list')
+  .description('Show the templates')
+  .action(async () => {
+    const { templateList } = await import('./commands/template');
+    finish(templateList());
+  });
+
+template
+  .command('apply')
+  .description('Apply a template: shows every file first; nothing is overwritten without --force')
+  .argument('<name>', 'wordpress, nextjs, django, laravel, node-api or static-site')
+  .option('--dry-run', 'show every file it would write and write nothing')
+  .option('--force', 'replace entries that already exist')
+  .option('--yes', 'do not ask (probe URLs keep their defaults and are flagged)')
+  .option('--url <name=url>', 'the URL for one health probe (repeat for more)', (value: string, all: string[]) => [...all, value], [] as string[])
+  .action(async (name: string, flags: { dryRun?: boolean; force?: boolean; yes?: boolean; url?: string[] }) => {
+    const { templateApply } = await import('./commands/template');
+    finish(await templateApply(name, flags));
+  });
+
+// `vigyl shell ...` (part 2, feature 106): one key after a failed command asks the local daemon.
+const shell = program
+  .command('shell')
+  .description('Shell integration: press Alt-v after a failed command to ask Vigyl what went wrong');
+
+shell
+  .command('init')
+  .description('Print the snippet to add to your rc file (zsh, bash or fish)')
+  .argument('<shell>', 'zsh, bash or fish')
+  .option('--key <letter>', 'bind Alt plus this letter instead of v')
+  .action(async (name: string, flags: { key?: string }) => {
+    const { shellInit } = await import('./commands/shell');
+    finish(shellInit(name, flags));
+  });
+
+shell
+  .command('setup')
+  .description('Create a read-only (commands:read) API key for the shell and save it 0600; it is never printed')
+  .option('--force', 'replace an existing key file')
+  .action(async (flags: { force?: boolean }) => {
+    const { shellSetup } = await import('./commands/shell');
+    finish(shellSetup(flags));
+  });
+
+shell
+  .command('explain', { hidden: true })
+  .description('What the key binding runs: send the failed command to the local daemon and print the answer')
+  .argument('<command...>', 'the command that failed')
+  .option('--shell <name>', 'zsh, bash or fish')
+  .option('--exit <code>', 'its exit code')
+  .option('--output-file <file>', 'the capture file (only when VIGYL_SHELL_CAPTURE=1)')
+  .option('--from <bytes>', "where the last command's output starts in the capture file")
+  .option('--to <bytes>', 'where it ends')
+  .action(async (words: string[], flags: { shell?: string; exit?: string; outputFile?: string; from?: string; to?: string }) => {
+    const { shellExplain } = await import('./commands/shell');
+    finish(await shellExplain(words, flags));
   });
 
 // `vigyl slm ...` — the local model that classifies failures without a cloud
