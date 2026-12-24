@@ -7,7 +7,7 @@ approve anything or read a secret:
 | Surface | Default | What it does |
 |---|---|---|
 | Approval notification (phone and watch) | always | **Deny** and **Approve on phone**. Both open the app on the phone. |
-| "Vigyl status" ongoing notification | off | Server state, last check, deploy in progress. One action: **Refresh status**. |
+| "Vigyl status" ongoing notification | off | Server state, last check, deploy in progress, also on the lock screen. Read-only actions: **Refresh**, **Open**, **Health** ([MOBILE.md](MOBILE.md)). |
 | Home-screen widget | off (widget data) | Server name, Up / Degraded / Unreachable, last check, "Deploying". Tap opens the app. |
 
 Turn them on under **SERVERS > SETTINGS**.
@@ -29,7 +29,7 @@ the watch gets the approval notification and the status notification.
   reconnect, then gives up. The approval is still on screen.
 - A notification carries only the daemon's approval id. It never carries the
   device secret or anything else that could authorize a decision.
-- The status notification's **Refresh status** is read-only. It asks the
+- The status notification's **Refresh** is read-only. It asks the
   server for its alerts again (`/alerts`) and redraws.
 
 A real Wear OS app (a tile, a complication, or approving with a confirmation
@@ -95,7 +95,7 @@ Needs the EAS APK and, for steps 9 to 12, a Wear OS watch paired to the phone.
 
 8. Turn **Status notification** on. An ongoing "Vigyl · <server>"
    notification appears. It is silent and cannot be swiped away. Tap
-   **Refresh status**: the app opens and the line updates. Turn it off and the
+   **Refresh**: the app opens and the line updates. Turn it off and the
    notification goes away.
 
 **Wear OS (and the phone's notification shade)**
