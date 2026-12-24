@@ -56,6 +56,10 @@ export const AUDIT_EVENT_TYPES = [
   'runbook_step',
   // Month 13: an investigation asked for a tool or command that is not read-only.
   'investigation_refused',
+  // Month 16: schedules (detail.event says which) and workflows, one entry per run and per step.
+  'schedule',
+  'workflow_run',
+  'workflow_step',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

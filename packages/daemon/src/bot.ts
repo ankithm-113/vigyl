@@ -681,6 +681,7 @@ export class TelegramInterface {
     this.installK8sCommand();
     this.installCiCommand();
     this.installRunbookCommand();
+    this.installAutomationCommands();
     this.installApprovalButtons();
     this.installNaturalLanguage();
     this.installErrorHandler();
@@ -982,6 +983,37 @@ export class TelegramInterface {
           .catch((err: unknown) => {
             logger.warn('Could not deliver a runbook suggestion', { chatId, reason: err instanceof Error ? err.message : String(err) });
           });
+      }
+    });
+  }
+
+  /**
+   * Month 16: /schedule, /schedules and /workflow, passed to handleCommand
+   * like /runbook. A /schedule comes back as an approval (the one-tap
+   * confirmation). Schedule and workflow reports go to the creator's chat,
+   * or to the private chats when there is no chat creator.
+   */
+  private installAutomationCommands(): void {
+    this.bot.command('schedule', async (ctx) => {
+      await ctx.replyWithChatAction('typing').catch(() => undefined);
+      await this.runRunbookText(ctx, `/schedule ${ctx.match.trim()}`);
+    });
+    this.bot.command('schedules', async (ctx) => {
+      await this.runRunbookText(ctx, '/schedules');
+    });
+    this.bot.command('workflow', async (ctx) => {
+      await ctx.replyWithChatAction('typing').catch(() => undefined);
+      await this.runRunbookText(ctx, `/workflow ${ctx.match.trim()}`);
+    });
+    if (typeof this.daemon.onAutomationReport !== 'function') return;
+    this.daemon.onAutomationReport((notice) => {
+      const owner = notice.owner;
+      const chats = typeof owner === 'number' && this.allowedChatIds.includes(owner) ? [owner] : this.approverChatIds();
+      const text = clampMessage('⏰ <b>' + escapeHtml(notice.title) + '</b>' + String.fromCharCode(10) + codeBlock(notice.text));
+      for (const chatId of chats) {
+        this.bot.api.sendMessage(chatId, text, { parse_mode: 'HTML' }).catch((err: unknown) => {
+          logger.warn('Could not deliver a schedule or workflow report', { chatId, reason: err instanceof Error ? err.message : String(err) });
+        });
       }
     });
   }
@@ -1317,6 +1349,8 @@ const HELP = `<b>Vigyl command reference</b>
 /k8s heal &lt;namespace&gt; [deployment] — run a Kubernetes playbook (changes ask first)
 /ci heal &lt;github|gitlab&gt; &lt;run or job id&gt; — read a failed CI job and propose a fix (asks first)
 /runbook run &lt;id&gt; [--dry-run] — walk a runbook; write steps ask first (/runbook list)
+/schedule &lt;when&gt; &lt;what&gt; — run a request on a schedule, after you confirm it (/schedules, /schedule delete &lt;id&gt;)
+/workflow run &lt;name&gt; [--dry-run] — run a workflow; write steps ask first (/workflow list)
 
 Anything destructive shows Approve / Deny buttons.
 If a build fails, I will try to fix it and run it again.`;
