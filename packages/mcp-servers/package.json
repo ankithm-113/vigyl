@@ -47,7 +47,20 @@
     "vigyl-mcp-clickhouse": "dist/clickhouse/index.js",
     "vigyl-mcp-elasticsearch": "dist/elasticsearch/index.js",
     "vigyl-mcp-mysql": "dist/mysql/index.js",
-    "vigyl-mcp-mongodb": "dist/mongodb/index.js"
+    "vigyl-mcp-mongodb": "dist/mongodb/index.js",
+    "vigyl-mcp-proxmox": "dist/proxmox/index.js",
+    "vigyl-mcp-truenas": "dist/truenas/index.js",
+    "vigyl-mcp-homeassistant": "dist/homeassistant/index.js",
+    "vigyl-mcp-pihole": "dist/pihole/index.js",
+    "vigyl-mcp-minecraft": "dist/minecraft/index.js",
+    "vigyl-mcp-steamquery": "dist/steamquery/index.js",
+    "vigyl-mcp-wordpress": "dist/wordpress/index.js",
+    "vigyl-mcp-shopify": "dist/shopify/index.js",
+    "vigyl-mcp-googleplay": "dist/googleplay/index.js",
+    "vigyl-mcp-appstore": "dist/appstore/index.js",
+    "vigyl-mcp-fastly": "dist/fastly/index.js",
+    "vigyl-mcp-cloudfront": "dist/cloudfront/index.js",
+    "vigyl-mcp-akamai": "dist/akamai/index.js"
   },
   "files": [
     "dist",

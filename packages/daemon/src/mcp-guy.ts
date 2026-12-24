@@ -171,6 +171,20 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'es_delete_by_query', 'es_delete_index',
   'mysql_write',
   'mongo_delete_many',
+  // Part 2 features 115-120: home-lab, game server, website, app store and CDN writes and destructive tools.
+  // A guest stop, snapshot delete, scrub or Home Assistant service changes someone's house or lab; a kick, ban
+  // or stop ends people's game; a plugin update or backup changes a live site; a rollout change or halt reaches
+  // every user of an app; a purge sends all traffic back to the origin.
+  'pve_start', 'pve_shutdown', 'pve_reboot', 'pve_stop', 'pve_delete_snapshot',
+  'truenas_scrub_start', 'truenas_snapshot_create',
+  'ha_call_service',
+  'pihole_disable', 'pihole_enable',
+  'mc_say', 'mc_save_all', 'mc_backup', 'mc_kick', 'mc_ban', 'mc_stop',
+  'wp_update_plugin', 'wp_backup',
+  'play_update_rollout', 'play_halt_rollout', 'asc_pause_phased_release',
+  'fastly_purge_url', 'fastly_purge_key', 'fastly_purge_all',
+  'cfront_invalidate', 'cfront_invalidate_all',
+  'akamai_purge_url',
 ]);
 
 export interface ToolGateVerdict {

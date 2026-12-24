@@ -72,7 +72,7 @@ describe('vigyl fleet', () => {
     assert.equal(flaky, 0, 'pi-3 has no garage tag');
     assert.equal(calls.filter((c) => c.host.startsWith('pi-2')).length, 3);
     assert.match(out.read(), /pi-2 +offline/);
-    assert.match(out.read(), /1 online \/ 1 offline \/ 0 error/);
+    assert.match(out.read(), /1 online [/] 1 offline [/] 0 error/);
     const store = new FleetStore(dir);
     assert.equal(store.record('pis', 'pi-1').lastSeen, 1000);
     assert.equal(store.record('pis', 'pi-2').failures, 1);

@@ -72,6 +72,17 @@ const WRITES = [
   'gitlab_create_mr',
   // Month 15: the reaper's delete.
   'reaper_delete',
+  // Part 2 features 115-120: home-lab, game server, website, app store and CDN changes.
+  'pve_start', 'pve_shutdown', 'pve_reboot', 'pve_stop', 'pve_delete_snapshot',
+  'truenas_scrub_start', 'truenas_snapshot_create',
+  'ha_call_service',
+  'pihole_disable', 'pihole_enable',
+  'mc_say', 'mc_save_all', 'mc_backup', 'mc_kick', 'mc_ban', 'mc_stop',
+  'wp_update_plugin', 'wp_backup',
+  'play_update_rollout', 'play_halt_rollout', 'asc_pause_phased_release',
+  'fastly_purge_url', 'fastly_purge_key', 'fastly_purge_all',
+  'cfront_invalidate', 'cfront_invalidate_all',
+  'akamai_purge_url',
 ];
 
 const READS = [
@@ -94,6 +105,9 @@ const READS = [
   'k8s_logs',
   'k8s_events',
   'k8s_rollout_status',
+  // Part 2 features 115-120: reads run unasked.
+  'pve_nodes', 'truenas_pools', 'ha_states', 'pihole_summary', 'mc_players', 'a2s_info', 'wp_plugins', 'woo_order_counts',
+  'shopify_shop', 'play_tracks', 'asc_review_state', 'fastly_stats', 'cfront_distributions', 'akamai_properties',
 ];
 
 describe('toolGate', () => {
