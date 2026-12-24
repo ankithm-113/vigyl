@@ -210,3 +210,29 @@ describe('createNotifier handling', () => {
     assert.equal(fake.requests.length, 2);
   });
 });
+
+describe('createNotifier approval actions (Month 14, Wear OS)', () => {
+  it('gives approvals the Deny / Approve on phone category and only the approval id as data', async () => {
+    const fake = fakeApi();
+    const notifier = createNotifier(fake.api, { approvalActions: true });
+    await notifier.init();
+    await notifier.handle({ kind: 'approval', key: 'approval:ap-7', command: 'rm -rf build', message: 'Delete' });
+    await notifier.handle({ kind: 'error', key: 'error:1', request: 'Build', message: 'Failed' });
+    assert.deepEqual(fake.requests[0], {
+      content: {
+        title: 'Vigyl: approval needed', body: 'Will run: rm -rf build', sound: true,
+        categoryIdentifier: 'vigyl.approval', data: { vigyl: 'approval', approvalId: 'ap-7' },
+      },
+      trigger: null,
+    });
+    assert.deepEqual(fake.requests[1], { content: { title: 'Vigyl: command failed', body: 'Build: Failed', sound: true }, trigger: null });
+  });
+
+  it('a key that is not a well-formed approval id gets no actions', async () => {
+    const fake = fakeApi();
+    const notifier = createNotifier(fake.api, { approvalActions: true });
+    await notifier.init();
+    await notifier.handle({ kind: 'approval', key: 'approval:bad id', message: 'Review' });
+    assert.deepEqual(fake.requests[0]?.content, { title: 'Vigyl: approval needed', body: 'Review', sound: true });
+  });
+});

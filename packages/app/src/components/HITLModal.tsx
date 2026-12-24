@@ -18,6 +18,14 @@ export interface HITLModalProps {
   /** Clock, injectable for tests. Defaults to Date.now. */
   now?: () => number;
   confirm?: (promptMessage: string) => Promise<GateResult>;
+  /**
+   * "Approve on phone" from a notification (Month 14, Wear OS): start the
+   * device confirmation as soon as this approval is shown. Exactly what a tap
+   * on Approve does, once; the approval is sent only if the device confirms.
+   */
+  confirmOnOpen?: boolean;
+  /** Called when confirmOnOpen has been acted on, so it is not repeated. */
+  onConfirmOnOpen?: () => void;
 }
 
 /** "4:05" for 245 000 ms. Rounds up so it never shows 0:00 while still valid. */
@@ -43,7 +51,7 @@ export function formatRemaining(ms: number): string {
  *   before the next render still send one decision.
  * - Not dismissable without a decision; only Approve requires confirmation.
  */
-export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now, confirm = requireBiometric }: HITLModalProps) {
+export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now, confirm = requireBiometric, confirmOnOpen = false, onConfirmOnOpen }: HITLModalProps) {
   const [clock, setClock] = useState(now);
   const [decided, setDecided] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -123,6 +131,16 @@ export function HITLModal({ approval, request, onApprove, onDeny, now = Date.now
     }
     decide('approve');
   };
+
+  // Once per approval: the prompt opens, and the user still has to pass it.
+  const autoPrompted = useRef<string | null>(null);
+  useEffect(() => {
+    if (!confirmOnOpen || autoPrompted.current === approval.approvalId) return;
+    autoPrompted.current = approval.approvalId;
+    onConfirmOnOpen?.();
+    void handleApprove();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approval.approvalId, confirmOnOpen]);
 
   const handleDeny = () => {
     pendingConfirmation.current = null;

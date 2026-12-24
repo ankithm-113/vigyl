@@ -98,4 +98,36 @@ describe('Expo app configuration', () => {
     const permission = pluginOptions('expo-local-authentication').faceIDPermission;
     assert.ok(typeof permission === 'string' && permission.trim().length > 0);
   });
+
+  it('configures on-device speech recognition with a microphone rationale (Month 14, voice)', () => {
+    const speech = pluginOptions('expo-speech-recognition');
+    assert.ok(typeof speech.microphonePermission === 'string' && /No audio is stored or sent/.test(speech.microphonePermission));
+    assert.ok(typeof speech.speechRecognitionPermission === 'string' && speech.speechRecognitionPermission.trim().length > 0);
+    // Android System Intelligence is the on-device recognizer.
+    assert.ok(Array.isArray(speech.androidSpeechServicePackages));
+    assert.ok((speech.androidSpeechServicePackages as unknown[]).includes('com.google.android.as'));
+  });
+
+  it('declares the one home-screen widget, not on the lock screen, refreshed at most every 30 minutes (Month 14)', () => {
+    const widgets = pluginOptions('react-native-android-widget').widgets;
+    assert.ok(Array.isArray(widgets) && widgets.length === 1);
+    const widget = record(widgets[0]);
+    assert.equal(widget.name, 'VigylStatus');
+    assert.equal(widget.widgetCategory, 'home_screen');
+    assert.equal(widget.widgetFeatures, undefined, 'no configuration activity');
+    assert.ok(typeof widget.updatePeriodMillis === 'number' && widget.updatePeriodMillis >= 30 * 60 * 1000);
+    assert.match(String(widget.minWidth), /^[0-9]+dp$/);
+    assert.match(String(widget.minHeight), /^[0-9]+dp$/);
+  });
+
+  it('every plugin is a package the app depends on', () => {
+    const pkg = record(JSON.parse(readFileSync(path.join(__dirname, '..', '..', 'package.json'), 'utf8')));
+    const dependencies = record(pkg.dependencies);
+    const plugins = expo.plugins;
+    assert.ok(Array.isArray(plugins));
+    for (const entry of plugins) {
+      const name = Array.isArray(entry) ? entry[0] : entry;
+      assert.ok(typeof name === 'string' && name in dependencies, name + ' must be a dependency');
+    }
+  });
 });

@@ -6,6 +6,7 @@ import type {
   NotificationRequestInput,
 } from 'expo-notifications';
 import type { NotifyEvent } from './notifyEvents';
+import { APPROVAL_CATEGORY, approvalData, isApprovalId } from './notificationActions';
 
 type Permission = Pick<NotificationPermissionsStatus, 'granted' | 'canAskAgain'>;
 
@@ -48,7 +49,17 @@ function format(event: NotifyEvent): { title: string; body: string } {
   }
 }
 
-export function createNotifier(api: NotificationApi, options: { platform?: string } = {}) {
+/**
+ * The approval's own id from its notification key ('approval:' + approvalId).
+ * Only the id goes into the notification's data; the actions look it up.
+ */
+function approvalIdOf(event: NotifyEvent): string | null {
+  if (event.kind !== 'approval' || !event.key.startsWith('approval:')) return null;
+  const id = event.key.slice('approval:'.length);
+  return isApprovalId(id) ? id : null;
+}
+
+export function createNotifier(api: NotificationApi, options: { platform?: string; approvalActions?: boolean } = {}) {
   let allowed = false;
   let initialization: Promise<boolean> | undefined;
   const shown = new Set<string>();
@@ -98,8 +109,15 @@ export function createNotifier(api: NotificationApi, options: { platform?: strin
     // schedule twice, but a failed schedule can be retried.
     pending.add(key);
     try {
+      // Month 14 (Wear OS): an approval gets Deny / Approve on phone. Both
+      // only open the app; see lib/notificationActions.ts.
+      const approvalId = options.approvalActions ? approvalIdOf(event) : null;
       await api.scheduleNotificationAsync({
-        content: { ...format(event), sound: true },
+        content: {
+          ...format(event),
+          sound: true,
+          ...(approvalId !== null ? { categoryIdentifier: APPROVAL_CATEGORY, data: approvalData(approvalId) } : {}),
+        },
         trigger: null,
       });
       shown.add(key);

@@ -74,6 +74,11 @@ export interface ConnectionController extends ServerInfoActions, OnCallActions, 
   team: TeamActions;
   /** /billing: plan, usage and upgrade links for the paywall. */
   billing: BillingActions;
+  /**
+   * Month 14: the status notification's "refresh status". Read-only: asks a
+   * server that offers /alerts for them again. False when not connected.
+   */
+  refreshAlerts(): boolean;
   dispose(): void;
 }
 
@@ -94,6 +99,8 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   const connection = () => deps.connection.getState();
 
   let client: ClientLike | null = null;
+  // Set once the current connection's hello says it has /alerts.
+  let alertsRefresher: (() => void) | null = null;
   // Panel requests share the authenticated connection but are not commands:
   // their replies must not reach the command log or notifications.
   const panelRequests = new Set<string>();
@@ -141,6 +148,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   function teardown(): void {
     const old = client;
     client = null;
+    alertsRefresher = null;
     metricsRequest = null;
     token = null;
     if (old) {
@@ -168,7 +176,12 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       if (mine() && typeof serverTime === 'number') connection().setServerTime(t, serverTime);
       // Only a server that says it has /alerts is asked: an older daemon
       // would treat the text as a command and count it.
-      if (mine() && deps.alerts && event.payload.features?.includes('alerts')) fetchAlerts(workspace.id, mine);
+      if (mine() && deps.alerts && event.payload.features?.includes('alerts')) {
+        alertsRefresher = () => {
+          if (mine()) fetchAlerts(workspace.id, mine);
+        };
+        fetchAlerts(workspace.id, mine);
+      }
     });
     c.on('alert', (event) => {
       if (mine()) deps.alerts?.getState().add(workspace.id, { id: event.id, ...event.payload });
@@ -429,6 +442,11 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     metrics,
     serverInfo: async () => expect(await panelRequest('/server'), parseServerInfo, ServerInfoRequestError),
     billing,
+    refreshAlerts() {
+      if (!alertsRefresher || !client || !connection().connected) return false;
+      alertsRefresher();
+      return true;
+    },
     dispose() {
       if (disposed) return;
       const t = token;

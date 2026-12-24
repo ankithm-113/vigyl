@@ -29,6 +29,7 @@
     "src/lib/aesGcm.ts",
     "src/lib/secureStore.ts",
     "src/lib/expoNotifications.ts",
+    "src/lib/expoSpeech.ts",
     "src/stores/bindings.ts",
     "node_modules",
     "test-dist"
