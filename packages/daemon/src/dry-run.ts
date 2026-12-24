@@ -106,6 +106,14 @@ function looksLikePath(word: string): boolean {
  * listed only when it exists in the workspace or looks like a path.
  */
 export function commandPaths(command: string, workspaceRoot: string): PathTouch[] {
+  // Compare like with like: realpath.native expands Windows 8.3 short names
+  // (RUNNER~1) that a plain realpath leaves, so the root is canonicalised the same way.
+  let rootCanonical = workspaceRoot;
+  try {
+    rootCanonical = fs.realpathSync.native(workspaceRoot);
+  } catch {
+    rootCanonical = workspaceRoot;
+  }
   const words = shellWords(command);
   const out: PathTouch[] = [];
   const seen = new Set<string>();
@@ -158,7 +166,7 @@ export function commandPaths(command: string, workspaceRoot: string): PathTouch[
     out.push({
       arg: candidate,
       resolved: canonical,
-      inside: !candidate.startsWith('~') && isContained(workspaceRoot, canonical),
+      inside: !candidate.startsWith('~') && isContained(rootCanonical, canonical),
       exists,
       pattern,
     });

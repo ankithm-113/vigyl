@@ -140,7 +140,8 @@ describe('the model only fills in a structured query', () => {
     const llm = fakeLlm({ source: 'file:' + file, since_minutes: 60, level: 'error', contains: ['500'] });
     await searchLogs('500 errors from checkout in the last hour', { llm, config, now: () => NOW });
     assert.equal(llm.calls, 1);
-    assert.match(llm.prompts[0]!, new RegExp('- file:' + file.split('.').join('[.]')));
+    // A Windows path is full of backslashes: compare as plain text, not as a pattern.
+    assert.ok(llm.prompts[0]!.includes('- file:' + file), llm.prompts[0]);
     assert.match(llm.prompts[0]!, new RegExp('- unit:nginx: journald unit nginx'));
   });
 });
