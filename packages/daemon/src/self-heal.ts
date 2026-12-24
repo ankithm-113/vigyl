@@ -252,7 +252,11 @@ export class SelfHealingLoop {
         };
       }
 
-      const context = monitor.classify(result.exitCode, this.config.self_heal.context_lines);
+      // workspaceRoot: the location must be a file inside the workspace, so a
+      // stack frame in a global tool or outside the sandbox is never the target.
+      const context = monitor.classify(result.exitCode, this.config.self_heal.context_lines, {
+        workspaceRoot: this.security.workspaceRoot,
+      });
       lastContext = context;
       onProgress(
         `✗ Failed (exit ${result.exitCode}) — ${context.type}: ${truncate(context.message, 160)}`,

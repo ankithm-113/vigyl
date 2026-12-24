@@ -1,7 +1,10 @@
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, it } from 'node:test';
 
-import { Monitor, classifyError, extractLocation, type ErrorContext } from './monitor';
+import { Monitor, classifyError, extractLocation, isLikelyUserFile, type ErrorContext } from './monitor';
 
 // Built from char codes: escape sequences written into this file get
 // normalised into raw bytes on save (see the note in executor.ts).
@@ -358,5 +361,256 @@ describe('Monitor.onExit', () => {
     // The dependency error is 51 lines back, outside a 10-line window.
     assert.equal(monitor.classify(1, 10).type, 'unknown');
     assert.equal(monitor.classify(1, 100).type, 'dependency_missing');
+  });
+});
+
+// Real Node output (Node 22 and 26 print the same shape): app.js requires
+// lib/cart.js, which calls a function that was never defined. Captured from a
+// live run and trimmed to a short /app prefix.
+const NODE_REFERENCE_ERROR = [
+  '/app/lib/cart.js:5',
+  '  return formatPrice(sum);',
+  '  ^',
+  '',
+  'ReferenceError: formatPrice is not defined',
+  '    at total (/app/lib/cart.js:5:3)',
+  '    at Object.<anonymous> (/app/app.js:2:23)',
+  '    at Module._compile (node:internal/modules/cjs/loader:1781:14)',
+  '    at Object..js (node:internal/modules/cjs/loader:1913:10)',
+  '    at Module.load (node:internal/modules/cjs/loader:1505:32)',
+  '    at Function._load (node:internal/modules/cjs/loader:1309:12)',
+  '    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)',
+  '    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)',
+  '    at node:internal/main/run_main_module:36:49',
+  '',
+  'Node.js v22.24.0',
+];
+
+describe('Node runtime errors (the ReferenceError self-heal gap)', () => {
+  it('classifies a ReferenceError as runtime_error with the throwing file and line', () => {
+    const result = classify(NODE_REFERENCE_ERROR);
+
+    assert.equal(result.type, 'runtime_error');
+    assert.equal(result.signal, 'runtime');
+    assert.equal(result.message, 'ReferenceError: formatPrice is not defined');
+    assert.equal(result.file, '/app/lib/cart.js');
+    assert.equal(result.line, 5);
+    assert.equal(result.column, 3);
+  });
+
+  it('classifies "is not a function" as runtime_error with its location', () => {
+    const result = classify([
+      '/app/typeerr.js:2',
+      'o.notAFunction();',
+      '  ^',
+      '',
+      'TypeError: o.notAFunction is not a function',
+      '    at Object.<anonymous> (/app/typeerr.js:2:3)',
+      '    at Module._compile (node:internal/modules/cjs/loader:1968:14)',
+      '',
+      'Node.js v26.15.0',
+    ]);
+
+    assert.equal(result.type, 'runtime_error');
+    assert.equal(result.file, '/app/typeerr.js');
+    assert.equal(result.line, 2);
+  });
+
+  it('reads an ES module stack, turning the file:// URL into a path', () => {
+    const result = classify([
+      'file:///app/lib/esm-cart.mjs:2',
+      '  return missingHelper();',
+      '  ^',
+      '',
+      'ReferenceError: missingHelper is not defined',
+      '    at total (file:///app/lib/esm-cart.mjs:2:3)',
+      '    at file:///app/app.mjs:2:13',
+      '    at #evaluateSync (node:internal/modules/esm/module_job:702:24)',
+    ]);
+
+    assert.equal(result.type, 'runtime_error');
+    assert.equal(result.file, '/app/lib/esm-cart.mjs');
+    assert.equal(result.line, 2);
+    assert.equal(result.column, 3);
+  });
+
+  it('skips a node_modules frame in favour of the first user frame below it', () => {
+    const result = classify([
+      '/app/node_modules/wrap/index.js:1',
+      'module.exports = (fn) => fn(helper);',
+      '                            ^',
+      '',
+      'ReferenceError: helper is not defined',
+      '    at module.exports (/app/node_modules/wrap/index.js:1:29)',
+      '    at /app/src/main.js:7:11',
+      '    at Object.<anonymous> (/app/src/index.js:3:1)',
+    ]);
+
+    assert.equal(result.file, '/app/src/main.js');
+    assert.equal(result.line, 7);
+    assert.equal(result.column, 11);
+  });
+
+  it('falls back to the header Node prints when no frame is usable', () => {
+    const result = classify([
+      '/app/lib/cart.js:5',
+      '  return formatPrice(sum);',
+      '  ^',
+      '',
+      'ReferenceError: formatPrice is not defined',
+      '    at node:internal/main/run_main_module:36:49',
+    ]);
+
+    assert.equal(result.file, '/app/lib/cart.js');
+    assert.equal(result.line, 5);
+  });
+
+  it('reads a Windows stack, including a path with a space and a node_modules frame', () => {
+    const app = ['C:', 'Users', 'Dev', 'My App'].join(BS);
+    const result = classify([
+      app + BS + 'node_modules' + BS + 'wrap' + BS + 'index.js:1',
+      'module.exports = (fn) => fn(helper);',
+      '                            ^',
+      '',
+      'ReferenceError: helper is not defined',
+      '    at module.exports (' + app + BS + 'node_modules' + BS + 'wrap' + BS + 'index.js:1:29)',
+      '    at Object.<anonymous> (' + app + BS + 'src' + BS + 'main.js:7:11)',
+      '    at Module._compile (node:internal/modules/cjs/loader:1781:14)',
+    ]);
+
+    assert.equal(result.type, 'runtime_error');
+    assert.equal(result.file, app + BS + 'src' + BS + 'main.js');
+    assert.equal(result.line, 7);
+    assert.equal(result.column, 11);
+  });
+
+  it('reads a Windows frame that has no function name', () => {
+    const file = ['C:', 'proj', 'viadep.js'].join(BS);
+    const result = classify(['ReferenceError: total is not defined', '    at ' + file + ':3:11']);
+
+    assert.equal(result.file, file);
+    assert.equal(result.line, 3);
+  });
+
+  it('keeps the old TypeError-of-undefined classification and location', () => {
+    const result = classify([
+      "TypeError: Cannot read properties of undefined (reading 'id')",
+      '    at handler (/app/src/routes.js:14:22)',
+    ]);
+
+    assert.equal(result.type, 'runtime_error');
+    assert.equal(result.file, '/app/src/routes.js');
+    assert.equal(result.line, 14);
+  });
+});
+
+describe('isLikelyUserFile', () => {
+  it('rejects internals and node_modules on both path styles', () => {
+    assert.equal(isLikelyUserFile('node:internal/modules/cjs/loader'), false);
+    assert.equal(isLikelyUserFile('/app/node_modules/x/index.js'), false);
+    assert.equal(isLikelyUserFile(['C:', 'app', 'node_modules', 'x', 'index.js'].join(BS)), false);
+    assert.equal(isLikelyUserFile('node_modules/x/index.js'), false);
+    assert.equal(isLikelyUserFile(['C:', 'app', 'src', 'main.js'].join(BS)), true);
+    assert.equal(isLikelyUserFile('/app/src/main.js'), true);
+  });
+});
+
+describe('workspace-scoped locations', () => {
+  function makeTree(): { base: string; ws: string; outside: string } {
+    const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vigyl-monitor-')));
+    const ws = path.join(base, 'ws');
+    const outside = path.join(base, 'outside');
+    fs.mkdirSync(path.join(ws, 'lib'), { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(ws, 'lib', 'cart.js'), 'module.exports = {};');
+    fs.writeFileSync(path.join(ws, 'app.js'), "require('./lib/cart');");
+    fs.writeFileSync(path.join(outside, 'tool.js'), 'module.exports = {};');
+    return { base, ws, outside };
+  }
+
+  it('reports the first frame inside the workspace, relative to it', () => {
+    const { base, ws, outside } = makeTree();
+    try {
+      const result = classifyError(
+        [
+          'ReferenceError: formatPrice is not defined',
+          '    at run (' + path.join(outside, 'tool.js') + ':3:1)',
+          '    at total (' + path.join(ws, 'lib', 'cart.js') + ':5:3)',
+          '    at Object.<anonymous> (' + path.join(ws, 'app.js') + ':2:23)',
+        ],
+        1,
+        { workspaceRoot: ws },
+      );
+
+      assert.equal(result.type, 'runtime_error');
+      assert.equal(result.file, 'lib/cart.js');
+      assert.equal(result.line, 5);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('reports no location when every candidate is outside the workspace', () => {
+    const { base, ws, outside } = makeTree();
+    try {
+      const result = classifyError(
+        [
+          path.join(outside, 'tool.js') + ':3',
+          'helper();',
+          '^',
+          '',
+          'ReferenceError: helper is not defined',
+          '    at run (' + path.join(outside, 'tool.js') + ':3:1)',
+          '    at ../outside/tool.js:3:1',
+          'Error at ' + path.join('..', 'outside', 'tool.js') + ':3:1',
+        ],
+        1,
+        { workspaceRoot: ws },
+      );
+
+      assert.equal(result.type, 'runtime_error');
+      assert.equal(result.file, undefined);
+      assert.equal(result.line, undefined);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('skips a path that does not exist and makes a relative one workspace-relative', () => {
+    const { base, ws } = makeTree();
+    try {
+      const result = classifyError(
+        [
+          'ReferenceError: formatPrice is not defined',
+          '    at total (' + path.join(ws, 'lib', 'gone.js') + ':5:3)',
+          '    at Object.<anonymous> (./lib/cart.js:9:1)',
+        ],
+        1,
+        { workspaceRoot: ws },
+      );
+
+      assert.equal(result.file, 'lib/cart.js');
+      assert.equal(result.line, 9);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('leaves a compile error location unchanged apart from being workspace-relative', () => {
+    const { base, ws } = makeTree();
+    try {
+      const result = classifyError(
+        ['lib/cart.js(1,1): error TS2304: Cannot find name foo.'],
+        1,
+        { workspaceRoot: ws },
+      );
+
+      assert.equal(result.type, 'build_error');
+      assert.equal(result.file, 'lib/cart.js');
+      assert.equal(result.line, 1);
+      assert.equal(result.column, 1);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
   });
 });
