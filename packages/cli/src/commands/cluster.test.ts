@@ -291,6 +291,22 @@ describe('vigyl cluster run', () => {
     assert.equal(text.includes('not-a-key'), false);
   });
 
+  it('never follows a redirect: the key and the request stay with the member', async (t) => {
+    const elsewhere = await fakeApi(() => ({ status: 200, body: completed(ID_A) }));
+    const redirector = http.createServer((_req, res) => {
+      res.writeHead(307, { Location: elsewhere.url + '/v1/commands' });
+      res.end();
+    });
+    servers.push(redirector);
+    await new Promise<void>((resolve) => redirector.listen(0, '127.0.0.1', resolve));
+    const { port } = redirector.address() as AddressInfo;
+    addMembers([['moved', 'http://127.0.0.1:' + port, 'MOVED_KEY']]);
+    output(t);
+    const code = await clusterRun('web', 'x', {}, { dir, env: { MOVED_KEY: fakeKey() } });
+    assert.equal(code, 1);
+    assert.equal(elsewhere.seen.length, 0, 'the redirect target got nothing, so no key either');
+  });
+
   it('shows 403, 422 and lost contact while polling', async (t) => {
     const forbidden = await fakeApi(() => ({ status: 403, body: { error: 'forbidden' } }));
     const rejected = await fakeApi(() => ({ status: 422, body: { id: ID_A, status: 'rejected', reason: 'Blocked by the command policy.' } }));
