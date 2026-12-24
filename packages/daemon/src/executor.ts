@@ -72,6 +72,23 @@ export interface ExecutionResult {
   timedOut: boolean;
   /** True when output was truncated because it exceeded MAX_OUTPUT_BYTES. */
   truncated: boolean;
+  /** Month 16: the session recording of this run, when recordings are on. */
+  recordingId?: string;
+}
+
+/**
+ * Month 16: a session recorder (recordings.ts). The executor hands it every
+ * raw PTY chunk; redaction and the file are the recorder's business. A
+ * recorder that throws never stops a command.
+ */
+export interface CommandRecorder {
+  begin(command: string): CommandRecording | undefined;
+}
+
+export interface CommandRecording {
+  readonly id: string;
+  write(chunk: string): void;
+  finish(exitCode: number): void;
 }
 
 export interface ExecuteOptions {
@@ -658,6 +675,22 @@ export class Executor extends EventEmitter {
   private active: PtyModule.IPty | undefined;
 
   private agentState?: AgentStateReporter;
+  private recorder?: CommandRecorder;
+
+  /** Month 16: record each run's PTY output (recordings.ts). Undefined turns it off. */
+  attachRecorder(recorder: CommandRecorder | undefined): void {
+    this.recorder = recorder;
+  }
+
+  private beginRecording(command: string): CommandRecording | undefined {
+    if (this.recorder === undefined) return undefined;
+    try {
+      return this.recorder.begin(command);
+    } catch (err) {
+      logger.warn('Session recording did not start', { reason: err instanceof Error ? err.message : String(err) });
+      return undefined;
+    }
+  }
 
   /** Report activity to the app's agent pipeline. Optional: works without. */
   attachAgentState(reporter: AgentStateReporter): void {
@@ -768,8 +801,16 @@ export class Executor extends EventEmitter {
       }
 
       this.active = proc;
+      const recording = this.beginRecording(command);
 
       proc.onData((chunk: string) => {
+        if (recording !== undefined) {
+          try {
+            recording.write(chunk);
+          } catch {
+            // the recorder logs its own failures; the command carries on
+          }
+        }
         if (buffer.length + chunk.length > MAX_OUTPUT_BYTES) {
           if (!truncated) {
             truncated = true;
@@ -813,6 +854,13 @@ export class Executor extends EventEmitter {
         this.active = undefined;
 
         const code = timedOut ? EXIT_TIMEOUT : (exitCode ?? 0);
+        if (recording !== undefined) {
+          try {
+            recording.finish(code);
+          } catch {
+            // as above
+          }
+        }
         const result: ExecutionResult = {
           command,
           cwd,
@@ -823,6 +871,7 @@ export class Executor extends EventEmitter {
           durationMs: Date.now() - startedAt,
           timedOut,
           truncated,
+          ...(recording === undefined ? {} : { recordingId: recording.id }),
         };
 
         logger[code === 0 ? 'info' : 'warn']('Command finished', {

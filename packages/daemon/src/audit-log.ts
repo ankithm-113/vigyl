@@ -849,6 +849,15 @@ export function auditCommandResult(
   });
 }
 
+/**
+ * Month 16: a short, one-way reference to an approval id, written in the
+ * detail of approval_requested and of its decision so analytics can pair
+ * them. The id itself is a live handle until it is used; the reference is not.
+ */
+export function approvalRef(approvalId: string): string {
+  return createHash('sha256').update('vigyl-approval:' + approvalId).digest('hex').slice(0, 16);
+}
+
 /** approval_requested / approval_granted / approval_denied. */
 export function auditApproval(
   stateDir: string,

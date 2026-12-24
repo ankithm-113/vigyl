@@ -102,6 +102,9 @@ import {
 } from './workflows';
 import type { WorkflowEditorSource } from './dashboard-workflows';
 import { SchedulesConfigSchema, WorkflowsConfigSchema } from './config';
+import { RecordingsConfigSchema } from './config';
+import { RecordingStore, withRecordingContext, type RecordingContext } from './recordings';
+import { approvalRef } from './audit-log';
 import { RunbookService, alertTriageText, type AlertAssessment, type RunbookSuggestion } from './runbook-service';
 import { formatTriage } from './triage';
 import { IncidentService, isIncidentCommand, runIncidentCommand } from './incident-service';
@@ -143,6 +146,8 @@ export interface CompletedResult {
   status: 'completed';
   /** Handle for retrieving the untruncated output, when one was stored. */
   commandId?: string;
+  /** Month 16: the session recording of the last run, when recordings are on. */
+  recordingId?: string;
   command: string;
   description: string;
   attempts: number;
@@ -155,6 +160,8 @@ export interface FailedResult {
   status: 'failed';
   /** Handle for retrieving the untruncated output, when one was stored. */
   commandId?: string;
+  /** Month 16: the session recording of the last run, when recordings are on. */
+  recordingId?: string;
   command: string;
   description: string;
   attempts: number;
@@ -454,6 +461,8 @@ export class VigylDaemon {
   /** Month 16: scheduled requests and workflows. Neither ever runs anything destructive. */
   private readonly scheduler: Scheduler;
   private readonly workflows: WorkflowService;
+  /** Month 16: session recordings, when recordings.enabled. */
+  private readonly recordingStore: RecordingStore | undefined;
   private automationTimer: NodeJS.Timeout | undefined;
   private stopAlertTrigger: (() => void) | undefined;
   private readonly automationListeners: Array<(notice: AutomationNotice) => void> = [];
@@ -540,6 +549,14 @@ export class VigylDaemon {
     // fakes without the hook, so it is attached only where it exists.
     for (const part of [this.supervisor, this.executor, this.selfHeal, this.mcp] as unknown[]) {
       (part as { attachAgentState?: (reporter: AgentStateReporter) => void }).attachAgentState?.(this.agents);
+    }
+    // Month 16: record each run's PTY output, redacted, when recordings are on.
+    const recordingSettings = config.recordings ?? RecordingsConfigSchema.parse({});
+    this.recordingStore = recordingSettings.enabled
+      ? new RecordingStore({ stateDir: path.join(config.workspace_root, '.vigyl'), settings: recordingSettings })
+      : undefined;
+    if (this.recordingStore !== undefined) {
+      (this.executor as { attachRecorder?: (recorder: RecordingStore) => void }).attachRecorder?.(this.recordingStore);
     }
     // Under .vigyl/logs, alongside daemon.log, so one directory holds all output.
     this.logs = new CommandLogStore(path.join(stateDir, 'logs', 'commands'));
@@ -1069,7 +1086,7 @@ export class VigylDaemon {
     }
 
     this.counts.commandsRun += 1;
-    const result = await this.execute(parsed, onProgress);
+    const result = await this.execute(parsed, onProgress, options.owner);
     this.remember(options.owner, userMessage, result);
     return result;
   }
@@ -1128,7 +1145,7 @@ export class VigylDaemon {
     if (gate.needsApproval || reasons.length > 0) {
       this.counts.approvalsRequested += 1;
       const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates, this.approversFor(policy));
-      auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons });
+      auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
       return {
         status: 'approval_required',
         approvalId: approval.id,
@@ -1180,7 +1197,7 @@ export class VigylDaemon {
         const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gateReasons];
         this.counts.approvalsRequested += 1;
         const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates, this.approversFor(policy));
-        auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, agent: agentRequest.name });
+        auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, agent: agentRequest.name, approvalRef: approvalRef(approval.id) });
         return {
           status: 'approval_required',
           approvalId: approval.id,
@@ -1224,7 +1241,7 @@ export class VigylDaemon {
   ): ApprovalRequiredResult {
     this.counts.approvalsRequested += 1;
     const approval = this.toolApprovals.create(call, reasons, owner, delegates);
-    auditApproval(this.auditState, 'approval_requested', owner, call.tool, 'pending', { reasons });
+    auditApproval(this.auditState, 'approval_requested', owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
     return {
       status: 'approval_required',
       approvalId: approval.id,
@@ -1466,7 +1483,7 @@ export class VigylDaemon {
   ): ApprovalRequiredResult {
     this.counts.approvalsRequested += 1;
     const approval = this.approvals.create(parsed, reasons, owner, delegates, approvers);
-    auditApproval(this.auditState, 'approval_requested', owner, parsed.command, 'pending', { reasons });
+    auditApproval(this.auditState, 'approval_requested', owner, parsed.command, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
     return {
       status: 'approval_required',
       approvalId: approval.id,
@@ -1510,11 +1527,11 @@ export class VigylDaemon {
       // Month 15: a deny added to the policy since the request still wins.
       const recheck = this.checkPolicy(toolClaim.approval.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
       if (recheck.action === 'deny') {
-        auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'denied', { policy: recheck.ruleId });
+        auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'denied', { policy: recheck.ruleId, approvalRef: approvalRef(approvalId) });
         return { status: 'rejected', command: call.tool, reason: recheck.message };
       }
       this.counts.approvalsGranted += 1;
-      auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success');
+      auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success', { approvalRef: approvalRef(approvalId) });
       // A playbook start or step (Month 11): the runner runs the approved call and carries on.
       const fromPlaybook = await this.playbooks.approved(approvalId, {
         ...(options.owner === undefined ? {} : { owner: options.owner }),
@@ -1536,13 +1553,13 @@ export class VigylDaemon {
     const draftClaim = this.scheduler.drafts.claim(approvalId, options.owner);
     if (draftClaim.ok) {
       this.counts.approvalsGranted += 1;
-      auditApproval(this.auditState, 'approval_granted', options.owner, 'schedule', 'success');
+      auditApproval(this.auditState, 'approval_granted', options.owner, 'schedule', 'success', { approvalRef: approvalRef(approvalId) });
       return this.scheduler.confirm(draftClaim.approval);
     }
     const workflowClaim = this.workflows.approvals.claim(approvalId, options.owner);
     if (workflowClaim.ok) {
       this.counts.approvalsGranted += 1;
-      auditApproval(this.auditState, 'approval_granted', options.owner, 'workflow ' + workflowClaim.approval.subject.workflow.name, 'success');
+      auditApproval(this.auditState, 'approval_granted', options.owner, 'workflow ' + workflowClaim.approval.subject.workflow.name, 'success', { approvalRef: approvalRef(approvalId) });
       return this.workflows.resume(workflowClaim.approval);
     }
 
@@ -1575,13 +1592,13 @@ export class VigylDaemon {
     // Month 15: a deny added to the policy since the request still wins.
     const recheck = this.checkPolicy(claim.approval.owner, (context) => commandRequest(claim.approval.subject, context));
     if (recheck.action === 'deny') {
-      auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'denied', { policy: recheck.ruleId });
+      auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'denied', { policy: recheck.ruleId, approvalRef: approvalRef(approvalId) });
       return { status: 'rejected', command: claim.approval.subject.command, reason: recheck.message };
     }
 
     this.counts.approvalsGranted += 1;
-    auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success');
-    const result = await this.execute(claim.approval.subject, onProgress);
+    auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success', { approvalRef: approvalRef(approvalId) });
+    const result = await this.execute(claim.approval.subject, onProgress, options.owner);
     this.remember(options.owner, claim.approval.subject.description, result);
     this.automationSettled(approvalId, 'approved', result);
     return result;
@@ -1602,7 +1619,7 @@ export class VigylDaemon {
     const deniedAutomation = this.scheduler.denyDraft(approvalId, options.owner) || this.workflows.deny(approvalId, options.owner);
     const denied = deniedTool || deniedCommand || deniedRunbook || deniedGrant || deniedAutomation;
     if (denied) this.counts.approvalsDenied += 1;
-    if (denied) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
+    if (denied) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied', { approvalRef: approvalRef(approvalId) });
     if (deniedTool || deniedCommand) this.automationSettled(approvalId, 'denied');
     return denied;
   }
@@ -2335,7 +2352,28 @@ export class VigylDaemon {
     });
   }
 
-  private async execute(parsed: ParsedCommand, onProgress: ProgressReporter): Promise<CommandResult> {
+  /** Month 16: the session recordings, for the dashboard and the CLI (undefined when off). */
+  get recordings(): RecordingStore | undefined {
+    return this.recordingStore;
+  }
+
+  /**
+   * Run a parsed command. With recordings on, the run happens inside a
+   * recording context, so every executor run is tagged with the owner and the
+   * result carries the last recording's id.
+   */
+  private async execute(parsed: ParsedCommand, onProgress: ProgressReporter, owner?: ApprovalOwner): Promise<CommandResult> {
+    if (this.recordingStore === undefined) return this.executeRun(parsed, onProgress);
+    const context: RecordingContext = { ...(owner === undefined ? {} : { owner: String(owner) }), ids: [] };
+    const result = await withRecordingContext(context, () => this.executeRun(parsed, onProgress));
+    const recordingId = context.ids[context.ids.length - 1];
+    if (recordingId !== undefined && (result.status === 'completed' || result.status === 'failed')) {
+      return { ...result, recordingId };
+    }
+    return result;
+  }
+
+  private async executeRun(parsed: ParsedCommand, onProgress: ProgressReporter): Promise<CommandResult> {
     if (isDeployCommand(parsed)) {
       const blocked = await this.secretsGateBlock(parsed.command);
       if (blocked !== undefined) return { status: 'rejected', command: parsed.command, reason: blocked };
