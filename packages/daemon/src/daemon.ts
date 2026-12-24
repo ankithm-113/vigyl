@@ -42,7 +42,7 @@ import type { ApprovalRisk } from './channels/types';
 
 import { SecurityError, SecurityLayer } from './security';
 import { HealthMonitor, type HealthAlert, type HealthMetrics } from './health';
-import { BuiltinHealth, BuiltinHealthConfigSchema, parseBuiltinHealthCommand, type BuiltinHealthRequest } from './builtin-health';
+import { BuiltinHealth, BuiltinHealthConfigSchema, parseBuiltinHealthCommand, type BuiltinHealthOptions, type BuiltinHealthRequest } from './builtin-health';
 import { HistoryStore, type HistoryEntry } from './history';
 import { CommandLogStore, type StoredLog } from './log-store';
 import { LOG_DIR, logger } from './logger';
@@ -496,6 +496,8 @@ export class VigylDaemon {
       escalator?: Escalator;
       /** How MCP servers are reached; tests pass a fake. Default: spawn them over stdio. */
       mcpFactory?: McpClientFactory;
+      /** Part 2: the built-in health's command runner and platform; tests pass fakes. */
+      health?: Pick<BuiltinHealthOptions, 'runner' | 'platform'>;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -577,6 +579,7 @@ export class VigylDaemon {
       analyzePaths: config.analyze?.paths ?? [],
       watchFiles: config.analyze?.watch.files ?? [],
       llm: () => this.analyzerLlm,
+      ...(parts.health ?? {}),
       onForecastAlerts: (alerts) => {
         const chatIds = this.monitor.subscribedChatIds;
         for (const alert of alerts) {

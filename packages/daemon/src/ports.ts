@@ -86,7 +86,8 @@ function dedupe(listeners: Listener[]): Listener[] {
     out.push(listener);
   }
   return out
-    .sort((a, b) => a.port - b.port || a.address.localeCompare(b.address))
+    // Code-unit order, not locale order: the same list on every machine.
+    .sort((a, b) => a.port - b.port || (a.address < b.address ? -1 : a.address > b.address ? 1 : 0))
     .slice(0, MAX_LISTENERS);
 }
 

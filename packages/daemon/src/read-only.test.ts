@@ -142,6 +142,11 @@ describe('buildCheckCommand', () => {
     assert.equal(refusalCode(() => buildCheckCommand('journal', { unit: 'api', lines: 0 }, context)), 'bad_args');
     assert.equal(refusalCode(() => buildCheckCommand('journal', { unit: 'api', lines: 501 }, context)), 'bad_args');
     assert.equal(refusalCode(() => buildCheckCommand('journal', { unit: 'api', lines: '5; reboot' }, context)), 'bad_args');
+    // Part 2 (log search): the window is a whole number of minutes, one token.
+    assert.deepEqual(buildCheckCommand('journal', { unit: 'api', lines: 10, since_minutes: 60 }, context).argv.slice(-1), ['--since=-60min']);
+    for (const since of [0, 10_081, 1.5, '60; reboot', '-1']) {
+      assert.equal(refusalCode(() => buildCheckCommand('journal', { unit: 'api', since_minutes: since }, context)), 'bad_args', String(since));
+    }
     assert.equal(refusalCode(() => buildCheckCommand('grep_count', { path: logFile, pattern: "x' ; reboot ; '" }, context)), 'bad_args');
     assert.equal(refusalCode(() => buildCheckCommand('grep_count', { path: logFile, pattern: 'a' + String.fromCharCode(10) + 'b' }, context)), 'bad_args');
     assert.equal(refusalCode(() => buildCheckCommand('uptime', [1], context)), 'bad_args');
