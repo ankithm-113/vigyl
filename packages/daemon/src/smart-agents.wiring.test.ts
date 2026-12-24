@@ -330,12 +330,16 @@ describe('feature 61: per-server memory', () => {
     assert.match(id, new RegExp('^m-[0-9a-f]{8}$'));
     const listed = await d.handleCommand('/memory', noop, { owner: 42 });
     assert.ok(listed.status === 'tool_result' && listed.text.includes('the api runs under pm2'));
+    // Only facts that share a word with the request are given: "show the log" gets none.
     s.parses.push(parsed({ action: 'logs', command: 'tail -n 5 app.log' }));
     await d.handleCommand('show the log', noop, { owner: 42 });
-    assert.ok(s.contexts[0]?.memory?.includes('the api runs under pm2'));
+    assert.equal(s.contexts[0]?.memory, undefined);
+    s.parses.push(parsed({ action: 'restart', command: 'pm2 restart api' }));
+    await d.handleCommand('restart the api', noop, { owner: 42 });
+    assert.ok(s.contexts[1]?.memory?.includes('the api runs under pm2'));
     assert.equal((await d.handleCommand('/forget ' + id, noop, { owner: 42 })).status, 'tool_result');
     const after = await d.handleCommand('/memory', noop, { owner: 42 });
-    assert.ok(after.status === 'tool_result' && !after.text.includes('pm2'));
+    assert.ok(after.status === 'tool_result' && !after.text.includes('runs under pm2'));
   });
 
   it('a secret is refused, not stored', async (t) => {

@@ -19,9 +19,14 @@
  * MAX_FACT_CHARS, at most two line breaks in what was typed), and nothing
  * that reads command output calls this module.
  *
- * HOW IT IS USED. contextText() gives the Supervisor the most useful facts,
- * capped, and supervisor.ts fences them as data like every other untrusted
- * text. A fact cannot change a rule or an approval: it is only context.
+ * HOW IT IS USED. contextText() gives the Supervisor the facts that share a
+ * word with the request, capped, and supervisor.ts fences them as data like
+ * every other untrusted text. A fact cannot change a rule or an approval: it
+ * is only context. Only RELEVANT facts, because measured on the real model
+ * (docs/MEMORY.md) an unrelated memory block moved unrelated answers: "where
+ * am I" and an in-workspace delete started being refused, and "do that again"
+ * with no history repeated a remembered restart. A request that shares no
+ * word with any fact gets exactly the prompt it got before.
  */
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -144,6 +149,22 @@ export type RememberResult = { ok: true; fact: MemoryFact } | { ok: false; reaso
 /** Programs whose successes are not worth remembering: they say nothing about the server. */
 const TRIVIAL_PROGRAMS: ReadonlySet<string> = new Set(['echo', 'pwd', 'whoami', 'date', 'true', 'cd', 'dir', 'ls', 'cat', 'type']);
 
+/** Words too common to make a fact relevant to a request. */
+const STOP_WORDS: ReadonlySet<string> = new Set([
+  'the', 'and', 'for', 'you', 'can', 'please', 'what', 'that', 'this', 'with', 'from', 'again', 'show', 'run', 'tell',
+  'are', 'was', 'its', 'how', 'why', 'where', 'when', 'all', 'any', 'now', 'out', 'get', 'let', 'see', 'one', 'our',
+  'worked', 'fixed', 'not', 'but', 'has', 'have', 'had', 'into', 'onto', 'then', 'there', 'here', 'them', 'they',
+]);
+
+/** Lower-case words of three or more letters or digits, minus stop words. */
+export function relevantWords(text: string): Set<string> {
+  const out = new Set<string>();
+  for (const word of text.toLowerCase().split(new RegExp('[^a-z0-9]+'))) {
+    if (word.length >= 3 && !STOP_WORDS.has(word)) out.add(word);
+  }
+  return out;
+}
+
 export class ServerMemory {
   private readonly stateDir: string;
   private readonly now: () => Date;
@@ -237,12 +258,18 @@ export class ServerMemory {
   }
 
   /**
-   * The facts for the Supervisor: remembered notes first, then learned facts
-   * by use and recency, as "- text" lines up to maxChars. Undefined when
-   * there is nothing, so the prompt stays exactly as it was.
+   * The facts for the Supervisor: those sharing a word with `request` (all,
+   * when no request is given), remembered notes first, then learned facts by
+   * use and recency, as "- text" lines up to maxChars. Undefined when nothing
+   * is relevant, so the prompt stays exactly as it was.
    */
-  contextText(maxChars = MEMORY_CONTEXT_CHARS): string | undefined {
-    const facts = this.list().sort((a, b) => {
+  contextText(request?: string, maxChars = MEMORY_CONTEXT_CHARS): string | undefined {
+    const wanted = request === undefined ? undefined : relevantWords(request);
+    const facts = this.list().filter((fact) => {
+      if (wanted === undefined) return true;
+      for (const word of relevantWords(fact.text)) if (wanted.has(word)) return true;
+      return false;
+    }).sort((a, b) => {
       if (a.source !== b.source) return a.source === 'remembered' ? -1 : 1;
       if (a.uses !== b.uses) return b.uses - a.uses;
       return a.lastSeenAt < b.lastSeenAt ? 1 : -1;

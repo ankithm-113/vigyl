@@ -111,10 +111,22 @@ describe('server memory (61)', () => {
     const memory = new ServerMemory({ stateDir: dir });
     for (let i = 0; i < 30; i += 1) memory.learnCommand({ command: 'pm2 restart svc' + i, description: 'Restart service ' + i + '.', destructive: false });
     memory.remember('production is the box called web-1');
-    const text = memory.contextText(300) ?? '';
+    const text = memory.contextText(undefined, 300) ?? '';
     assert.ok(text.length <= 300);
     assert.ok(text.startsWith('- production is the box called web-1'));
     assert.equal(new ServerMemory({ stateDir: path.join(dir, 'empty') }).contextText(), undefined);
+  });
+
+  it('gives only facts that share a word with the request; an unrelated request gets none', () => {
+    const memory = new ServerMemory({ stateDir: dir });
+    memory.learnCommand({ command: 'pm2 restart api', description: 'Restart the API with pm2.', destructive: false });
+    memory.remember('the worker logs are in /var/log/worker');
+    assert.equal(memory.contextText('where am I'), undefined);
+    assert.equal(memory.contextText('do that again'), undefined);
+    assert.equal(memory.contextText('delete the notes folder'), undefined);
+    assert.ok(memory.contextText('restart the api')?.includes('pm2 restart api'));
+    assert.ok(!(memory.contextText('restart the api') ?? '').includes('worker'));
+    assert.ok(memory.contextText('show the worker logs')?.includes('/var/log/worker'));
   });
 
   it('parses /memory, /remember and /forget', () => {

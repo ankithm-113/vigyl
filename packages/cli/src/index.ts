@@ -778,15 +778,6 @@ memoryCommand
     finish(memoryClear(flags));
   });
 
-program
-  .command('run')
-  .description('Show what a request would run, its risk and what it touches, without running it (--dry-run)')
-  .argument('<request>', 'the request, in quotes')
-  .option('--dry-run', 'parse and report only; nothing runs (required)')
-  .action(async (request: string, flags: { dryRun?: boolean }) => {
-    const { runDryRun } = await import('./commands/smart');
-    finish(await runDryRun(request, flags));
-  });
 
 program
   .command('explain')
@@ -1170,10 +1161,20 @@ slm
     finish(await slmStatus());
   });
 
+// `vigyl run` with no arguments is the foreground daemon that `start` spawns.
+// `vigyl run --dry-run "<request>"` (part 2, feature 64) only reports; a request
+// without --dry-run is refused rather than mistaken for the daemon.
 program
   .command('run', { hidden: true })
-  .description('Run the daemon in the foreground (used internally by `start`)')
-  .action(async () => {
+  .description('Run the daemon in the foreground (used internally by `start`); with --dry-run "<request>", show what a request would run without running it')
+  .argument('[request]', 'with --dry-run: the request, in quotes')
+  .option('--dry-run', 'parse and report only; nothing runs')
+  .action(async (request: string | undefined, flags: { dryRun?: boolean }) => {
+    if (flags.dryRun === true || request !== undefined) {
+      const { runDryRun } = await import('./commands/smart');
+      finish(await runDryRun(request ?? '', flags));
+      return;
+    }
     const { runForeground } = await import('./run');
     finish(await runForeground());
   });

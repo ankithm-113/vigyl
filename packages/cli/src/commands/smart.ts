@@ -141,7 +141,7 @@ export async function runDryRun(request: string, flags: { dryRun?: boolean }, de
   logger.silent = true;
   try {
     const security = new SecurityLayer(cfg.workspace_root);
-    const memory = cfg.memory?.enabled === false ? undefined : new ServerMemory({ stateDir: stateDir(cfg.workspace_root) }).contextText();
+    const memory = cfg.memory?.enabled === false ? undefined : new ServerMemory({ stateDir: stateDir(cfg.workspace_root) }).contextText(request);
     const parse = deps.parse ?? ((text: string, context: SupervisorContext) => new Supervisor(resolveLlm(cfg, 'supervisor')).parseCommand(text, context));
     const parsed = await charged(cfg, async () => ({
       value: await parse(request, {

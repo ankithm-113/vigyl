@@ -1044,7 +1044,7 @@ export class VigylDaemon {
       const recentOutput =
         options.owner === undefined ? undefined : this.sessions.recentOutput(options.owner);
 
-      const memory = this.memoryContext();
+      const memory = this.memoryContext(userMessage);
       parsed = await this.supervisor.parseCommand(userMessage, {
         workspaceRoot: this.security.workspaceRoot,
         platform: process.platform,
@@ -1799,11 +1799,11 @@ export class VigylDaemon {
     return this.config.memory?.enabled !== false;
   }
 
-  /** The facts the Supervisor sees, capped by ServerMemory; undefined when off or empty. */
-  private memoryContext(): string | undefined {
+  /** The facts relevant to this request, capped by ServerMemory; undefined when off or none. */
+  private memoryContext(request: string): string | undefined {
     if (!this.memoryEnabled) return undefined;
     try {
-      return this.memory.contextText();
+      return this.memory.contextText(request);
     } catch {
       return undefined;
     }
@@ -1947,7 +1947,7 @@ export class VigylDaemon {
     let parsed: ParsedCommand;
     try {
       onProgress('🧠 Working out what would run (dry run: nothing runs)...');
-      const memory = this.memoryContext();
+      const memory = this.memoryContext(command.request);
       parsed = await this.supervisor.parseCommand(command.request, {
         workspaceRoot: this.security.workspaceRoot,
         platform: process.platform,
