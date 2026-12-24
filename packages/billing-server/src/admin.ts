@@ -2,7 +2,9 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { isValidAdminKey } from './config';
+import { affiliatePayoutsReport, isAffiliateId, recordAffiliatePayout } from './affiliates';
 import { payoutsReport } from './marketplace';
+import { approveApplication, isApplicationId, mailProgramLicence, programsReport, rejectApplication } from './programs';
 import type { Dependencies } from './webhook';
 
 const MINUTE = 60_000;
@@ -15,16 +17,27 @@ function digest(key: string): Buffer {
 
 type SendJson = (response: ServerResponse, status: number, body: object) => void;
 
-export const ADMIN_PATHS = ['/admin/metrics', '/admin/payouts'];
+export const ADMIN_PATHS = ['/admin/metrics', '/admin/payouts', '/admin/programs', '/admin/affiliates'];
 
-export function createAdminHandler({ config, db, clock }: Dependencies, json: SendJson) {
+// Part 2: the admin's write actions. Approving a programme application issues
+// a free licence; recording an affiliate payout only notes one made by hand.
+const PROGRAM_ACTION = new RegExp('^/admin/programs/(app_[A-Za-z0-9_-]{16})/(approve|reject)$');
+const PAYOUT_ACTION = new RegExp('^/admin/affiliates/(af_[A-Za-z0-9_-]{16})/payouts$');
+
+export function isAdminPost(path: string | undefined): boolean {
+  const bare = path?.split('?', 1)[0] ?? '';
+  return PROGRAM_ACTION.test(bare) || PAYOUT_ACTION.test(bare);
+}
+
+export function createAdminHandler({ config, db, clock, mailer }: Dependencies, json: SendJson,
+    readBody: (request: IncomingMessage) => Promise<Buffer> = async () => Buffer.alloc(0)) {
   if (!isValidAdminKey(config.adminKey)) return;
   const expected = digest(config.adminKey);
   // One rolling window for all clients. Keep at most ten timestamps.
   let failures: number[] = [];
   let blockedUntil = 0;
 
-  return (request: IncomingMessage, response: ServerResponse): void => {
+  return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     response.setHeader('X-Content-Type-Options', 'nosniff');
     const now = clock();
     const time = now.getTime();
@@ -49,8 +62,43 @@ export function createAdminHandler({ config, db, clock }: Dependencies, json: Se
     }
     // The same key and lockout for both reports. Payouts only reports what is
     // owed: paying authors stays a manual step outside this server.
-    const path = request.url?.split('?', 1)[0];
-    json(response, 200, path === '/admin/payouts' ? payoutsReport(db, now) : metrics(db, now));
+    const path = request.url?.split('?', 1)[0] ?? '';
+    if (request.method === 'POST') {
+      const program = PROGRAM_ACTION.exec(path);
+      if (program && isApplicationId(program[1])) {
+        if (program[2] === 'reject') {
+          const rejected = rejectApplication(db, program[1], now);
+          json(response, rejected ? 200 : 409, rejected ? { ok: true } : { error: 'That application is not pending' });
+          return;
+        }
+        const license = approveApplication(db, config, program[1], 'admin', now);
+        if (!license) {
+          json(response, 409, { error: 'That application is not pending' });
+          return;
+        }
+        const sent = await mailProgramLicence(db, config, mailer, license, now);
+        json(response, 200, { ok: true, valid_until: license.valid_until, key_sent: sent });
+        return;
+      }
+      const payout = PAYOUT_ACTION.exec(path);
+      if (payout && isAffiliateId(payout[1])) {
+        let body: Record<string, unknown> = {};
+        try {
+          const parsed: unknown = JSON.parse((await readBody(request)).toString('utf8'));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+        } catch {
+          // An unreadable body is answered like a wrong shape below.
+        }
+        const result = recordAffiliatePayout(db, payout[1], body, now.toISOString());
+        json(response, result.ok ? 200 : result.status, result.ok ? { ok: true } : { error: result.error });
+        return;
+      }
+      json(response, 404, { error: 'Not found' });
+      return;
+    }
+    json(response, 200, path === '/admin/payouts' ? payoutsReport(db, now)
+      : path === '/admin/programs' ? programsReport(db, now)
+      : path === '/admin/affiliates' ? affiliatePayoutsReport(db, now) : metrics(db, now));
   };
 }
 

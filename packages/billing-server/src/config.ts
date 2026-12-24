@@ -1,3 +1,4 @@
+import { loadBusinessConfig, type BusinessConfig } from './business-config';
 import { loadPaidPlugins, type PaidPlugin } from './plugin-registry';
 
 export interface Config {
@@ -39,6 +40,9 @@ export interface Config {
   // Paid plugins (Month 16 feature 60), from PLUGIN_REGISTRY_PATH. Empty when
   // unset or invalid: POST /checkout/plugin then answers 404.
   paidPlugins: PaidPlugin[];
+  // Part 2 features 109-112 (business-config.ts): credit packs, the student
+  // and open-source programme, affiliates and the expert directory.
+  business: BusinessConfig;
 }
 
 // The msp plan sells client orgs in tens: a subscription quantity of 2 is 20.
@@ -246,5 +250,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(referralCoupon ? { stripeReferralCoupon: referralCoupon } : {}),
     ...(relaySigningKey ? { relaySigningKey } : {}),
     paidPlugins,
+    business: loadBusinessConfig(env, [...defined, ...paidPlugins.map(plugin => plugin.stripePrice)], github),
   };
 }

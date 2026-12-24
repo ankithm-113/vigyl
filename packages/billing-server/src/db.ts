@@ -144,6 +144,124 @@ export function openDatabase(path: string): DatabaseSync {
       purchased_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS plugin_purchases_ref ON plugin_purchases (licence_ref, plugin);
+    -- Part 2 feature 109: pay-as-you-go credit packs. One account per buyer
+    -- email (stored lower case); its key is derived from the account id, so
+    -- only the hash is stored. used is the highest count a daemon reported.
+    CREATE TABLE IF NOT EXISTS credit_accounts (
+      id TEXT PRIMARY KEY,
+      email TEXT UNIQUE NOT NULL,
+      key_hash TEXT UNIQUE NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0 CHECK(used >= 0),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    -- One row per paid credit Checkout Session. removed is what refunds asked
+    -- to take back; applied is what was taken (never more than was unused).
+    CREATE TABLE IF NOT EXISTS credit_purchases (
+      session_id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL,
+      pack TEXT NOT NULL,
+      credits INTEGER NOT NULL CHECK(credits > 0),
+      amount INTEGER NOT NULL CHECK(amount >= 0),
+      currency TEXT NOT NULL,
+      payment_intent TEXT,
+      removed INTEGER NOT NULL DEFAULT 0 CHECK(removed >= 0),
+      applied INTEGER NOT NULL DEFAULT 0 CHECK(applied >= 0),
+      purchased_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS credit_purchases_account ON credit_purchases (account_id);
+    CREATE INDEX IF NOT EXISTS credit_purchases_intent ON credit_purchases (payment_intent);
+    -- Part 2 feature 110: student and open-source applications. Only what a
+    -- decision needs: the email, the evidence (an email domain or owner/repo),
+    -- the GitHub login the check ran as, the check result and the decision.
+    CREATE TABLE IF NOT EXISTS program_applications (
+      id TEXT PRIMARY KEY,
+      kind TEXT NOT NULL CHECK(kind IN ('student','oss')),
+      email TEXT NOT NULL,
+      evidence TEXT NOT NULL,
+      github_login TEXT,
+      check_result TEXT NOT NULL DEFAULT 'not_checked' CHECK(check_result IN ('passed','failed','not_checked')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected')),
+      decided_by TEXT CHECK(decided_by IS NULL OR decided_by IN ('auto','admin')),
+      created_at TEXT NOT NULL,
+      decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS program_applications_email ON program_applications (email, created_at);
+    CREATE TABLE IF NOT EXISTS oss_checks (
+      state_hash TEXT PRIMARY KEY,
+      application_id TEXT NOT NULL,
+      session_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
+    -- Part 2 feature 111: affiliates. Earnings are recorded from invoice.paid
+    -- and payouts are recorded by hand; no money is ever sent from here.
+    CREATE TABLE IF NOT EXISTS affiliates (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      email TEXT UNIQUE NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS affiliate_referrals (
+      subscription_id TEXT PRIMARY KEY,
+      affiliate_id TEXT NOT NULL,
+      customer_id TEXT,
+      share_bps INTEGER NOT NULL CHECK(share_bps BETWEEN 0 AND 10000),
+      created_at TEXT NOT NULL,
+      ends_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active','self'))
+    );
+    CREATE INDEX IF NOT EXISTS affiliate_referrals_affiliate ON affiliate_referrals (affiliate_id);
+    CREATE TABLE IF NOT EXISTS affiliate_earnings (
+      invoice_id TEXT PRIMARY KEY,
+      affiliate_id TEXT NOT NULL,
+      subscription_id TEXT NOT NULL,
+      amount_paid INTEGER NOT NULL CHECK(amount_paid >= 0),
+      amount_refunded INTEGER NOT NULL DEFAULT 0 CHECK(amount_refunded >= 0),
+      currency TEXT NOT NULL,
+      share_bps INTEGER NOT NULL,
+      void INTEGER NOT NULL DEFAULT 0,
+      paid_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS affiliate_earnings_affiliate ON affiliate_earnings (affiliate_id, currency);
+    CREATE TABLE IF NOT EXISTS affiliate_payouts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      affiliate_id TEXT NOT NULL,
+      amount INTEGER NOT NULL CHECK(amount > 0),
+      currency TEXT NOT NULL,
+      note TEXT,
+      recorded_at TEXT NOT NULL
+    );
+    -- Card fingerprints Stripe reported on charges, only to spot an affiliate
+    -- paying for their own referral with the same card.
+    CREATE TABLE IF NOT EXISTS payment_fingerprints (
+      customer_id TEXT NOT NULL,
+      fingerprint TEXT NOT NULL,
+      PRIMARY KEY (customer_id, fingerprint)
+    );
+    -- Part 2 feature 112: expert session requests. Booking is by contact; the
+    -- access itself is a grant the customer approves on their own daemon.
+    CREATE TABLE IF NOT EXISTS expert_requests (
+      id TEXT PRIMARY KEY,
+      expert_id TEXT NOT NULL,
+      expert_name TEXT NOT NULL,
+      email TEXT NOT NULL,
+      scope TEXT NOT NULL,
+      minutes INTEGER NOT NULL,
+      note TEXT,
+      status TEXT NOT NULL DEFAULT 'requested' CHECK(status IN ('requested','cancelled')),
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS expert_requests_email ON expert_requests (email, status);
+    -- Part 2 feature 114: the latest counts a client org's daemon reported
+    -- with /license/validate. Counts only: no hostnames, no messages.
+    CREATE TABLE IF NOT EXISTS msp_org_health (
+      org_id TEXT PRIMARY KEY,
+      last_validated_at TEXT NOT NULL,
+      open_incidents INTEGER,
+      failed_checks INTEGER,
+      reported_at TEXT
+    );
   `);
   try {
     if (migrateLicensePlans(db)) console.log('Migrated the licenses table to accept the enterprise and msp plans');

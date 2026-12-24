@@ -190,7 +190,7 @@ ${prices.enterprise === undefined ? '' : `  <section>
     ${checkoutForm('enterprise', prices.enterpriseAnnual, ref)}
   </section>
 `}</div>
-${ref === undefined ? '<p>Have a promotion code? Enter it on the checkout page.</p>'
+${ref === undefined || ref.startsWith('aff_') ? '<p>Have a promotion code? Enter it on the checkout page.</p>'
     : `<p>You came with a referral link: a valid one adds the referral discount at checkout. Stripe takes one discount
 per checkout, so a referral checkout has no promotion-code field. To use a promotion code instead,
 <a href="/pricing">choose a plan without the referral</a>.</p>`}
