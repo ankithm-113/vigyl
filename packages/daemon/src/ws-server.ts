@@ -45,6 +45,7 @@ import type { ApprovalDelegate } from './hitl';
 import type { OnCallStore } from './oncall';
 import { METRICS_MESSAGES, type MetricsOutcome } from './metrics';
 import type { AnalysisOutcome, BillingStatus } from './daemon';
+import type { InvestigationOutcome } from './investigate-command';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
 import { DeviceAlertLimiter, type AlertEvent, type AlertFeedLike, type AlertRecord } from './alerts';
 import {
@@ -515,6 +516,8 @@ export interface WsDaemonLike {
   serverFacts?(): DaemonServerFacts;
   /** "/analyze <path or service>" (Month 7); absent means not offered. */
   analyze?(argument: string, options: { owner?: string; onProgress?: (message: string) => void }): Promise<AnalysisOutcome>;
+  /** "/investigate <title or alert id>" (Month 13), read-only; absent means not offered. */
+  investigate?(argument: string, options: { owner?: string; onProgress?: (message: string) => void }): Promise<InvestigationOutcome>;
   /** The Datadog snapshot for /metrics (Month 7); absent means not configured. */
   metrics?(): Promise<MetricsOutcome>;
   /** Log, health and escalation alerts for the app; absent means none are sent. */
@@ -818,6 +821,34 @@ export class VigylWebSocketServer {
         message: outcome.message,
         data: { status: outcome.code === 'limit_reached' ? 'limit_reached' : 'refused', code: outcome.code },
       },
+    });
+  }
+
+  /**
+   * /investigate for an authenticated device (Month 13). The device id owns
+   * the history entry and is the actor of any refusal in the audit log; the
+   * result goes back as one message.
+   */
+  private async sendInvestigation(
+    client: Connected,
+    id: string,
+    argument: string,
+    onProgress: (message: string) => void,
+  ): Promise<void> {
+    const run = this.daemon.investigate?.bind(this.daemon);
+    if (!run) {
+      this.send(client.socket, { id, type: 'error', payload: { message: 'Investigation is not available on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    const outcome = await run(argument, { owner: client.deviceId, onProgress });
+    if (outcome.status === 'investigation') {
+      this.send(client.socket, { id, type: 'success', payload: { message: outcome.text, data: { status: 'investigation', ...outcome.result } } });
+      return;
+    }
+    this.send(client.socket, {
+      id,
+      type: 'error',
+      payload: { message: outcome.message, data: { status: outcome.code === 'limit_reached' ? 'limit_reached' : 'refused', code: outcome.code } },
     });
   }
 
@@ -1204,6 +1235,11 @@ export class VigylWebSocketServer {
       // runner and its log; the daemon records it in this device's history.
       if (words[0]?.toLowerCase() === '/analyze') {
         await this.sendAnalysis(client, message.id, (message.payload.text ?? '').trim().slice(words[0].length), onProgress);
+        return;
+      }
+      // Investigation (Month 13): the same, read-only by construction (read-only.ts).
+      if (words[0]?.toLowerCase() === '/investigate') {
+        await this.sendInvestigation(client, message.id, (message.payload.text ?? '').trim().slice(words[0].length), onProgress);
         return;
       }
       if (words[0]?.toLowerCase() === '/team' && words[1]?.toLowerCase() === 'remove' && words.length === 3) {

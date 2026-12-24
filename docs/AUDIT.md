@@ -44,12 +44,15 @@ or deletes a line. Retention deletes whole month files (below).
 `device_added`, `device_revoked`, `team_member_added`, `team_member_removed`,
 `saml_sign_in`, `saml_sign_in_failed`, `webhook_created`, `webhook_deleted`,
 `config_changed`, `daemon_started`, `daemon_stopped`, `ci_heal` (each step of a CI heal; `detail.step` says which: see CI-HEAL.md),
-`runbook_step` (one per runbook step run, waiting, denied or refused; see [RUNBOOKS.md](RUNBOOKS.md)).
+`runbook_step` (one per runbook step run, waiting, denied or refused; see [RUNBOOKS.md](RUNBOOKS.md)), `investigation_refused`.
 
 `approval_granted` with outcome `denied` is an attempt to approve something that
 had expired or belonged to someone else. `config_changed` lists the keys whose
 values changed since the daemon last started (for example `openai.api_key`),
 never the values.
+
+`investigation_refused` is a tool or command an investigation asked for that is not
+read-only ([INVESTIGATE.md](INVESTIGATE.md)); it never ran.
 
 ## No secrets
 

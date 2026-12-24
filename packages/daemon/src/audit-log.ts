@@ -54,6 +54,8 @@ export const AUDIT_EVENT_TYPES = [
   'ci_heal',
   // Month 13: one entry per runbook step, run or stopped (runbooks.ts).
   'runbook_step',
+  // Month 13: an investigation asked for a tool or command that is not read-only.
+  'investigation_refused',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
