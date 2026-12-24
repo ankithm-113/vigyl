@@ -1,0 +1,82 @@
+# The Vigyl GitHub Action. A composite action: nothing to build, no
+# node_modules committed, and no third-party actions (so nothing to pin).
+#
+# Use it from this repository's action/ folder, pinned to a commit:
+#   uses: ankithm-113/vigyl/action@<full commit sha>
+# See docs/GITHUB-ACTION.md.
+#
+# Inputs reach the script only as environment variables. None is written into
+# a run: line, so no input can become shell.
+name: 'Vigyl'
+description: 'Check a runner with vigyl doctor, analyse a failure log, or send a request to your Vigyl daemon. It never approves.'
+author: 'Ankith M'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  mode:
+    description: 'check (vigyl doctor on the runner, optional log analysis) or heal (send a request to a running daemon).'
+    required: false
+    default: 'check'
+  version:
+    description: 'check: the exact @vigylx/cli version npx runs. Pinned; change it on purpose.'
+    required: false
+    default: '1.3.0'
+  doctor:
+    description: 'check: which doctor checks. pty (Node and the terminal layer, no config), offline (everything but network checks), full.'
+    required: false
+    default: 'pty'
+  failure-log:
+    description: 'check: a log file on the runner to analyse with vigyl analyze --json. Needs a Vigyl config with a model key.'
+    required: false
+    default: ''
+  api-url:
+    description: 'heal: the daemon REST API base, https only (for example https://vigyl.example.com).'
+    required: false
+    default: ''
+  api-key:
+    description: 'heal: a Vigyl API key with commands:run, from a secret. Masked; never printed.'
+    required: false
+    default: ''
+  command:
+    description: 'heal: the request, in plain English or as a command (one line, 2000 characters at most).'
+    required: false
+    default: ''
+  wait-seconds:
+    description: 'heal: how long to keep polling a command that is running or waiting for a person (0 to 3600).'
+    required: false
+    default: '0'
+
+outputs:
+  status:
+    description: 'check: passed. heal: the command status (completed, failed, approval_required, running, denied, expired, ...).'
+    value: ${{ steps.vigyl.outputs.status }}
+  command-id:
+    description: 'heal: the command id, for polling GET /v1/commands/<id>.'
+    value: ${{ steps.vigyl.outputs.command-id }}
+  approval-id:
+    description: 'heal: the approval id when a person has to approve.'
+    value: ${{ steps.vigyl.outputs.approval-id }}
+  http-status:
+    description: 'heal: the HTTP status of the last answer.'
+    value: ${{ steps.vigyl.outputs.http-status }}
+  doctor-exit:
+    description: 'check: the exit code of vigyl doctor.'
+    value: ${{ steps.vigyl.outputs.doctor-exit }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: vigyl
+      shell: bash
+      env:
+        VIGYL_MODE: ${{ inputs.mode }}
+        VIGYL_VERSION: ${{ inputs.version }}
+        VIGYL_DOCTOR: ${{ inputs.doctor }}
+        VIGYL_FAILURE_LOG: ${{ inputs.failure-log }}
+        VIGYL_API_URL: ${{ inputs.api-url }}
+        VIGYL_API_KEY: ${{ inputs.api-key }}
+        VIGYL_COMMAND: ${{ inputs.command }}
+        VIGYL_WAIT_SECONDS: ${{ inputs.wait-seconds }}
+      run: bash "$GITHUB_ACTION_PATH/vigyl-action.sh"

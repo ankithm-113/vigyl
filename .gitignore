@@ -32,6 +32,9 @@ build_docs/
 packages/*/README.md
 packages/*/LICENSE
 
+# VS Code extension packages (npm run package in packages/vscode)
+packages/vscode/*.vsix
+
 # Local-only trackers: the roadmap stays out of the public repo
 PROGRESS.md
 CLAUDE.md

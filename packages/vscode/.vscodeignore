@@ -1,0 +1,9 @@
+src/**
+test-dist/**
+scripts/**
+tsconfig*.json
+*.tsbuildinfo
+**/*.map
+**/*.test.js
+**/*.d.ts
+node_modules/**
