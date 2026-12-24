@@ -451,6 +451,33 @@ optionally restore into a scratch database. Off by default; see [BACKUP-VERIFY.m
 | `jobs[].max_age_hours` | `26` | Older fails. |
 | `jobs[].restore` | none | Optional full restore: `scratch_url_env` (the NAME of an env var holding the URL), `table` (optional row count target), `min_rows` (default 1), `timeout_minutes` (default 30). The database name must contain `scratch` or `verify`. |
 
+## Built-in server health
+
+The health snapshot, uptime history, log search, port explorer, service map
+and capacity forecasts. See [BUILT-IN-HEALTH.md](BUILT-IN-HEALTH.md). The
+block is optional; the commands work without it.
+
+```json
+{
+  "builtin_health": {
+    "enabled": true,
+    "log_search": { "units": ["nginx", "checkout"] },
+    "forecast": { "alerts": true, "alert_within_days": 14, "connections_limit": 4000 }
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Keep `.vigyl/uptime.json` and `.vigyl/health-history.json` from the monitor's ticks, and send forecast alerts. |
+| `log_search.units` | `[]` | journald units `/logs search` may read (letters, digits, `@ . _ -`, not starting with `-`; at most 50). Files come from `analyze.paths` and `analyze.watch.files`. |
+| `forecast.alerts` | `true` | Alert when a resource will be full within `alert_within_days`, once per resource per day. |
+| `forecast.alert_within_days` | `14` | 1-90. |
+| `forecast.connections_limit` | none | Forecast established TCP connections (Linux) against this limit; without it only the trend is shown. |
+
+The ports baseline is not configured here: approve it on the server with
+`vigyl ports baseline`.
+
 ## Audit log
 
 Always on. See [AUDIT.md](AUDIT.md) for what is recorded, the entry format,
@@ -1213,6 +1240,10 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── status-page/            index.html and status.json from vigyl status-page build (0600, under workspace_root)
 ├── cert-watch.json         which certificate and domain alerts were sent (0600, under workspace_root)
 ├── backup-verify.json      the last 200 backup checks, pass/fail per step (0600, under workspace_root)
+├── uptime.json             the monitor's last 288 probes and 168 hourly buckets per service (0600, under workspace_root)
+├── health-history.json     a reading every 30 minutes for 30 days, for forecasts (0600, under workspace_root)
+├── forecast-alerts.json    which capacity alerts were sent today (0600, under workspace_root)
+├── ports-baseline.json     the listeners approved by `vigyl ports baseline` (0600, under workspace_root)
 ├── policy.json             the command policy, written by you (POLICY.md; under workspace_root)
 ├── grants.json             just-in-time grants (0600, under workspace_root)
 ├── compliance/             `vigyl compliance export` output (0600 files, under workspace_root)
