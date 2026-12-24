@@ -331,6 +331,34 @@ export const AuditConfigSchema = z
 
 export type AuditConfig = z.infer<typeof AuditConfigSchema>;
 
+/**
+ * Runbooks (Month 13): <workspace>/.vigyl/runbooks/*.md. `suggest` lets an
+ * alert whose text matches a runbook's triggers offer a Run button; a person
+ * still presses it, and every write step still asks.
+ */
+export const RunbooksConfigSchema = z
+  .object({
+    suggest: z.boolean().default(true),
+  })
+  .strict();
+
+/**
+ * Triage (Month 13): SEV1-SEV4 for every alert, from the catalog's tier and
+ * blast radius, the alert level, repeats and the time of day. Working hours
+ * are local time; outside them a SEV3 is marked as able to wait.
+ */
+export const TriageConfigSchema = z
+  .object({
+    work_hours_start: z.number().int().min(0).max(23).default(8),
+    work_hours_end: z.number().int().min(1).max(24).default(20),
+    weekends_off: z.boolean().default(true),
+  })
+  .strict()
+  .refine((t) => t.work_hours_end > t.work_hours_start, {
+    message: 'work_hours_end must be after work_hours_start',
+    path: ['work_hours_end'],
+  });
+
 /** Printable text only: no control characters, line separators or lone surrogates. */
 function isPrintableText(value: string): boolean {
   for (const char of value) {
@@ -694,6 +722,12 @@ export const VigylConfigSchema = z
     metrics: MetricsConfigSchema.prefault({}),
 
     saml: SamlConfigSchema.prefault({}),
+
+    // Optional rather than defaulted, so a config built by hand (embedders,
+    // tests) needs no new block; the daemon uses these defaults when absent.
+    runbooks: RunbooksConfigSchema.optional(),
+
+    triage: TriageConfigSchema.optional(),
 
     mcp_servers: z
       .array(

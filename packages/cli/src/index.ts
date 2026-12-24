@@ -309,6 +309,94 @@ agent
     finish(agentRemove(name));
   });
 
+// `vigyl runbook ...` and `vigyl catalog ...` (Month 13): runbooks in .vigyl/runbooks/*.md, the service
+// catalog in .vigyl/catalog.json. A run asks at this terminal before every write or destructive step.
+const runbook = program
+  .command('runbook')
+  .description('List, check and run runbooks (.vigyl/runbooks/*.md)');
+
+runbook
+  .command('list')
+  .description('Show the runbooks, and any file skipped as invalid with the reason')
+  .action(async () => {
+    const { runbookList } = await import('./commands/runbook');
+    finish(runbookList());
+  });
+
+runbook
+  .command('show')
+  .description("Show one runbook's steps and triggers")
+  .argument('<id>', 'the runbook id')
+  .action(async (id: string) => {
+    const { runbookShow } = await import('./commands/runbook');
+    finish(runbookShow(id));
+  });
+
+runbook
+  .command('validate')
+  .description('Parse a runbook file strictly and check its shell steps against the blocklist')
+  .argument('<file>', 'path to the .md file')
+  .action(async (file: string) => {
+    const { runbookValidate } = await import('./commands/runbook');
+    finish(runbookValidate(file));
+  });
+
+runbook
+  .command('run')
+  .description('Run a runbook here; read steps run, every other step is asked at this terminal')
+  .argument('<id>', 'the runbook id')
+  .option('--dry-run', 'print each step with its effective risk and run nothing')
+  .action(async (id: string, flags: { dryRun?: boolean }) => {
+    const { runbookRun } = await import('./commands/runbook');
+    finishAndExit(await runbookRun(id, flags));
+  });
+
+const catalog = program
+  .command('catalog')
+  .description('The service catalog (.vigyl/catalog.json): owners, tiers, dependencies');
+
+catalog
+  .command('list')
+  .description('Every service, most important tier first')
+  .action(async () => {
+    const { catalogList } = await import('./commands/runbook');
+    finish(catalogList());
+  });
+
+catalog
+  .command('show')
+  .description('One service: owner, tier, dependencies, runbooks, dashboards')
+  .argument('<service>', 'the service name')
+  .action(async (name: string) => {
+    const { catalogShow } = await import('./commands/runbook');
+    finish(catalogShow(name));
+  });
+
+catalog
+  .command('graph')
+  .description('The dependency tree, in ASCII')
+  .action(async () => {
+    const { catalogGraph } = await import('./commands/runbook');
+    finish(catalogGraph());
+  });
+
+catalog
+  .command('impact')
+  .description('What depends on a service, directly or through others')
+  .argument('<service>', 'the service name')
+  .action(async (name: string) => {
+    const { catalogImpact } = await import('./commands/runbook');
+    finish(catalogImpact(name));
+  });
+
+catalog
+  .command('validate')
+  .description('Check for unknown dependencies, cycles and unknown runbook ids')
+  .action(async () => {
+    const { catalogValidate } = await import('./commands/runbook');
+    finish(catalogValidate());
+  });
+
 // `vigyl slack ...` — settings for the Slack interface. Tokens go to .env;
 // only the members in slack.allowed_user_ids can command.
 const slack = program

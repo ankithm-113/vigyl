@@ -29,6 +29,8 @@ import type { McpTool } from './mcp-guy';
 import type { VigylDaemon } from './daemon';
 import type { StopReason } from './self-heal';
 import type { VigylConfig } from './config';
+import type { RunbookSuggestion } from './runbook-service';
+import { RUNBOOK_ID_PATTERN } from './runbooks';
 
 /** Telegram's hard limit on a message body. */
 export const TELEGRAM_MAX_MESSAGE = 4096;
@@ -52,6 +54,9 @@ const BAR_EMPTY = String.fromCharCode(0x25b1); // ▱
 export const CALLBACK_APPROVE = 'approve';
 export const CALLBACK_DENY = 'deny';
 export const CALLBACK_LOG = 'log';
+/** Month 13: a runbook suggestion's buttons. They send /runbook run as the person who pressed them. */
+export const CALLBACK_RUNBOOK_RUN = 'rbrun';
+export const CALLBACK_RUNBOOK_DRY = 'rbdry';
 
 /** Above this, a log is sent as a file rather than squeezed into a message. */
 export const LOG_AS_FILE_THRESHOLD = 3_000;
@@ -404,7 +409,7 @@ export function explainStopReason(reason: StopReason): string {
 /** Split a callback_data payload. Returns undefined when it is not ours. */
 export function parseCallbackData(
   data: string | undefined,
-): { action: 'approve' | 'deny' | 'log'; approvalId: string } | undefined {
+): { action: 'approve' | 'deny' | 'log' | 'runbook' | 'runbook-dry'; approvalId: string } | undefined {
   if (data === undefined) return undefined;
   const separator = data.indexOf(':');
   if (separator < 0) return undefined;
@@ -414,7 +419,26 @@ export function parseCallbackData(
   if (action === CALLBACK_APPROVE) return { action: 'approve', approvalId };
   if (action === CALLBACK_DENY) return { action: 'deny', approvalId };
   if (action === CALLBACK_LOG) return { action: 'log', approvalId };
+  // The id is checked here as well as by the runbook command, so a forged button cannot smuggle text.
+  if (action === CALLBACK_RUNBOOK_RUN && RUNBOOK_ID_PATTERN.test(approvalId)) return { action: 'runbook', approvalId };
+  if (action === CALLBACK_RUNBOOK_DRY && RUNBOOK_ID_PATTERN.test(approvalId)) return { action: 'runbook-dry', approvalId };
   return undefined;
+}
+
+/** One message for the runbooks an alert batch matched, with Run and Dry run buttons. Pure. */
+export function renderRunbookSuggestion(suggestions: readonly RunbookSuggestion[]): RenderedMessage {
+  const lines = ['📘 <b>A runbook matches this alert</b>', ''];
+  const keyboard = new InlineKeyboard();
+  for (const suggestion of suggestions) {
+    lines.push('• <code>' + escapeHtml(suggestion.id) + '</code>: ' + escapeHtml(suggestion.title));
+    lines.push('  <i>' + escapeHtml(suggestion.alertTitle) + ' matched "' + escapeHtml(suggestion.trigger) + '"</i>');
+    keyboard
+      .text('▶ Run ' + suggestion.id, CALLBACK_RUNBOOK_RUN + ':' + suggestion.id)
+      .text('Dry run', CALLBACK_RUNBOOK_DRY + ':' + suggestion.id)
+      .row();
+  }
+  lines.push('', 'Nothing runs until you press Run, and every write step asks again.');
+  return { text: clampMessage(lines.join(String.fromCharCode(10))), keyboard };
 }
 
 // ---------------------------------------------------------------------------
@@ -652,6 +676,7 @@ export class TelegramInterface {
     this.installLogsCommand();
     this.installAnalyzeCommand();
     this.installAgentCommand();
+    this.installRunbookCommand();
     this.installApprovalButtons();
     this.installNaturalLanguage();
     this.installErrorHandler();
@@ -875,6 +900,43 @@ export class TelegramInterface {
     });
   }
 
+  /**
+   * /runbook run <id> [--dry-run] and /runbook list (Month 13). Passed to
+   * handleCommand like /agent, so every channel takes the same path; and the
+   * suggestions an alert produces, sent with Run buttons.
+   */
+  private installRunbookCommand(): void {
+    this.bot.command('runbook', async (ctx) => {
+      await ctx.replyWithChatAction('typing').catch(() => undefined);
+      await this.runRunbookText(ctx, `/runbook ${ctx.match.trim()}`);
+    });
+    // Optional: a daemon stand-in without suggestions still gets the command.
+    if (typeof this.daemon.onRunbookSuggestions !== 'function') return;
+    this.daemon.onRunbookSuggestions((chatIds, suggestions) => {
+      const message = renderRunbookSuggestion(suggestions);
+      for (const chatId of chatIds) {
+        this.bot.api
+          .sendMessage(chatId, message.text, { parse_mode: 'HTML', ...(message.keyboard ? { reply_markup: message.keyboard } : {}) })
+          .catch((err: unknown) => {
+            logger.warn('Could not deliver a runbook suggestion', { chatId, reason: err instanceof Error ? err.message : String(err) });
+          });
+      }
+    });
+  }
+
+  private async runRunbookText(ctx: Context, text: string): Promise<void> {
+    const owner = ctx.chat?.id;
+    const presenter = new ProgressPresenter(ctx);
+    try {
+      const result = await this.daemon.handleCommand(text, (line) => presenter.push(line), owner === undefined ? {} : { owner });
+      await this.send(ctx, result);
+    } catch (err) {
+      await this.reportUnexpected(ctx, err);
+    } finally {
+      presenter.dispose();
+    }
+  }
+
   private installLogsCommand(): void {
     this.bot.command('logs', async (ctx) => {
       const argument = ctx.match.trim();
@@ -944,6 +1006,13 @@ export class TelegramInterface {
       if (parsed.action === 'log') {
         await ctx.answerCallbackQuery({ text: 'Fetching the full log...' });
         await this.deliverLog(ctx, parsed.approvalId);
+        return;
+      }
+
+      if (parsed.action === 'runbook' || parsed.action === 'runbook-dry') {
+        const dry = parsed.action === 'runbook-dry';
+        await ctx.answerCallbackQuery({ text: dry ? 'Dry run, nothing is run.' : 'Starting the runbook.' });
+        await this.runRunbookText(ctx, '/runbook run ' + parsed.approvalId + (dry ? ' --dry-run' : ''));
         return;
       }
 
@@ -1182,6 +1251,7 @@ const HELP = `<b>Vigyl command reference</b>
 /logs &lt;id&gt; — a specific command
 /analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
 /agent &lt;name&gt; &lt;request&gt; — ask one of your custom agents (vigyl agent list)
+/runbook run &lt;id&gt; [--dry-run] — walk a runbook; write steps ask first (/runbook list)
 
 Anything destructive shows Approve / Deny buttons.
 If a build fails, I will try to fix it and run it again.`;

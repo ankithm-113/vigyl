@@ -50,6 +50,8 @@ export const AUDIT_EVENT_TYPES = [
   'config_changed',
   'daemon_started',
   'daemon_stopped',
+  // Month 13: one entry per runbook step, run or stopped (runbooks.ts).
+  'runbook_step',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
