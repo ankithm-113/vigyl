@@ -42,7 +42,11 @@
     "vigyl-mcp-incidentio": "dist/incidentio/index.js",
     "vigyl-mcp-servicenow": "dist/servicenow/index.js",
     "vigyl-mcp-cost": "dist/cost/index.js",
-    "vigyl-mcp-reaper": "dist/reaper/index.js"
+    "vigyl-mcp-reaper": "dist/reaper/index.js",
+    "vigyl-mcp-launchdarkly": "dist/launchdarkly/index.js",
+    "vigyl-mcp-unleash": "dist/unleash/index.js",
+    "vigyl-mcp-growthbook": "dist/growthbook/index.js",
+    "vigyl-mcp-flagsmith": "dist/flagsmith/index.js"
   },
   "files": [
     "dist",
