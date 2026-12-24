@@ -26,7 +26,7 @@ the fee. The customer can cancel an open request there.
 
 ## Access, only when the customer approves
 
-The request reaches the customer's daemon with its next licence check, without the note or email. Nothing happens
+The request reaches the customer's daemon with its next licence check (`/expert` runs one), without the note or email. Nothing happens
 on its own:
 
 | Command (owner or admin, as a person) | Does |

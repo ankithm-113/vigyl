@@ -450,7 +450,7 @@ export interface DaemonProposal {
 export class VigylDaemon {
   private readonly config: VigylConfig;
   private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding' | 'expertRequests' | 'reportHealth'>>;
+    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding' | 'expertRequests' | 'reportHealth' | 'refresh'>>;
   private readonly security: SecurityLayer;
   private readonly executor: Executor;
   private readonly supervisor: Supervisor;
@@ -577,7 +577,7 @@ export class VigylDaemon {
       executor?: Executor;
       stateDir?: string;
       billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding' | 'expertRequests' | 'reportHealth'>>;
+        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding' | 'expertRequests' | 'reportHealth' | 'refresh'>>;
       /** The model /analyze calls; tests pass a fake. */
       llm?: LlmProvider;
       /** Where give-ups are escalated; tests pass a fake. Default: PagerDuty when configured. */
@@ -2399,7 +2399,7 @@ export class VigylDaemon {
    * server, as a person, may ask for or end one; the grant itself is made
    * only when such a person approves the request (finishGrant).
    */
-  private handleExpertCommand(command: ExpertCommand, options: HandleOptions): CommandResult {
+  private async handleExpertCommand(command: ExpertCommand, options: HandleOptions): Promise<CommandResult> {
     const owner = options.owner;
     const by = owner === undefined ? undefined : String(owner);
     const person = owner !== undefined && !isApiOwner(owner) && roleAtLeast(this.roleOf(owner), 'admin');
@@ -2408,6 +2408,8 @@ export class VigylDaemon {
     if (!person || by === undefined || options.unattended === true) {
       return { status: 'rejected', reason: 'Only the owner or an admin of this server can manage expert access.' };
     }
+    // A fresh licence check, so a request made in the portal a minute ago is seen.
+    if (command.action !== 'revoke') await this.billing.refresh?.().catch(() => undefined);
     const requests = this.billing.expertRequests?.() ?? [];
     if (command.action === 'list') {
       const grants = this.grants.list().filter((grant) => isExpertHolder(grant.user));
