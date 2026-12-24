@@ -952,6 +952,13 @@ export class VigylDaemon {
     const grantCommand = parseGrantCommand(userMessage);
     if (grantCommand !== undefined) return this.handleGrantCommand(grantCommand, options);
 
+    // Part 2: /health, /uptime, /logs search, /ports, /servicemap, /forecast. Read-only and
+    // free, except /ports stop (files a destructive approval) and the log search (a model
+    // call), which check the allowance themselves. Unattended callers fall through to the
+    // slash-command refusal below.
+    const healthRequest = options.unattended === true ? undefined : parseBuiltinHealthCommand(userMessage);
+    if (healthRequest !== undefined) return this.builtinHealthCommand(healthRequest, userMessage, options);
+
     const allowance = this.billing.checkCommandAllowed();
     if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
 
@@ -965,11 +972,6 @@ export class VigylDaemon {
       const refusal = this.unattendedRefusal(userMessage);
       if (refusal !== undefined) return refusal;
     }
-
-    // Part 2: /health, /uptime, /logs search, /ports, /servicemap, /forecast. Read-only,
-    // except /ports stop, which only files a destructive command for approval.
-    const healthRequest = parseBuiltinHealthCommand(userMessage);
-    if (healthRequest !== undefined) return this.builtinHealthCommand(healthRequest, userMessage, options);
 
     // Month 16: "/schedule ..." and "/workflow ..." (schedules.ts, workflows.ts).
     const scheduleRequest = parseScheduleCommand(userMessage);
@@ -1929,17 +1931,21 @@ export class VigylDaemon {
         this.remember(options.owner, userMessage, refusal);
         return refusal;
       }
+      const allowed = this.billing.checkCommandAllowed();
+      if (!allowed.allowed) return { status: 'limit_reached', message: allowed.message, billing: this.billingStatus() };
       this.billing.recordCommand();
       const reasons = [
         ...(policy.action === 'require_approval' ? policy.reasons : []),
         'stopping ' + proposal.process + ' (pid ' + proposal.pid + ') ends what it serves: Vigyl never stops a process without approval',
       ];
-      const approval = this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy));
-      this.remember(options.owner, userMessage, approval);
-      return approval;
+      return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy));
     }
     // Only the log search calls a model, so only it is charged.
-    if (request.kind === 'log_search') this.billing.recordCommand();
+    if (request.kind === 'log_search') {
+      const allowed = this.billing.checkCommandAllowed();
+      if (!allowed.allowed) return { status: 'limit_reached', message: allowed.message, billing: this.billingStatus() };
+      this.billing.recordCommand();
+    }
     const reply = await this.builtinHealth.handle(request);
     if (request.kind === 'log_search' && reply.isError) this.billing.refundCommand?.();
     const result: CommandResult = { status: 'tool_result', ...reply };
