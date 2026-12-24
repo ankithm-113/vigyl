@@ -17,6 +17,8 @@ const WRITES = [
   'pd_acknowledge_incident',
   'pd_resolve_incident',
   'pd_create_incident',
+  'grafana_create_annotation',
+  'grafana_silence_alert',
 ];
 
 const READS = [

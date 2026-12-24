@@ -731,10 +731,15 @@ PagerDuty user the changes are made as; without it the server is read-only.
 `PD_REGION` is `us` (default) or `eu`. On-call results show names only, never
 email addresses or phone numbers.
 
+Prometheus (`vigyl-mcp-prometheus`) and Grafana (`vigyl-mcp-grafana`) have
+their own pages with config examples and least-privilege setup:
+[PROMETHEUS.md](PROMETHEUS.md) and [GRAFANA.md](GRAFANA.md).
+
 The daemon always requires approval for `vercel_redeploy`, `railway_deploy`,
 `trigger_workflow`, `create_issue`, `datadog_post_event`, `datadog_mute_monitor`,
-`pd_acknowledge_incident`, `pd_resolve_incident` and `pd_create_incident`, even if
-a server claims they are read-only.
+`pd_acknowledge_incident`, `pd_resolve_incident`, `pd_create_incident`,
+`grafana_create_annotation` and `grafana_silence_alert`, even if a server claims
+they are read-only.
 Other tools that declare themselves destructive or do not declare themselves
 read-only also require approval. These integrations do not take action merely
 by being configured.

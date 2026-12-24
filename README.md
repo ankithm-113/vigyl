@@ -38,6 +38,10 @@ What works today:
 - **Nine cloud integrations:** GitHub, Firebase, Postgres, Vercel, Railway,
   Supabase, AWS CloudWatch, Datadog and PagerDuty. Write actions need approval.
   Datadog and PagerDuty still need testing with real accounts.
+- **Prometheus and Grafana:** PromQL, alerts and targets (all read-only), and
+  Grafana dashboards, alerts and Loki logs with approved annotations and
+  silences ([docs/PROMETHEUS.md](docs/PROMETHEUS.md),
+  [docs/GRAFANA.md](docs/GRAFANA.md)). Not yet tested against live servers.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,

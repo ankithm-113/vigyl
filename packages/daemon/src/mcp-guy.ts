@@ -105,6 +105,9 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'pd_acknowledge_incident',
   'pd_resolve_incident',
   'pd_create_incident',
+  // Month 11: a Grafana annotation writes and a silence stops alerting.
+  'grafana_create_annotation',
+  'grafana_silence_alert',
 ]);
 
 export interface ToolGateVerdict {
