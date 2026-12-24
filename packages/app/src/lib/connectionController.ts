@@ -9,6 +9,8 @@ import { parseMetricsReply, type MetricsActions, type MetricsResult } from './me
 import { parseServerInfo, ServerInfoRequestError, type ServerInfoActions } from './serverInfo';
 import { parseBillingStatus, type BillingActions } from './billing';
 import type { PaywallState } from '../stores/paywallStore';
+import type { AlertState } from '../stores/alertStore';
+import { ALERTS_COMMAND, parseAlertsReply } from './alertsProtocol';
 import type { CommandState } from '../stores/commandStore';
 import type { ConnectionState } from '../stores/connectionStore';
 import { approvalKey, requestKey, type Notify } from './notifyEvents';
@@ -59,6 +61,8 @@ export interface ControllerDeps {
   notify?: Notify;
   /** The soft paywall (Days 19-21): billing_limit shows it; a server switch clears it. */
   paywall?: Store<PaywallState>;
+  /** Alerts from the server (log, health, escalation): live frames, and /alerts on connect. */
+  alerts?: Store<AlertState>;
 }
 
 export interface ConnectionController extends ServerInfoActions, OnCallActions, MetricsActions {
@@ -161,6 +165,12 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     c.on('hello', (event) => {
       const serverTime = event.payload.serverTime;
       if (mine() && typeof serverTime === 'number') connection().setServerTime(t, serverTime);
+      // Only a server that says it has /alerts is asked: an older daemon
+      // would treat the text as a command and count it.
+      if (mine() && deps.alerts && event.payload.features?.includes('alerts')) fetchAlerts(workspace.id, mine);
+    });
+    c.on('alert', (event) => {
+      if (mine()) deps.alerts?.getState().add(workspace.id, { id: event.id, ...event.payload });
     });
     c.on('disconnected', () => {
       if (!mine()) return;
@@ -236,6 +246,21 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     c.connect().catch(() => undefined);
   }
 
+  // Alerts a phone missed while it was away. A failure leaves the live ones.
+  function fetchAlerts(workspaceId: string, mine: () => boolean): void {
+    let request: Promise<TerminalEvent>;
+    try {
+      request = panelRequest(ALERTS_COMMAND);
+    } catch {
+      return;
+    }
+    request.then((event) => {
+      if (!mine() || event.type !== 'success') return;
+      const alerts = parseAlertsReply(event.payload.data);
+      if (alerts) deps.alerts?.getState().merge(workspaceId, alerts);
+    }, () => undefined);
+  }
+
   function sync(): void {
     if (disposed) return;
     const state = deps.workspaces.getState();
@@ -264,9 +289,15 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       // connection will never arrive. If the host, port or device changed, its
       // approvals belonged to another daemon and go too.
       closeUnfinished(serverChanged);
+      if (serverChanged && active) {
+        // Another daemon behind the same entry: its alerts are not these.
+        deps.alerts?.getState().setWorkspace(null);
+        deps.alerts?.getState().setWorkspace(active.id);
+      }
     } else {
       commands().setWorkspace(active?.id ?? null);
       connection().setWorkspace(active?.id ?? null);
+      deps.alerts?.getState().setWorkspace(active?.id ?? null);
     }
     if (active && !gate) start(active);
   }

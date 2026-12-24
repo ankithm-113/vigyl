@@ -3,6 +3,7 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { createStackNavigator } from '@react-navigation/stack';
 import { HomeScreen, type HomeActions } from '../screens/HomeScreen';
 import { PipelineScreen } from '../screens/PipelineScreen';
+import { AlertsScreen } from '../screens/AlertsScreen';
 import { HistoryScreen } from '../screens/HistoryScreen';
 import { WorkspacesScreen } from '../screens/WorkspacesScreen';
 import { AddWorkspaceScreen } from '../screens/AddWorkspaceScreen';
@@ -33,7 +34,13 @@ export type WorkspacesStackParamList = {
   Paywall: undefined;
 };
 
+export type PipelineStackParamList = {
+  PipelineMain: undefined;
+  Alerts: undefined;
+};
+
 const Tab = createBottomTabNavigator<TabParamList>();
+const AgentsStack = createStackNavigator<PipelineStackParamList>();
 const Stack = createStackNavigator<WorkspacesStackParamList>();
 
 const theme: Theme = {
@@ -84,6 +91,23 @@ function WorkspacesStack({ actions, team, billing }: WorkspaceActions) {
   );
 }
 
+function PipelineStack({ metrics }: Partial<MetricsActions>) {
+  return (
+    <AgentsStack.Navigator
+      screenOptions={{
+        headerStyle: { backgroundColor: '#000', borderBottomColor: '#1a1a1a' },
+        headerTintColor: '#fff',
+        headerTitleStyle: { fontFamily: 'SpaceMono' },
+      }}
+    >
+      <AgentsStack.Screen name="PipelineMain" options={{ headerShown: false }}>
+        {({ navigation }) => <PipelineScreen metrics={metrics} openAlerts={() => navigation.navigate('Alerts')} />}
+      </AgentsStack.Screen>
+      <AgentsStack.Screen name="Alerts" component={AlertsScreen} options={{ title: 'Alerts' }} />
+    </AgentsStack.Navigator>
+  );
+}
+
 export function Navigation({ actions, team, billing }: WorkspaceActions) {
   return (
     <NavigationContainer theme={theme}>
@@ -102,7 +126,7 @@ export function Navigation({ actions, team, billing }: WorkspaceActions) {
           {() => <HomeScreen actions={actions} />}
         </Tab.Screen>
         <Tab.Screen name="Pipeline" options={{ tabBarLabel: 'AGENTS', tabBarButtonTestID: 'tab-agents' }}>
-          {() => <PipelineScreen metrics={actions.metrics} />}
+          {() => <PipelineStack metrics={actions.metrics} />}
         </Tab.Screen>
         <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarLabel: 'HISTORY', tabBarButtonTestID: 'tab-history' }} />
         <Tab.Screen name="Workspaces" options={{ tabBarLabel: 'SERVERS', tabBarButtonTestID: 'tab-servers' }}>

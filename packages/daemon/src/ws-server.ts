@@ -44,6 +44,7 @@ import type { OnCallStore } from './oncall';
 import { METRICS_MESSAGES, type MetricsOutcome } from './metrics';
 import type { AnalysisOutcome, BillingStatus } from './daemon';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
+import { DeviceAlertLimiter, type AlertEvent, type AlertFeedLike, type AlertRecord } from './alerts';
 import {
   NO_INTERFACES,
   buildServerInfo,
@@ -174,6 +175,12 @@ export interface ServerEvent {
      */
     onCall?: boolean;
     requestedBy?: string;
+    /**
+     * On `hello`: what this server answers beyond commands, so the app asks
+     * only a server that has it ('alerts': the /alerts reply and alert
+     * frames). Additive.
+     */
+    features?: string[];
   };
 }
 
@@ -504,6 +511,8 @@ export interface WsDaemonLike {
   analyze?(argument: string, options: { owner?: string; onProgress?: (message: string) => void }): Promise<AnalysisOutcome>;
   /** The Datadog snapshot for /metrics (Month 7); absent means not configured. */
   metrics?(): Promise<MetricsOutcome>;
+  /** Log, health and escalation alerts for the app; absent means none are sent. */
+  readonly alerts?: AlertFeedLike;
 }
 
 export interface WsServerOptions {
@@ -525,6 +534,8 @@ export interface WsServerOptions {
   interfaces?: () => Partial<ServerInterfaces>;
   /** Test seam: the clock and machine facts /server reports. */
   serverInfoHost?: { hostname?: () => string; platform?: string; arch?: string; now?: () => number };
+  /** Test seam: the per-device alert cap (20 a minute) and its clock. */
+  alertLimiter?: ConstructorParameters<typeof DeviceAlertLimiter>[0];
 }
 
 /** The one plain-HTTP route: a teammate trading an invite for device credentials. */
@@ -569,6 +580,8 @@ export class VigylWebSocketServer {
   private wss?: import('ws').WebSocketServer;
   private keepalive?: NodeJS.Timeout;
   private agentListener?: (state: Readonly<AgentState>) => void;
+  private stopAlerts?: () => void;
+  private readonly alertLimiter: DeviceAlertLimiter;
   /** Read or made on the first /server, then kept for this process. */
   private serverId?: string;
   /** Fallback start time when the daemon does not report its own. */
@@ -580,6 +593,7 @@ export class VigylWebSocketServer {
   ) {
     this.devices = options.devices ?? loadDevices(options.workspaceRoot);
     this.keepaliveMs = options.keepaliveMs ?? KEEPALIVE_INTERVAL_MS;
+    this.alertLimiter = new DeviceAlertLimiter(options.alertLimiter);
   }
 
   get connectionCount(): number {
@@ -618,6 +632,8 @@ export class VigylWebSocketServer {
       this.agentListener = (state) => this.broadcastAgentState(state);
       agents.on('change', this.agentListener);
     }
+    const alerts = this.daemon.alerts;
+    if (alerts) this.stopAlerts = alerts.on((alert) => this.broadcastAlert(alert));
 
     const actual = (this.http?.address() as { port: number } | null)?.port ?? port;
     logger.info('WebSocket server started', {
@@ -764,6 +780,15 @@ export class VigylWebSocketServer {
       return;
     }
     this.send(socket, { id, type: 'error', payload: { message: outcome.message, data: { status: 'refused', reason: outcome.reason } } });
+  }
+
+  private sendAlerts(socket: import('ws').WebSocket, id: string): void {
+    const feed = this.daemon.alerts;
+    if (!feed) {
+      this.send(socket, { id, type: 'error', payload: { message: 'Alerts are not available on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    this.send(socket, { id, type: 'success', payload: { message: 'Alerts', data: { status: 'alerts', alerts: feed.recent() } } });
   }
 
   private sendTeam(socket: import('ws').WebSocket, id: string, deviceId: string): void {
@@ -960,6 +985,9 @@ export class VigylWebSocketServer {
     this.keepalive = undefined;
     if (this.agentListener) this.daemon.agentState?.off('change', this.agentListener);
     this.agentListener = undefined;
+    this.stopAlerts?.();
+    this.stopAlerts = undefined;
+    this.alertLimiter.reset();
     for (const client of this.clients.values()) client.socket.close(1001, 'Server stopping');
     this.clients.clear();
 
@@ -1003,7 +1031,11 @@ export class VigylWebSocketServer {
     this.send(socket, {
       id: 'system',
       type: 'hello',
-      payload: { message: 'Connected to the Vigyl daemon', serverTime: Date.now() },
+      payload: {
+        message: 'Connected to the Vigyl daemon',
+        serverTime: Date.now(),
+        ...(this.daemon.alerts ? { features: ['alerts'] } : {}),
+      },
     });
     // The pipeline screen starts from the truth, not from "all idle": a device
     // that connects mid-command sees what is running now.
@@ -1087,6 +1119,12 @@ export class VigylWebSocketServer {
         await this.sendMetrics(client.socket, message.id);
         return;
       }
+      // Recent alerts for a phone that connected late: answered here like
+      // /server, outside the command runner, its history and billing.
+      if (words[0]?.toLowerCase() === '/alerts' && words.length === 1) {
+        this.sendAlerts(client.socket, message.id);
+        return;
+      }
       // On-call (Month 7): answered here like /team, outside the command log.
       if (words[0]?.toLowerCase() === '/oncall') {
         this.sendOnCall(client.socket, message.id, client.deviceId, words);
@@ -1147,6 +1185,31 @@ export class VigylWebSocketServer {
     for (const client of this.clients.values()) this.send(client.socket, event);
   }
 
+  /**
+   * One alert to every authenticated device on file (the owner's and the
+   * team's), each capped at 20 a minute with one summary for the rest. Only
+   * `clients` is used: a socket that has not authenticated is never in it.
+   */
+  broadcastAlert(alert: AlertRecord): void {
+    const byDevice = new Map<string, Connected[]>();
+    for (const client of this.clients.values()) {
+      // Removed or revoked since it connected: no more alerts.
+      if (!this.devices.has(client.deviceId)) continue;
+      const list = byDevice.get(client.deviceId) ?? [];
+      list.push(client);
+      byDevice.set(client.deviceId, list);
+    }
+    for (const deviceId of byDevice.keys()) {
+      this.alertLimiter.offer(deviceId, alert, (event) => {
+        // Looked up again at delivery: a held-back summary goes out later,
+        // to whichever of this device's sockets are open then.
+        for (const client of this.clients.values()) {
+          if (client.deviceId === deviceId && this.devices.has(deviceId)) this.send(client.socket, event);
+        }
+      });
+    }
+  }
+
   /** Ping everyone; drop anyone who did not answer the last one. */
   private sweep(): void {
     for (const [key, client] of this.clients) {
@@ -1166,7 +1229,7 @@ export class VigylWebSocketServer {
     }
   }
 
-  private send(socket: import('ws').WebSocket, event: ServerEvent | AgentStateEvent): void {
+  private send(socket: import('ws').WebSocket, event: ServerEvent | AgentStateEvent | AlertEvent): void {
     // 1 === OPEN. Checked numerically so this file does not need the ws import
     // at module load.
     if (socket.readyState !== 1) return;

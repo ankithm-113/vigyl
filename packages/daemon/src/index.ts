@@ -436,6 +436,22 @@ export {
   type AgentStateSource,
 } from './agent-state';
 export type { AgentStateEvent } from './ws-server';
+export {
+  ALERT_LEVELS,
+  ALERT_RING_SIZE,
+  ALERT_SOURCES,
+  AlertFeed,
+  DeviceAlertLimiter,
+  MAX_ALERT_TEXT,
+  MAX_ALERT_TITLE,
+  MAX_ALERTS_PER_DEVICE_PER_MINUTE,
+  type AlertEvent,
+  type AlertFeedLike,
+  type AlertLevel,
+  type AlertPayload,
+  type AlertRecord,
+  type AlertSource,
+} from './alerts';
 
 export {
   BillingManager,
