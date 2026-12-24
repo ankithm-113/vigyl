@@ -471,6 +471,115 @@ auditCommand
     finish(auditExport(flags));
   });
 
+// `vigyl incident ...` and `vigyl status-page build` (Month 13): .vigyl/incidents.
+const incident = program
+  .command('incident')
+  .description('Open, update and resolve incidents; timelines, postmortems and "seen this before?"');
+
+incident
+  .command('list')
+  .description('Incidents, newest first')
+  .action(async () => {
+    const { incidentList } = await import('./commands/incident');
+    finish(await incidentList());
+  });
+
+incident
+  .command('show')
+  .description('One incident')
+  .argument('<id>', 'the id from vigyl incident list')
+  .action(async (id: string) => {
+    const { incidentShow } = await import('./commands/incident');
+    finish(await incidentShow(id));
+  });
+
+incident
+  .command('open')
+  .description('Open an incident (status: investigating)')
+  .argument('<title...>', 'what is wrong')
+  .option('--severity <sev>', 'SEV1, SEV2, SEV3 or SEV4 (default: incidents.default_severity)')
+  .option('--service <name>', 'the affected service, as the status page config names it')
+  .option('--public-title <text>', 'what the status page shows instead of the title')
+  .action(async (title: string[], flags: { severity?: string; service?: string; publicTitle?: string }) => {
+    const { incidentOpen } = await import('./commands/incident');
+    finish(await incidentOpen(title.join(' '), flags));
+  });
+
+incident
+  .command('status')
+  .description('Set the status: investigating, identified, monitoring or resolved')
+  .argument('<id>', 'the incident id')
+  .argument('<status>', 'investigating, identified, monitoring or resolved')
+  .argument('[note...]', 'an optional note for the timeline')
+  .action(async (id: string, status: string, note: string[]) => {
+    const { incidentStatus } = await import('./commands/incident');
+    finish(await incidentStatus(id, status, note.length === 0 ? undefined : note.join(' ')));
+  });
+
+incident
+  .command('resolve')
+  .description('Resolve an incident and add it to incident memory')
+  .argument('<id>', 'the incident id')
+  .option('--cause <text>', 'the root cause')
+  .option('--fix <text>', 'what fixed it')
+  .option('--symptoms <text>', 'what it looked like')
+  .option('--note <text>', 'a note for the timeline')
+  .action(async (id: string, flags: { cause?: string; fix?: string; symptoms?: string; note?: string }) => {
+    const { incidentResolve } = await import('./commands/incident');
+    finish(await incidentResolve(id, flags));
+  });
+
+incident
+  .command('timeline')
+  .description('Incident events, audit entries, alerts and Slack messages, oldest first')
+  .argument('<id>', 'the incident id')
+  .action(async (id: string) => {
+    const { incidentTimeline } = await import('./commands/incident');
+    finish(await incidentTimeline(id));
+  });
+
+incident
+  .command('postmortem')
+  .description('Write a Markdown postmortem draft (model-written sentences are marked)')
+  .argument('<id>', 'the incident id')
+  .option('--offline', 'do not call the model: facts only, narrative left for the team')
+  .option('--out <file>', 'write here instead of .vigyl/postmortems/<id>.md')
+  .action(async (id: string, flags: { offline?: boolean; out?: string }) => {
+    const { incidentPostmortem } = await import('./commands/incident');
+    finish(await incidentPostmortem(id, flags));
+  });
+
+incident
+  .command('similar')
+  .description('Past resolved incidents like this one (local search, nothing sent)')
+  .argument('<text...>', 'what you are seeing')
+  .action(async (text: string[]) => {
+    const { incidentSimilar } = await import('./commands/incident');
+    finish(await incidentSimilar(text.join(' ')));
+  });
+
+incident
+  .command('update')
+  .description('Draft a stakeholder update; --send shows it and asks before posting')
+  .argument('<id>', 'the incident id')
+  .argument('<phase>', 'investigating, identified, monitoring or resolved')
+  .option('--polish', 'let the model reword the template (marked as a draft)')
+  .option('--send <target>', 'slack or webhook (asks y/N first)')
+  .action(async (id: string, phase: string, flags: { polish?: boolean; send?: string }) => {
+    const { incidentUpdate } = await import('./commands/incident');
+    finish(await incidentUpdate(id, phase, flags));
+  });
+
+const statusPage = program.command('status-page').description('The public status page generated from incidents');
+
+statusPage
+  .command('build')
+  .description('Write .vigyl/status-page/index.html and status.json (public services only)')
+  .action(async () => {
+    const { statusPageBuild } = await import('./commands/incident');
+    finish(await statusPageBuild());
+  });
+
 // `vigyl api-key ...` and `vigyl api status` — keys for the REST API (Month 9).
 // A key is shown once by create; only its hash is stored. Keys never approve.
 const apiKey = program

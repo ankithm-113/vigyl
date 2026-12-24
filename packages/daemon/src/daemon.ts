@@ -47,7 +47,7 @@ import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopRea
 import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
-import { MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
+import { IncidentsConfigSchema, MetricsConfigSchema, StatusPageConfigSchema, resolveLlm, type VigylConfig } from './config';
 import { BillingManager } from './billing';
 import { loadOrCreateServerId, type DaemonServerFacts } from './server-identity';
 import { PagerDutyEscalation, escalationSummary, type EscalationOutcome, type GiveUpEvent } from './pagerduty-escalation';
@@ -67,6 +67,7 @@ import { AlertFeed, escalationAlertInput, healthAlertInput, logAlertInput } from
 import { MetricsService, type MetricsOutcome } from './metrics';
 import { handleAgentRequest, parseAgentCommand, type AgentRequest } from './custom-agents';
 import { audit, auditApproval, auditCommandResult, auditDaemonStarted } from './audit-log';
+import { IncidentService, isIncidentCommand, runIncidentCommand } from './incident-service';
 
 export const DAEMON_VERSION = '1.0.0';
 
@@ -334,6 +335,8 @@ export class VigylDaemon {
   private readonly logWatcher: LogWatcher | undefined;
   /** The app's Datadog metrics widget (Month 7). */
   private readonly metricsService: MetricsService;
+  /** Incidents, timelines, postmortems, memory, updates and the status page (Month 13). */
+  readonly incidents: IncidentService;
 
   private running = false;
   private startedAt: number | undefined;
@@ -415,6 +418,21 @@ export class VigylDaemon {
       notify: (chatIds, alerts) => this.onHealthAlert?.(chatIds, alerts),
     });
     this.llm = parts.llm ?? createProvider(resolveLlm(config));
+    // Month 13. A config built by hand (tests, embedders) may lack the sections.
+    this.incidents = new IncidentService({
+      workspaceRoot: config.workspace_root,
+      incidents: config.incidents ?? IncidentsConfigSchema.parse({}),
+      statusPage: config.status_page ?? StatusPageConfigSchema.parse({}),
+      privateSource: { monitor: config.monitor, mcp_servers: config.mcp_servers ?? [] },
+      llm: this.llm,
+      historyFile: path.join(stateDir, 'history.json'),
+      liveAlerts: () => this.alerts.recent(),
+      approvalTimeoutSeconds: config.hitl.timeout_seconds,
+    });
+    // An alert while an incident is open is kept on its timeline; the feed itself is a ring in memory.
+    this.alerts.on((alert) => {
+      this.incidents.recordAlert(alert);
+    });
     // Only the config file and .env turn this on; no remote request reaches it.
     const pagerduty = config.escalation?.pagerduty;
     let serverId: string | undefined;
@@ -567,6 +585,9 @@ export class VigylDaemon {
     options: HandleOptions = {},
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
+
+    // Month 13: incident commands run nothing, call no router and are not billed.
+    if (isIncidentCommand(userMessage)) return this.incidentCommand(userMessage, options.owner);
 
     const allowance = this.billing.checkCommandAllowed();
     if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
@@ -945,6 +966,15 @@ export class VigylDaemon {
         logger.warn('Self-heal listener failed', { reason: err instanceof Error ? err.message : String(err) });
       }
     }
+  }
+
+  /**
+   * `/incident ...` and `/seen-before ...` from any channel. The owner scopes
+   * status-update approvals; nothing here reaches the shell or the session.
+   */
+  async incidentCommand(text: string, owner?: ChatKey): Promise<ToolCallResult> {
+    const outcome = await runIncidentCommand(this.incidents, text, owner);
+    return { status: 'tool_result', tool: 'incident', description: outcome.title, text: outcome.text, isError: !outcome.ok };
   }
 
   /**

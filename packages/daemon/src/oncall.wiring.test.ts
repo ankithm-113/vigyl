@@ -94,6 +94,8 @@ function config(): VigylConfig {
       anomaly: { enabled: false, window_samples: 100, min_samples: 20, warn_sigma: 3, critical_sigma: 4, consecutive: 2, cooldown_minutes: 30 },
     },
     audit: { retention_days: 365 },
+    incidents: { default_severity: 'SEV3', timeline_lead_minutes: 30, memory: { embeddings: false }, status_updates: { slack_webhook_url: '', webhook_url: '', next_update_minutes: 30 } },
+    status_page: { title: 'Service status', history_days: 90, services: [] },
     daemon: { log_level: 'error', log_retention_days: 7 },
   } as VigylConfig;
 }

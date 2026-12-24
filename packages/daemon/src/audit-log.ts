@@ -50,6 +50,10 @@ export const AUDIT_EVENT_TYPES = [
   'config_changed',
   'daemon_started',
   'daemon_stopped',
+  // Month 13: incidents and the stakeholder updates sent for them.
+  'incident_opened',
+  'incident_status_changed',
+  'status_update_sent',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

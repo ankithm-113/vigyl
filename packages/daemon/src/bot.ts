@@ -652,6 +652,7 @@ export class TelegramInterface {
     this.installLogsCommand();
     this.installAnalyzeCommand();
     this.installAgentCommand();
+    this.installIncidentCommands();
     this.installApprovalButtons();
     this.installNaturalLanguage();
     this.installErrorHandler();
@@ -873,6 +874,24 @@ export class TelegramInterface {
         presenter.dispose();
       }
     });
+  }
+
+  /**
+   * /incident ... and /seen_before (Month 13; Telegram commands cannot hold a
+   * dash). Handed to handleCommand, which answers them without the shell path,
+   * as it does for the app and Slack.
+   */
+  private installIncidentCommands(): void {
+    for (const name of ['incident', 'seen_before'] as const) {
+      this.bot.command(name, async (ctx) => {
+        try {
+          const result = await this.daemon.handleCommand(`/${name} ${ctx.match.trim()}`, () => undefined, { owner: ctx.chat.id });
+          await this.send(ctx, result);
+        } catch (err) {
+          await this.reportUnexpected(ctx, err);
+        }
+      });
+    }
   }
 
   private installLogsCommand(): void {
@@ -1182,6 +1201,8 @@ const HELP = `<b>Vigyl command reference</b>
 /logs &lt;id&gt; — a specific command
 /analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
 /agent &lt;name&gt; &lt;request&gt; — ask one of your custom agents (vigyl agent list)
+/incident help — open, update and list incidents
+/seen_before &lt;what you see&gt; — similar past incidents
 
 Anything destructive shows Approve / Deny buttons.
 If a build fails, I will try to fix it and run it again.`;
