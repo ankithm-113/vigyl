@@ -19,6 +19,17 @@ const WRITES = [
   'pd_create_incident',
   'grafana_create_annotation',
   'grafana_silence_alert',
+  // Month 11: Docker, Helm, Terraform and Pulumi change tools.
+  'docker_restart',
+  'docker_stop',
+  'docker_start',
+  'docker_compose_up',
+  'docker_prune',
+  'docker_compose_down',
+  'helm_upgrade',
+  'helm_rollback',
+  'terraform_apply',
+  'pulumi_up',
 ];
 
 const READS = [

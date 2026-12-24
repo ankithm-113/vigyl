@@ -108,6 +108,17 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   // Month 11: a Grafana annotation writes and a silence stops alerting.
   'grafana_create_annotation',
   'grafana_silence_alert',
+  // Month 11: Docker, Helm, Terraform and Pulumi tools that change something.
+  'docker_restart',
+  'docker_stop',
+  'docker_start',
+  'docker_compose_up',
+  'docker_prune',
+  'docker_compose_down',
+  'helm_upgrade',
+  'helm_rollback',
+  'terraform_apply',
+  'pulumi_up',
 ]);
 
 export interface ToolGateVerdict {
