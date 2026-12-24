@@ -248,6 +248,67 @@ oncall
     finish(await oncallRemove(shiftId));
   });
 
+// `vigyl agent ...` — custom agents (Month 9): a prompt plus the MCP tools it
+// may use, called only by name with /agent. Their tool calls take the normal
+// approval gate; nothing in a file or a flag can skip it.
+const agent = program
+  .command('agent')
+  .description('Create, check and run custom agents (.vigyl/agents/<name>.json)');
+
+agent
+  .command('create')
+  .description('Write a commented template for a new agent')
+  .argument('<name>', 'a-z, 0-9 and -, up to 40')
+  .action(async (name: string) => {
+    const { agentCreate } = await import('./commands/agent');
+    finish(agentCreate(name));
+  });
+
+agent
+  .command('list')
+  .description('Show the agents, and any file skipped as invalid with the reason')
+  .action(async () => {
+    const { agentList } = await import('./commands/agent');
+    finish(agentList());
+  });
+
+agent
+  .command('show')
+  .description("Show one agent's description, tools and system prompt")
+  .argument('<name>', 'the agent name')
+  .action(async (name: string) => {
+    const { agentShow } = await import('./commands/agent');
+    finish(agentShow(name));
+  });
+
+agent
+  .command('validate')
+  .description('Check an agent file, including that every tool it lists is connected')
+  .argument('<name>', 'the agent name')
+  .action(async (name: string) => {
+    const { agentValidate } = await import('./commands/agent');
+    finish(await agentValidate(name));
+  });
+
+agent
+  .command('run')
+  .description('Run a request through an agent here; calls that need approval are asked at this terminal')
+  .argument('<name>', 'the agent name')
+  .argument('<request>', 'what to ask, in quotes')
+  .action(async (name: string, request: string) => {
+    const { agentRun } = await import('./commands/agent');
+    finish(await agentRun(name, request));
+  });
+
+agent
+  .command('remove')
+  .description('Delete an agent file')
+  .argument('<name>', 'the agent name')
+  .action(async (name: string) => {
+    const { agentRemove } = await import('./commands/agent');
+    finish(agentRemove(name));
+  });
+
 // `vigyl slack ...` — settings for the Slack interface. Tokens go to .env;
 // only the members in slack.allowed_user_ids can command.
 const slack = program

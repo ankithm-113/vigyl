@@ -649,6 +649,7 @@ export class TelegramInterface {
     this.installHistoryCommands();
     this.installLogsCommand();
     this.installAnalyzeCommand();
+    this.installAgentCommand();
     this.installApprovalButtons();
     this.installNaturalLanguage();
     this.installErrorHandler();
@@ -846,6 +847,28 @@ export class TelegramInterface {
         await ctx.reply(renderAnalysisOutcome(outcome), { parse_mode: 'HTML' });
       } catch (err) {
         await this.reportUnexpected(ctx, err);
+      }
+    });
+  }
+
+  /**
+   * /agent <name> <request> (Month 9). Telegram hands slash commands to their
+   * own handlers, so this passes the text to handleCommand, which routes it
+   * exactly as it does for the app, Slack and the dashboard terminal.
+   */
+  private installAgentCommand(): void {
+    this.bot.command('agent', async (ctx) => {
+      await ctx.replyWithChatAction('typing').catch(() => undefined);
+      const presenter = new ProgressPresenter(ctx);
+      try {
+        const result = await this.daemon.handleCommand(`/agent ${ctx.match.trim()}`, (line) => presenter.push(line), {
+          owner: ctx.chat.id,
+        });
+        await this.send(ctx, result);
+      } catch (err) {
+        await this.reportUnexpected(ctx, err);
+      } finally {
+        presenter.dispose();
       }
     });
   }
@@ -1114,6 +1137,7 @@ const HELP = `<b>Vigyl command reference</b>
 /logs — full output of your last command
 /logs &lt;id&gt; — a specific command
 /analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
+/agent &lt;name&gt; &lt;request&gt; — ask one of your custom agents (vigyl agent list)
 
 Anything destructive shows Approve / Deny buttons.
 If a build fails, I will try to fix it and run it again.`;

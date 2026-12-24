@@ -311,6 +311,36 @@ export {
 } from './monitor';
 
 export {
+  AGENT_FILE_EXTENSION,
+  AGENT_LIMITS,
+  AGENT_NAME_PATTERN,
+  AGENT_USAGE,
+  AgentFileSchema,
+  AgentStepSchema,
+  agentFilePath,
+  agentTemplate,
+  agentsDir,
+  ensureAgentsDir,
+  handleAgentRequest,
+  isAgentName,
+  loadAgentFile,
+  loadAgents,
+  parseAgentCommand,
+  runAgent,
+  validateAgentDefinition,
+  type AgentFile,
+  type AgentRequest,
+  type AgentRequestDeps,
+  type AgentRunDeps,
+  type AgentStep,
+  type ApprovalDecision,
+  type CustomAgent,
+  type LoadContext,
+  type LoadResult,
+  type LoadedAgents,
+} from './custom-agents';
+
+export {
   McpHub,
   STARTUP_TIMEOUT_MS,
   TOOL_TIMEOUT_MS,
