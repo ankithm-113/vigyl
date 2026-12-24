@@ -1,9 +1,22 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useMobileSettingsStore } from '../stores/mobileSettingsStore';
 import { SettingsScreen } from './SettingsScreen';
 
 beforeEach(() => {
   useSettingsStore.setState({ ...useSettingsStore.getInitialState(), loaded: true });
+  useMobileSettingsStore.setState({ ...useMobileSettingsStore.getInitialState(), loaded: true });
+});
+
+test('part 2 defaults: low-bandwidth mode off, the health check saved as a shortcut', async () => {
+  await render(<SettingsScreen />);
+  expect(screen.getByLabelText('Low-bandwidth mode').props.value).toBe(false);
+  expect(screen.getByLabelText('Shortcut: Is production healthy?').props.value).toBe(true);
+  expect(screen.getByLabelText('Shortcut: Recent alerts').props.value).toBe(false);
+  await fireEvent(screen.getByLabelText('Low-bandwidth mode'), 'valueChange', true);
+  await waitFor(() => expect(useMobileSettingsStore.getState().lowBandwidth).toBe(true));
+  await fireEvent(screen.getByLabelText('Shortcut: Recent alerts'), 'valueChange', true);
+  await waitFor(() => expect(useMobileSettingsStore.getState().savedChecks).toEqual(['health', 'alerts']));
 });
 
 test('defaults: voice on, the status notification and widget data off', async () => {

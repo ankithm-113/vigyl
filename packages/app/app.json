@@ -6,6 +6,7 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
+    "scheme": "vigyl",
     "ios": {
       "bundleIdentifier": "com.nulldesk.vigyl",
       "supportsTablet": false
@@ -72,6 +73,17 @@
               "widgetCategory": "home_screen",
               "updatePeriodMillis": 1800000
             }
+          ]
+        }
+      ],
+      [
+        "./plugins/withVigylShortcuts",
+        {
+          "shortcuts": [
+            { "id": "health", "shortLabel": "Health", "longLabel": "Is production healthy?" },
+            { "id": "incidents", "shortLabel": "Incidents", "longLabel": "Open incidents" },
+            { "id": "alerts", "shortLabel": "Alerts", "longLabel": "Recent alerts" },
+            { "id": "agents", "shortLabel": "Agents", "longLabel": "What is running" }
           ]
         }
       ]
