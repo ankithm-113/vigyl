@@ -1958,6 +1958,8 @@ export class VigylDaemon {
       this.billing.refundCommand?.();
       return { status: 'error', reason: err instanceof SupervisorError ? err.message : String(err) };
     }
+    // A refusal is reported, and not charged, as on the normal path.
+    if (isRefusal(parsed.command)) this.billing.refundCommand?.();
     // The policy is evaluated directly: a dry run must not audit a decision
     // or record a grant use, because nothing was asked for.
     const load = this.policyCache.get();
