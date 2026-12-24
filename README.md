@@ -53,6 +53,10 @@ What works today:
   events and rollouts; scale, restart, limit raises, apply and pod deletion
   only with approval ([docs/KUBERNETES.md](docs/KUBERNETES.md)). Not yet
   tested against a real cluster.
+- **More clouds and observability (Month 12, not yet tested with real accounts):**
+  [Cloudflare](docs/integrations/CLOUDFLARE.md), [DigitalOcean](docs/integrations/DIGITALOCEAN.md),
+  [Hetzner](docs/integrations/HETZNER.md), [Sentry](docs/integrations/SENTRY.md),
+  [New Relic](docs/integrations/NEWRELIC.md) and [Better Stack](docs/integrations/BETTERSTACK.md).
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,

@@ -22,7 +22,13 @@
     "vigyl-mcp-terraform": "dist/terraform/index.js",
     "vigyl-mcp-pulumi": "dist/pulumi/index.js",
     "vigyl-mcp-argocd": "dist/argocd/index.js",
-    "vigyl-mcp-kubernetes": "dist/kubernetes/index.js"
+    "vigyl-mcp-kubernetes": "dist/kubernetes/index.js",
+    "vigyl-mcp-cloudflare": "dist/cloudflare/index.js",
+    "vigyl-mcp-digitalocean": "dist/digitalocean/index.js",
+    "vigyl-mcp-hetzner": "dist/hetzner/index.js",
+    "vigyl-mcp-sentry": "dist/sentry/index.js",
+    "vigyl-mcp-newrelic": "dist/newrelic/index.js",
+    "vigyl-mcp-betterstack": "dist/betterstack/index.js"
   },
   "files": [
     "dist",
