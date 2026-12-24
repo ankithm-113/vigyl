@@ -133,7 +133,7 @@ export function splitSql(sql: string): SplitResult {
       continue;
     }
 
-    // 'string', E'string with \' escapes'
+    // 'string', and E'string' with backslash escapes
     if (char === "'") {
       const escapes = index > 0 && (sql[index - 1] === 'E' || sql[index - 1] === 'e') && !isIdentChar(sql[index - 2]);
       index += 1;
