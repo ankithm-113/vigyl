@@ -23,7 +23,12 @@ export const INTEGRATIONS = [
 ] as const;
 
 const link = (label: string, href: string): Link => ({ label, href });
-const product = [link('How it works', '/works'), link('Security', '/security'), link('Pricing', '/pricing')];
+const enterpriseLink = link(PLAN_NAMES.enterprise, '/enterprise');
+const enterprisePrice = {
+  price: '$499', period: ' / month', annualPrice: '$3,990 / year',
+  action: link('Buy Enterprise →', '/checkout?plan=enterprise'),
+};
+const product = [link('How it works', '/works'), link('Security', '/security'), link('Pricing', '/pricing'), enterpriseLink];
 const resources = [link('Docs', '/docs'), link('About', '/about'), link('Blog', '/blog')];
 const access = link('Early access', '/pricing#waitlist');
 const licence = link('Check a licence key', '/activate');
@@ -190,6 +195,26 @@ export const content = {
       item('Biometric approval', 'The app asks for your fingerprint or Face ID for destructive commands and keyword matches. MCP writes also need approval. Adjust the policy per project.'),
     ],
   },
+  enterprise: {
+    intro: intro(PLAN_NAMES.enterprise, ['Vigyl for teams that run their own servers'],
+      'Enterprise adds SAML sign-in, unlimited seats and priority email support.'),
+    pricing: { ...enterprisePrice, seats: 'Unlimited seats', saving: 'Save $1,998 a year' },
+    features: [
+      item('SAML sign-in', 'Each person signs in to the dashboard, terminal and desktop app with Okta, Google Workspace or Microsoft Entra ID and has their own history and approvals.'),
+      item('Unlimited seats', 'Use team invites to add as many teammates as you need.'),
+      item('On-call rotation', 'Approval requests from team devices also go to whoever is on call.'),
+      item('PagerDuty escalation', 'Vigyl can open a PagerDuty incident when self-heal gives up.'),
+      item('Signed webhooks', 'Send signed requests to Vigyl from Zapier, n8n or Make.'),
+      item('Priority email support', 'Your team gets priority when you contact support by email.'),
+    ],
+    runtime: item('How it runs', 'Vigyl runs on your own servers. Destructive commands always require approval.'),
+    contact: {
+      title: 'Talk to us', name: 'Name', email: 'Work email', company: 'Company', size: 'Team size',
+      choose: 'Select team size', sizes: ['1-10', '11-50', '51-200', '200+'], message: 'Message (optional)',
+      submit: 'Send message', success: 'Thanks, we’ve received your message.',
+      error: 'Could not send your message. Please try again.',
+    },
+  },
   plans: {
     intro: intro('Pricing', ['Simple pricing.', 'No surprises.'], 'Start free. Scale when you need it.'),
     list: [
@@ -197,10 +222,11 @@ export const content = {
       { name: 'Pro', price: '$49', summary: 'Per month', features: unlimited, action: link('Buy Pro →', '/checkout?plan=pro') },
       { name: 'Team', price: '$149', summary: 'Per team per month, 10 seats by default', features: [...unlimited, 'Team invites'], action: link('Buy Team →', '/checkout?plan=team') },
       {
-        name: 'Enterprise', price: '$499', period: ' / month', annualPrice: '$3,990 / year',
+        name: PLAN_NAMES.enterprise, price: enterprisePrice.price, period: enterprisePrice.period,
+        annualPrice: enterprisePrice.annualPrice, action: enterprisePrice.action,
         summary: 'For larger teams',
         features: [...unlimited, 'Unlimited seats', 'Team invites', 'Priority email support'],
-        action: link('Buy Enterprise →', '/checkout?plan=enterprise'),
+        details: link('Learn more', enterpriseLink.href),
       },
     ],
     pricingPath: '/pricing', pricingLinkLabel: 'See prices', checkoutLink: purchase,

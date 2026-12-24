@@ -136,6 +136,9 @@ pre {
 .popover a { height: 42px; padding-inline: 14px; font-size: 14px; font-weight: 500; letter-spacing: -.02em }
 .popover a::after { content: "↗"; opacity: .6; margin-left: auto }
 .mobile-menu { display: none }
+@media (min-width: 1001px) and (max-width: 1100px) {
+  .tabs > a, .tabs summary { padding-inline: 16px }
+}
 @media (max-width: 1000px) {
   .tabs { display: none }
   .mobile-menu { display: block; align-self: center }
@@ -186,7 +189,7 @@ pre {
   .rates p { min-height: 2lh }
 }
 .rates article { display: flex; flex-direction: column }
-.rates article:nth-child(2), .offers .featured {
+.rates article:nth-child(2), .offers .featured, .enterprise-price {
   background: var(--wash);
   color: #17131c;
   --color-muted: #382848;
@@ -198,15 +201,46 @@ pre {
 .rates ul { font-size: 15px; margin-block: 28px }
 .rates li { padding-block: 12px; border-top: 1px solid #7775 }
 .rates li::before { content: "✓"; margin-right: 1em }
-.rates a { margin-top: auto; align-self: start }
 .offers > li { padding: var(--card-pad) }
 .offers .featured input[type=radio] { accent-color: #382848 }
-.offers .featured button { color: white; background: #211a2d }
+.offers .featured button, .enterprise-price .button { color: white; background: #211a2d }
 .plan-name { font-size: 36px }
 .purchase { min-height: 80svh }
 .purchase button[type=submit] { font-family: var(--font-sans); font-size: 16px; font-weight: 500 }
 @media (max-width: 850px) {
   .cards, .cards.pairs, .row { grid-template-columns: minmax(0, 1fr) }
+}
+
+/* Enterprise */
+.enterprise-lead {
+  display: grid;
+  align-items: center;
+  gap: var(--card-pad);
+  padding-block: clamp(88px, 12vw, 190px) var(--space);
+}
+.enterprise-lead .lead { width: 100%; padding: 0 }
+.enterprise-lead h1 { text-wrap: balance }
+.enterprise-price { padding: var(--card-pad) }
+.enterprise-price h2, .enterprise-contact h2 { font-size: var(--title-size); line-height: 1.15 }
+.enterprise-price h2 { margin-block: 24px 8px }
+.enterprise-price h2 span { font: 400 1rem var(--font-sans); letter-spacing: normal }
+.enterprise-price p + p { color: var(--color-muted); font-size: 14px }
+.enterprise-price a:focus-visible { outline-color: #382848 }
+.enterprise-contact form { display: grid; gap: 20px }
+.enterprise-contact label { display: grid; gap: 8px; min-width: 0 }
+.enterprise-contact :is(input, select, textarea) {
+  width: 100%;
+  padding: 12px;
+  background: #0c0d12;
+  border: 1px solid #777;
+}
+.enterprise-contact button { justify-self: start; background: white; color: black; padding: 12px 16px; font-weight: 500 }
+.enterprise-contact output { grid-column: 1 / -1 }
+@media (min-width: 560px) {
+  .enterprise-contact form { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+}
+@media (min-width: 851px) {
+  .enterprise-lead { grid-template-columns: 2fr minmax(360px, 1fr) }
 }
 
 /* Documentation */
