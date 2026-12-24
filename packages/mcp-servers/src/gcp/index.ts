@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Google Cloud MCP server: Cloud Run, GKE, Cloud Logging and Pub/Sub, plus an approved traffic rollback and publish. */
+import { SERVER_VERSION } from '../shared/version';
 import { createPrivateKey, sign, type KeyObject } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 
@@ -26,7 +27,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-gcp';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 
 /**

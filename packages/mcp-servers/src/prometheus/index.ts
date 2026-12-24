@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Prometheus MCP server: PromQL instant and range queries, firing alerts, rules and targets. All read-only. */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -27,7 +28,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-prometheus';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 
 /** Every tool here only reads. */

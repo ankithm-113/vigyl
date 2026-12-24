@@ -10,6 +10,7 @@
  * every name is checked against Kubernetes naming rules first, so nothing a
  * caller sends can become a flag.
  */
+import { SERVER_VERSION } from '../shared/version';
 import { execFile } from 'node:child_process';
 import * as path from 'node:path';
 
@@ -35,7 +36,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-kubernetes';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 
 /** Per tool call, all kubectl runs together: below the daemon's 35 s tool timeout. */

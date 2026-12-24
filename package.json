@@ -1,6 +1,6 @@
 {
   "name": "vigyl",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "Vigyl — your infrastructure, in your pocket.",
   "packageManager": "npm@11.6.4",

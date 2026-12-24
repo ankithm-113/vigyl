@@ -10,6 +10,7 @@
  * file's hash is checked here). Runs the operator's own `terraform` with
  * execFile, never a shell, inside VIGYL_WORKSPACE.
  */
+import { SERVER_VERSION } from '../shared/version';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -51,7 +52,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-terraform';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 const TERRAFORM = 'terraform';
 const PLAN_TTL_MS = 60 * 60_000;

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Vercel MCP server: project and deployment metadata, plus an approved redeploy. */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -21,7 +22,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-vercel';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 const idSchema = z.string().min(1).max(100).refine((id) => !/[^A-Za-z0-9_-]/.test(id));
 const limitSchema = z.number().int().min(1).max(20).default(5);

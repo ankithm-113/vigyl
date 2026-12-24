@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Jenkins MCP server: jobs, build status, build logs and nodes, plus an approved build trigger. */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -12,7 +13,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-jenkins';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 
 export const TOOL_RISKS: Readonly<Record<string, Risk>> = Object.freeze({

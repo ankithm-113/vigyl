@@ -10,6 +10,7 @@
  * Compose runs the operator's `docker compose` with execFile (no shell) in a
  * directory inside VIGYL_WORKSPACE.
  */
+import { SERVER_VERSION } from '../shared/version';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as https from 'node:https';
@@ -50,7 +51,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-docker';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 const BS = String.fromCharCode(92);
 

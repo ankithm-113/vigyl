@@ -10,6 +10,7 @@
  * nothing runs. Runs the operator's own `pulumi` with execFile, never a shell,
  * inside VIGYL_WORKSPACE, and never passes --show-secrets.
  */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -46,7 +47,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-pulumi';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 const PULUMI = 'pulumi';
 const PREVIEW_TTL_MS = 30 * 60_000;

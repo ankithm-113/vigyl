@@ -15,6 +15,7 @@
  * allowed a data-modifying CTE to delete a row and `SELECT 1; DROP TABLE x` to
  * drop a table, both of which its check called read-only.
  */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -32,7 +33,7 @@ import {
 } from './sql';
 
 const SERVER_NAME = 'vigyl-database';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 

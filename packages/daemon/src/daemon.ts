@@ -79,7 +79,7 @@ import {
 } from './deploy-watch';
 import { probeServices } from './health';
 
-export const DAEMON_VERSION = '1.0.0';
+export const DAEMON_VERSION = '1.1.0';
 
 export type CommandStatus =
   | 'completed'

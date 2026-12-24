@@ -9,6 +9,7 @@
  * approved helm_upgrade must quote both, so the approval request shows what
  * the dry run said, and it refuses if the chart or values file changed since.
  */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -48,7 +49,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-helm';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 const HELM = 'helm';
 /** Passed to helm itself, so --atomic rolls back before our own timeout kills it. */

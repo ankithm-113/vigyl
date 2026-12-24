@@ -13,6 +13,7 @@
  * doing it, and a Firestore document or an issue title is written by somebody
  * else.
  */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -31,7 +32,7 @@ import {
 } from './repo';
 
 const SERVER_NAME = 'vigyl-github';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 /** What a tool hands back. See the Firebase server for why this is not inferred. */
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };

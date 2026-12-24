@@ -13,6 +13,7 @@
  * of two; anything else is refused at start), redirects are not followed, and
  * no result or error text carries it.
  */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -36,7 +37,7 @@ type RegisterTool = (
 type Env = Record<string, string | undefined>;
 
 const SERVER_NAME = 'vigyl-pagerduty';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 
 /** The only hosts the token is ever sent to. */

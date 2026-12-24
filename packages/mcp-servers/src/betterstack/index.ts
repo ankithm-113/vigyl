@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Better Stack MCP server (read only): uptime monitor status and open incidents. */
+import { SERVER_VERSION } from '../shared/version';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -9,7 +10,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-betterstack';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export const BETTERSTACK_API = 'https://uptime.betterstack.com/api/v2';
 const PAGE = 100;

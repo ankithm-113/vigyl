@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** AWS MCP server: read-only CloudWatch alarms, metrics and logs. */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -28,7 +29,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-aws';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 interface Client<Command> {
   send(command: Command): Promise<unknown>;

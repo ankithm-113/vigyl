@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** New Relic MCP server (read only): NRQL queries and open alert issues through NerdGraph. */
+import { SERVER_VERSION } from '../shared/version';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -9,7 +10,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-newrelic';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 
 /** NerdGraph hosts by region. The key goes only to one of these. */

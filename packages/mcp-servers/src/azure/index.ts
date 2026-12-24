@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Azure MCP server: VMs, AKS, App Service, Azure Monitor metrics and the activity log, plus approved VM and web app actions. */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -23,7 +24,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-azure';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 
 /**

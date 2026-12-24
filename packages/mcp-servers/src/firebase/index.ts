@@ -9,6 +9,7 @@
  * A tool that could delete a collection would be one prompt injection away from
  * doing it, and the approval gate lives in the daemon, not here.
  */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
@@ -32,7 +33,7 @@ type Firestore = import('firebase-admin/firestore').Firestore;
 type Auth = import('firebase-admin/auth').Auth;
 
 const SERVER_NAME = 'vigyl-firebase';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 /** Where the operator is, for anything that means "today". */
 const DEFAULT_TIME_ZONE = process.env.VIGYL_TIMEZONE?.trim() || 'UTC';

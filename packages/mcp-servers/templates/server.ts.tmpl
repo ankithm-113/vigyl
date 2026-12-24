@@ -8,6 +8,7 @@
  * which fences them as untrusted data and caps their size, and requests are
  * bounded in time and in response size.
  */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
@@ -28,7 +29,7 @@ type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-__NAME__';
-const VERSION = '0.1.0';
+const VERSION = SERVER_VERSION;
 const NL = String.fromCharCode(10);
 
 /** How long one request may take. The daemon gives a whole tool call 35 s. */

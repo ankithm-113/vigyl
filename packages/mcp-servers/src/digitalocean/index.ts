@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** DigitalOcean MCP server: droplets and snapshots, plus approved snapshot, reboot, power and resize actions. */
+import { SERVER_VERSION } from '../shared/version';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -9,7 +10,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-digitalocean';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export const DIGITALOCEAN_API = 'https://api.digitalocean.com/v2';
 

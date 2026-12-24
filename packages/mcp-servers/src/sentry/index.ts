@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Sentry MCP server: issues, the latest event with its stack trace and release health, plus approved resolve and ignore. */
+import { SERVER_VERSION } from '../shared/version';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -9,7 +10,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-sentry';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export const SENTRY_DEFAULT_URL = 'https://sentry.io';
 export const MAX_FRAMES = 40;

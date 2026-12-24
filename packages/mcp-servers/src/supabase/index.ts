@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Supabase MCP server: read project health, usage and resource metadata. */
+import { SERVER_VERSION } from '../shared/version';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
@@ -23,7 +24,7 @@ export type RegisterTool = (
 ) => void;
 
 const SERVER_NAME = 'vigyl-supabase';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export interface SupabaseConfig {
   token: string;

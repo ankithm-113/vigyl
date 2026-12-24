@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import { test } from 'node:test';
 
@@ -39,13 +39,10 @@ test('version constants in source match the root version', () => {
     ['packages/daemon/src/index.ts', "export const VERSION = '"],
     ['packages/daemon/src/daemon.ts', "export const DAEMON_VERSION = '"],
     ['packages/daemon/src/mcp-guy.ts', "name: 'vigyl-daemon', version: '"],
-    ['packages/mcp-servers/src/database/index.ts', "const VERSION = '"],
-    ['packages/mcp-servers/src/firebase/index.ts', "const VERSION = '"],
-    ['packages/mcp-servers/src/github/index.ts', "const VERSION = '"],
-    ['packages/mcp-servers/src/vercel/index.ts', "const VERSION = '"],
-    ['packages/mcp-servers/src/railway/index.ts', "const VERSION = '"],
-    ['packages/mcp-servers/src/supabase/index.ts', "const VERSION = '"],
-    ['packages/mcp-servers/src/aws/index.ts', "const VERSION = '"],
+    // Every MCP server reports the one shared version (Month 11: 29 servers had
+    // their own copies, and each new server added another to keep in step).
+    ['packages/mcp-servers/src/shared/version.ts', "export const SERVER_VERSION = '"],
+    ['packages/web/lib/content.ts', "export const VERSION = '"],
     ['packages/cli/src/commands/start.ts', "version: '"],
     ['packages/cli/src/run.ts', "version: '"],
   ];
@@ -55,5 +52,15 @@ test('version constants in source match the root version', () => {
     assert.ok(at >= 0, file + ' has no version constant');
     const value = source.slice(at + prefix.length, source.indexOf("'", at + prefix.length));
     assert.equal(value, expected, file);
+  }
+});
+
+test('no MCP server carries its own version string', () => {
+  const src = path.join(ROOT, 'packages/mcp-servers/src');
+  for (const name of readdirSync(src)) {
+    const file = path.join(src, name, 'index.ts');
+    if (name === 'shared' || !existsSync(file)) continue;
+    const source = readFileSync(file, 'utf8');
+    assert.equal(source.includes("const VERSION = '"), false, name + ' hardcodes a version; use SERVER_VERSION');
   }
 });

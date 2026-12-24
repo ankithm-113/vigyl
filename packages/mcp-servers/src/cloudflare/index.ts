@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Cloudflare MCP server: zones, DNS records, Workers deployments and firewall events, plus approved DNS changes and cache purges. */
+import { SERVER_VERSION } from '../shared/version';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { isIP } from 'node:net';
 import { z } from 'zod';
@@ -12,7 +13,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-cloudflare';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
 export const MAX_PURGE_URLS = 30;
