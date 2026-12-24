@@ -1,4 +1,5 @@
 import { agents } from './agents';
+import { automation } from './automation';
 import { configuration } from './configuration';
 import { features } from './features';
 import { integrations } from './integrations';
@@ -13,6 +14,7 @@ export const groups = [
   { section: 'agents', label: 'Agents', pages: agents },
   { section: 'integrations', label: 'Integrations', pages: integrations },
   { section: 'features', label: 'Features', pages: features },
+  { section: 'automation', label: 'Automation', pages: automation },
   { section: 'reference', label: 'Reference', pages: reference },
 ].map(group => ({
   ...group,
