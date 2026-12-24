@@ -34,6 +34,13 @@ const OrgSchema = z.object({
   id: z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/),
   name: z.string().min(1).max(80).refine(printable),
 });
+const CreditsSchema = z.object({ total: z.number().int().nonnegative().max(1_000_000_000) });
+const ExpertRequestSchema = z.object({
+  id: z.string().regex(/^xr_[0-9a-f]{16}$/),
+  expert: z.object({ id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/), name: z.string().min(1).max(80).refine(printable) }),
+  scope: z.string().min(1).max(140),
+  minutes: z.number().int().min(1).max(480),
+});
 const DetailsSchema = z.object({
   plan: PlanSchema,
   validUntil: IsoDateSchema,
@@ -46,6 +53,12 @@ const DetailsSchema = z.object({
   org: OrgSchema.optional().catch(undefined),
   branding: BrandingSchema.optional().catch(undefined),
   plugins: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/)).max(500).optional().catch(undefined),
+  // Part 2 feature 109: a pay-as-you-go credits key's total (bought minus
+  // refunded). The daemon subtracts its own use. Dropped when malformed.
+  credits: CreditsSchema.optional().catch(undefined),
+  // Part 2 feature 112: expert sessions the owner asked for in the portal,
+  // waiting for approval here. Dropped when malformed.
+  expert_requests: z.array(ExpertRequestSchema).max(10).optional().catch(undefined),
 });
 const unlimitedOnlyForEnterprise = (details: { plan: Plan; seats?: number | null }): boolean =>
   details.seats !== null || details.plan === 'enterprise';
@@ -63,7 +76,11 @@ const UsageSchema = z.object({
   month: z.string().regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/),
   commandCount: z.number().int().nonnegative(),
   lastReset: z.iso.datetime(),
+  // Part 2 feature 109: this month's commands paid with a credit.
+  creditCommands: z.number().int().nonnegative().optional(),
 });
+// Never reset: credits do not expire, so their use is counted for good.
+const CreditUseSchema = z.object({ used: z.number().int().nonnegative() });
 
 export type Plan = z.infer<typeof PlanSchema>;
 export type Branding = z.infer<typeof BrandingSchema>;
@@ -71,6 +88,13 @@ export type RefreshResult = 'valid' | 'invalid' | 'unavailable' | 'malformed' | 
 export type PluginCheckout = { ok: true; url: string } | { ok: false; message: string };
 export type LicenseStatus = z.infer<typeof LicenseSchema>;
 export type UsageRecord = z.infer<typeof UsageSchema>;
+export type ExpertRequest = z.infer<typeof ExpertRequestSchema>;
+
+/** Part 2 feature 114: counts only, sent with the licence check of an MSP client server. */
+export interface HealthSummary {
+  open_incidents: number;
+  failed_checks: number;
+}
 
 export interface BillingOptions {
   stateDir: string;
@@ -78,6 +102,8 @@ export interface BillingOptions {
   fetch?: typeof fetch;
   now?: () => Date;
   freeLimit?: number;
+  /** Part 2 feature 114: sent only while this server runs on an MSP client licence. */
+  healthSummary?: () => HealthSummary | undefined;
 }
 
 export type CommandAllowance = { allowed: true } | { allowed: false; message: string };
@@ -89,6 +115,8 @@ export interface UsageSummary {
   resetsInDays: number;
   validUntil?: string;
   keyHint?: string;
+  /** Part 2 feature 109: credits left, when this is a credits key. */
+  credits?: number;
 }
 
 export interface ActivationResult {
@@ -123,6 +151,8 @@ export class BillingManager {
   private readonly licensePath: string;
   private readonly keyPath: string;
   private readonly usagePath: string;
+  private readonly creditsPath: string;
+  private creditUse: { used: number } = { used: 0 };
   private readonly request: typeof fetch;
   private readonly now: () => Date;
   private readonly freeLimit: number;
@@ -134,6 +164,7 @@ export class BillingManager {
     this.licensePath = path.join(options.stateDir, 'license.json');
     this.keyPath = path.join(options.stateDir, 'license.key');
     this.usagePath = path.join(options.stateDir, 'usage.json');
+    this.creditsPath = path.join(options.stateDir, 'credits.json');
     this.request = options.fetch ?? fetch;
     this.now = options.now ?? (() => new Date());
     this.freeLimit = options.freeLimit ?? 100;
@@ -144,29 +175,63 @@ export class BillingManager {
   async init(): Promise<void> {
     fs.mkdirSync(this.options.stateDir, { recursive: true, mode: 0o700 });
     this.usage = readJson(this.usagePath, UsageSchema) ?? this.emptyUsage();
+    this.creditUse = readJson(this.creditsPath, CreditUseSchema) ?? { used: 0 };
     this.resetUsageIfNewMonth();
     await this.loadAndValidateLicense();
   }
 
+  /**
+   * The order is fixed: a paid plan never counts; then the free monthly
+   * quota; then pay-as-you-go credits (part 2 feature 109); then blocked.
+   */
   checkCommandAllowed(): CommandAllowance {
     this.resetUsageIfNewMonth();
-    if (this.effectivePlan() !== 'free' || this.usage.commandCount < this.freeLimit) {
+    if (this.effectivePlan() !== 'free' || this.usage.commandCount < this.freeLimit || this.creditsRemaining() > 0) {
       return { allowed: true };
     }
+    const hadCredits = this.status.credits !== undefined;
     return {
       allowed: false,
       message: [
-        `Free tier limit reached (${this.freeLimit} commands this month).`,
+        `Free tier limit reached (${this.freeLimit} commands this month)` + (hadCredits ? ' and no command credits left.' : '.'),
         `Resets in ${this.daysUntilReset()} days.`,
-        'Upgrade at vigyl.dev/pricing, or if you already have a key: vigyl license activate <key>',
+        'Upgrade at vigyl.dev/pricing, buy command credits at vigyl.dev/credits, or if you already have a key: vigyl license activate <key>',
       ].join(String.fromCharCode(10)),
     };
   }
 
   recordCommand(): void {
     this.resetUsageIfNewMonth();
+    // Past the free quota on the free plan, the command is paid with a credit.
+    const paidWithCredit = this.effectivePlan() === 'free' && this.usage.commandCount >= this.freeLimit &&
+      this.creditsRemaining() > 0;
     this.usage.commandCount++;
+    if (paidWithCredit) {
+      this.usage.creditCommands = (this.usage.creditCommands ?? 0) + 1;
+      this.creditUse.used++;
+      this.saveCredits();
+    }
     this.saveUsage();
+  }
+
+  /** Credits left on a credits key: its total minus what this server used. Never below zero. */
+  creditsRemaining(): number {
+    const total = this.effectivePlan() === 'free' ? this.status.credits?.total : undefined;
+    return total === undefined ? 0 : Math.max(0, total - this.creditUse.used);
+  }
+
+  /** Part 2 feature 112: expert sessions waiting for this owner's approval, from the last licence check. */
+  expertRequests(): ExpertRequest[] {
+    return this.effectivePlan() === 'free' ? [] : (this.status.expert_requests ?? []).map((request) => ({ ...request, expert: { ...request.expert } }));
+  }
+
+  /**
+   * Part 2 feature 114: re-validate an MSP client licence so its counts
+   * reach the MSP's board. Does nothing for any other licence.
+   */
+  async reportHealth(): Promise<RefreshResult | 'skipped'> {
+    if (this.status.org === undefined) return 'skipped';
+    return this.refresh();
   }
 
   /**
@@ -177,6 +242,12 @@ export class BillingManager {
   refundCommand(): void {
     this.resetUsageIfNewMonth();
     if (this.usage.commandCount === 0) return;
+    // The last command was paid with a credit when it ran past the free quota.
+    if ((this.usage.creditCommands ?? 0) > 0 && this.usage.commandCount > this.freeLimit && this.creditUse.used > 0) {
+      this.usage.creditCommands = (this.usage.creditCommands ?? 0) - 1;
+      this.creditUse.used--;
+      this.saveCredits();
+    }
     this.usage.commandCount--;
     this.saveUsage();
   }
@@ -202,6 +273,7 @@ export class BillingManager {
       resetsInDays: this.daysUntilReset(),
       ...(this.status.validUntil === undefined ? {} : { validUntil: this.status.validUntil }),
       ...(this.keyHint === undefined ? {} : { keyHint: this.keyHint }),
+      ...(plan === 'free' && this.status.credits !== undefined ? { credits: this.creditsRemaining() } : {}),
     };
   }
 
@@ -267,6 +339,34 @@ export class BillingManager {
     }
   }
 
+  /**
+   * What the licence check reports back (part 2): credits used, for a credits
+   * key, so a refund takes back only unused ones; and, for an MSP client
+   * licence only, two counts for its MSP's board. Never hostnames or text.
+   */
+  private reports(): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    if (this.status.credits !== undefined || this.creditUse.used > 0) out.credits_used = this.creditUse.used;
+    if (this.status.org !== undefined) {
+      try {
+        const summary = this.options.healthSummary?.();
+        if (summary !== undefined) {
+          out.health_summary = {
+            open_incidents: Math.max(0, Math.trunc(summary.open_incidents)),
+            failed_checks: Math.max(0, Math.trunc(summary.failed_checks)),
+          };
+        }
+      } catch {
+        // A failing count must never stop the licence check.
+      }
+    }
+    return out;
+  }
+
+  private saveCredits(): void {
+    privateWrite(this.creditsPath, JSON.stringify(this.creditUse, null, 2));
+  }
+
   private savedKey(): string | undefined {
     try {
       const key = fs.readFileSync(this.keyPath, 'utf8').trim();
@@ -296,6 +396,12 @@ export class BillingManager {
         } catch {
           return { success: false, message: 'Could not save license files.' };
         }
+        if (result.status.plan === 'free' && result.status.credits !== undefined) {
+          return {
+            success: true,
+            message: `Activated command credits: ${this.creditsRemaining()} left. They are used after the free monthly commands and do not expire.`,
+          };
+        }
         return {
           success: true,
           message: `Activated ${result.status.plan.toUpperCase()} plan. Valid until ${result.status.validUntil}.`,
@@ -310,7 +416,7 @@ export class BillingManager {
       reply = await this.request(`${this.options.billingUrl}/license/validate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ key }),
+        body: JSON.stringify({ key, ...this.reports() }),
         signal,
         redirect: 'error',
       });
@@ -389,6 +495,17 @@ export class BillingManager {
 
   private freeStatus(): LicenseStatus {
     return { plan: 'free', cachedAt: this.now().toISOString() };
+  }
+
+  /**
+   * Credits left, read from the saved files without a network call, for
+   * `vigyl status`. Undefined when this is not a credits key.
+   */
+  static readCredits(stateDir: string): number | undefined {
+    const saved = readJson(path.join(stateDir, 'license.json'), LicenseSchema);
+    if (saved === undefined || saved.plan !== 'free' || saved.credits === undefined) return undefined;
+    const use = readJson(path.join(stateDir, 'credits.json'), CreditUseSchema) ?? { used: 0 };
+    return Math.max(0, saved.credits.total - use.used);
   }
 
   private emptyUsage(): UsageRecord {

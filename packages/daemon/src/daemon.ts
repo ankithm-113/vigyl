@@ -122,6 +122,8 @@ import {
 import type { WorkflowEditorSource } from './dashboard-workflows';
 import { SchedulesConfigSchema, WorkflowsConfigSchema } from './config';
 import { RecordingsConfigSchema } from './config';
+import { resolveBudgetFallback } from './config';
+import { configureLlmBudget, localReachable, LlmSpendLedger } from './llm-budget';
 import { RecordingStore, withRecordingContext, type RecordingContext } from './recordings';
 import { approvalRef } from './audit-log';
 import { RunbookService, alertTriageText, type AlertAssessment, type RunbookSuggestion } from './runbook-service';
@@ -148,6 +150,7 @@ import {
   type TeamRoles,
 } from './policy';
 import { GrantError, GrantStore, parseGrantCommand, type GrantCommand, type GrantRequest } from './grants';
+import { describeExpertRequest, EXPERT_USAGE, expertGrantRequest, isExpertHolder, parseExpertCommand, type ExpertCommand } from './expert-access';
 import { TeamManager } from './team';
 // Part 2, features 61-66: smarter agents.
 import { confidenceReasons, confidenceView, type ConfidenceView } from './confidence';
@@ -253,6 +256,11 @@ export interface BillingStatus {
    * on a client licence. Older apps ignore it; nothing secret is in it.
    */
   branding?: Branding;
+  /**
+   * Part 2 feature 109, optional: command credits left on a pay-as-you-go
+   * key, spent after the free monthly commands. Older apps ignore it.
+   */
+  credits?: number;
 }
 
 export interface BusyResult {
@@ -442,7 +450,7 @@ export interface DaemonProposal {
 export class VigylDaemon {
   private readonly config: VigylConfig;
   private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding'>>;
+    Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding' | 'expertRequests' | 'reportHealth'>>;
   private readonly security: SecurityLayer;
   private readonly executor: Executor;
   private readonly supervisor: Supervisor;
@@ -467,6 +475,8 @@ export class VigylDaemon {
   private readonly reviewerLlm: LlmProvider | undefined;
   private readonly teamRoles: TeamRoles;
   private grantTimer: NodeJS.Timeout | undefined;
+  /** Part 2 feature 114: re-validates an MSP client licence so its counts reach the board. */
+  private healthReportTimer: NodeJS.Timeout | undefined;
   /** Month 13: runbooks (their own approval store), catalog and triage. */
   private readonly runbooks: RunbookService;
   private onRunbookSuggestion: ((chatIds: readonly number[], suggestions: readonly RunbookSuggestion[]) => void) | undefined;
@@ -567,7 +577,7 @@ export class VigylDaemon {
       executor?: Executor;
       stateDir?: string;
       billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
-        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding'>>;
+        Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding' | 'expertRequests' | 'reportHealth'>>;
       /** The model /analyze calls; tests pass a fake. */
       llm?: LlmProvider;
       /** Where give-ups are escalated; tests pass a fake. Default: PagerDuty when configured. */
@@ -586,6 +596,8 @@ export class VigylDaemon {
       stateDir: path.join(config.workspace_root, '.vigyl'),
       billingUrl: config.billing.url,
       freeLimit: config.billing.free_command_limit,
+      // Part 2 feature 114: counts only, and sent only on an MSP client licence.
+      healthSummary: () => this.healthSummary(),
     });
     this.security = new SecurityLayer(config.workspace_root);
     this.executor = parts.executor ?? new Executor(config);
@@ -625,7 +637,7 @@ export class VigylDaemon {
     // llm.agents.reviewer when set. Otherwise the Supervisor's own model; an
     // injected (test) Supervisor without one leaves the second opinion
     // unavailable, which still asks a person.
-    this.reviewerLlm = parts.reviewer ?? (config.llm?.agents?.reviewer === undefined ? undefined : createProvider(resolveLlm(config, 'reviewer')));
+    this.reviewerLlm = parts.reviewer ?? (config.llm?.agents?.reviewer === undefined ? undefined : createProvider(resolveLlm(config, 'reviewer'), 'reviewer'));
     // Each tool call's outcome goes to .vigyl/integrations.json for `vigyl integrations` (Month 11).
     const health = createIntegrationHealthStore(config.workspace_root, config.mcp_servers ?? []);
     this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory, health } : { health });
@@ -711,7 +723,23 @@ export class VigylDaemon {
         : { hours: { start: config.triage.work_hours_start, end: config.triage.work_hours_end, weekendsOff: config.triage.weekends_off } }),
     });
     configureDataMask(config.data_mask);
-    this.llm = parts.llm ?? createProvider(resolveLlm(config));
+    // Part 2 feature 113: every model call is counted (vigyl llm spend), and
+    // capped when llm.budget is set. Read at call time by each provider.
+    const budgetFallback = resolveBudgetFallback(config);
+    configureLlmBudget({
+      ledger: new LlmSpendLedger({
+        stateDir: path.join(config.workspace_root, '.vigyl'),
+        budget: config.llm?.budget,
+        alert: (title, text) => {
+          this.alerts.publish({ source: 'health', level: 'warning', title, text });
+        },
+      }),
+      ...(budgetFallback === undefined ? {} : {
+        fallback: () => createProvider(budgetFallback),
+        reachable: localReachable(budgetFallback.base_url ?? ''),
+      }),
+    });
+    this.llm = parts.llm ?? createProvider(resolveLlm(config), 'default');
     // Month 13. A config built by hand (tests, embedders) may lack the sections.
     this.incidents = new IncidentService({
       workspaceRoot: config.workspace_root,
@@ -755,8 +783,8 @@ export class VigylDaemon {
       audit: (input) => audit(this.auditState, input),
       llm: this.llm,
     });
-    this.analyzerLlm = parts.llm ?? createProvider(resolveLlm(config, 'analyzer'));
-    this.investigateLlm = parts.llm ?? createProvider(resolveLlm(config, 'investigate'));
+    this.analyzerLlm = parts.llm ?? createProvider(resolveLlm(config, 'analyzer'), 'analyzer');
+    this.investigateLlm = parts.llm ?? createProvider(resolveLlm(config, 'investigate'), 'investigate');
     // Only the config file and .env turn this on; no remote request reaches it.
     const pagerduty = config.escalation?.pagerduty;
     let serverId: string | undefined;
@@ -917,6 +945,11 @@ export class VigylDaemon {
       }
     }, 60_000);
     this.grantTimer.unref?.();
+    // Only an MSP client licence does anything here (BillingManager.reportHealth).
+    this.healthReportTimer = setInterval(() => {
+      void this.billing.reportHealth?.().catch(() => undefined);
+    }, 6 * 60 * 60 * 1000);
+    this.healthReportTimer.unref?.();
     this.startAutomation();
     logger.info('Vigyl daemon started', {
       version: DAEMON_VERSION,
@@ -948,6 +981,8 @@ export class VigylDaemon {
     this.k8sTimer = undefined;
     if (this.grantTimer !== undefined) clearInterval(this.grantTimer);
     this.grantTimer = undefined;
+    if (this.healthReportTimer !== undefined) clearInterval(this.healthReportTimer);
+    this.healthReportTimer = undefined;
     if (this.automationTimer !== undefined) clearInterval(this.automationTimer);
     this.automationTimer = undefined;
     this.stopAlertTrigger?.();
@@ -999,7 +1034,20 @@ export class VigylDaemon {
       upgradeUrl: this.config.billing.upgrade_url,
       checkoutUrl: new URL('/checkout', this.config.billing.url).toString(),
       ...(branding === undefined ? {} : { branding }),
+      ...(summary?.credits === undefined ? {} : { credits: summary.credits }),
     };
+  }
+
+  /** Part 2 feature 114: open incidents and failing service probes. Counts only. */
+  private healthSummary(): { open_incidents: number; failed_checks: number } | undefined {
+    try {
+      const open = this.incidents.list().filter((incident) => incident.status !== 'resolved').length;
+      let failed = 0;
+      for (const up of this.builtinHealth.probes().values()) if (!up) failed += 1;
+      return { open_incidents: open, failed_checks: failed };
+    } catch {
+      return undefined;
+    }
   }
 
   /**
@@ -1085,6 +1133,10 @@ export class VigylDaemon {
     if (isIncidentCommand(userMessage)) return this.incidentCommand(userMessage, options.owner);
     // Part 2: /handover, /warroom, /scorecard, /impact, /slo. They run nothing and are not billed.
     if (this.teamProcess.isCommand(userMessage)) return this.teamProcessCommand(userMessage, options);
+
+    // Part 2 feature 112: "/expert ...". Not charged and never a model call.
+    const expertCommand = parseExpertCommand(userMessage);
+    if (expertCommand !== undefined) return this.handleExpertCommand(expertCommand, options);
 
     // Month 15: "/grant ..." and "/grants". Not charged and never a model call.
     const grantCommand = parseGrantCommand(userMessage);
@@ -2336,6 +2388,56 @@ export class VigylDaemon {
       approvalId: approval.id,
       command: '/grant ' + command.scope + ' ' + command.minutes,
       description: 'Grant ' + command.scope + ' to ' + user + ' for ' + command.minutes + ' minutes: ' + command.reason,
+      isDestructive: false,
+      expiresAt: approval.expiresAt,
+      reasons,
+    };
+  }
+
+  /**
+   * Part 2 feature 112: expert sessions. Only the owner or an admin of this
+   * server, as a person, may ask for or end one; the grant itself is made
+   * only when such a person approves the request (finishGrant).
+   */
+  private handleExpertCommand(command: ExpertCommand, options: HandleOptions): CommandResult {
+    const owner = options.owner;
+    const by = owner === undefined ? undefined : String(owner);
+    const person = owner !== undefined && !isApiOwner(owner) && roleAtLeast(this.roleOf(owner), 'admin');
+    const text = (lines: string[]): CommandResult => ({ status: 'tool_result', tool: 'expert', description: 'Expert sessions', text: lines.join(String.fromCharCode(10)), isError: false });
+    if (command.action === 'usage') return { status: 'rejected', reason: command.message };
+    if (!person || by === undefined || options.unattended === true) {
+      return { status: 'rejected', reason: 'Only the owner or an admin of this server can manage expert access.' };
+    }
+    const requests = this.billing.expertRequests?.() ?? [];
+    if (command.action === 'list') {
+      const grants = this.grants.list().filter((grant) => isExpertHolder(grant.user));
+      const lines = [
+        ...(requests.length === 0 ? ['No expert session requests.'] : ['Requests (approve with /expert allow <id>):', ...requests.map(describeExpertRequest)]),
+        ...grants.slice(0, 20).map((grant) => grant.id + ' ' + grant.status + ' ' + grant.scope + ' for ' + grant.user + ' until ' + grant.expiresAt),
+      ];
+      return text(lines.length === 0 ? [EXPERT_USAGE] : lines);
+    }
+    if (command.action === 'revoke') {
+      const grant = this.grants.list().find((candidate) => candidate.id === command.id);
+      if (grant === undefined || !isExpertHolder(grant.user)) return { status: 'rejected', reason: 'No expert grant ' + command.id + '.' };
+      const result = this.grants.revoke(command.id, by, true);
+      return result.ok ? text(['Revoked ' + result.grant.id + ': ' + result.grant.user + ' no longer has ' + result.grant.scope + '.']) : { status: 'rejected', reason: result.reason };
+    }
+    const request = requests.find((candidate) => candidate.id === command.id);
+    if (request === undefined) return { status: 'rejected', reason: 'No open expert request ' + command.id + '. /expert lists them.' };
+    const built = expertGrantRequest(request);
+    if (!built.ok) return { status: 'rejected', reason: built.reason };
+    const approvers: ApproverCheck = (claimer) =>
+      claimer !== undefined && !isApiOwner(claimer) && roleAtLeast(this.roleOf(claimer), 'admin');
+    const reasons = ['an expert gets ' + request.scope + ' for ' + request.minutes + ' min only when an owner or admin approves'];
+    const approval = this.grantApprovals.create(built.grant, reasons, owner, options.delegates ?? [], approvers);
+    this.counts.approvalsRequested += 1;
+    audit(this.auditState, { type: 'grant', actor: by, target: approval.id, outcome: 'pending', detail: { step: 'expert_requested', request: request.id, holder: built.grant.user, scope: request.scope, minutes: request.minutes, recorded: this.config.recordings?.enabled === true } });
+    return {
+      status: 'approval_required',
+      approvalId: approval.id,
+      command: '/expert allow ' + request.id,
+      description: 'Give ' + request.expert.name + ' (' + built.grant.user + ') ' + request.scope + ' for ' + request.minutes + ' minutes',
       isDestructive: false,
       expiresAt: approval.expiresAt,
       reasons,

@@ -1,5 +1,6 @@
+import * as path from 'node:path';
 import chalk from 'chalk';
-import { ConfigError, loadConfig, resolveLlm } from '@vigylx/daemon';
+import { BillingManager, ConfigError, loadConfig, resolveLlm } from '@vigylx/daemon';
 import { logFilePath, removePidFile, serviceState } from '../service';
 
 function humanUptime(sinceMs: number): string {
@@ -39,6 +40,9 @@ export function status(cwd: string = process.cwd()): number {
     const llm = resolveLlm(config, 'supervisor');
     console.log(chalk.gray(`  Model:     ${llm.model} (${llm.provider})`));
     console.log(chalk.gray(`  Chats:     ${config.telegram.allowed_chat_ids.length} authorized`));
+    // Part 2 feature 109: a pay-as-you-go key's credits left, from the saved files.
+    const credits = BillingManager.readCredits(path.join(config.workspace_root, '.vigyl'));
+    if (credits !== undefined) console.log(chalk.gray(`  Credits:   ${credits} command credits left (used after the free monthly commands)`));
   } catch (err) {
     if (err instanceof ConfigError) {
       console.log(chalk.yellow('  Config could not be read from this directory.'));

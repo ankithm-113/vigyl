@@ -37,6 +37,7 @@ import {
   trimBase,
 } from './llm-endpoints';
 import { maskingProvider } from './data-mask';
+import { budgetedProvider } from './llm-budget';
 import { logger } from './logger';
 
 export type ProviderName = Provider;
@@ -759,9 +760,14 @@ export class GeminiProvider implements LlmProvider {
 // Factory
 // ---------------------------------------------------------------------------
 
-/** Every provider the daemon builds masks personal data on the way out (data-mask.ts, feature 84). */
-export function createProvider(settings: LlmSettings): LlmProvider {
-  return maskingProvider(createUnmaskedProvider(settings));
+/**
+ * Every provider the daemon builds masks personal data on the way out
+ * (data-mask.ts, feature 84). Given an agent name, its calls are also
+ * counted and capped by llm.budget (llm-budget.ts, part 2 feature 113).
+ */
+export function createProvider(settings: LlmSettings, agent?: string): LlmProvider {
+  const masked = maskingProvider(createUnmaskedProvider(settings));
+  return agent === undefined ? masked : budgetedProvider(masked, agent);
 }
 
 function createUnmaskedProvider(settings: LlmSettings): LlmProvider {

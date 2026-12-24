@@ -18,6 +18,8 @@ export type SupervisorFailure =
   | 'invalid_output'
   /** llm.offline refused a provider that is not on this machine. */
   | 'offline'
+  /** Part 2 feature 113: llm.budget's monthly cap is reached (llm-budget.ts). */
+  | 'budget'
   | 'unknown';
 
 export class SupervisorError extends Error {

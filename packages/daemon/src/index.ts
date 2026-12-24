@@ -1441,3 +1441,7 @@ export { WarRoomService, formatWarRoom, type WarRoomView } from './warroom';
 export { HandoverService, renderHandover, type HandoverRecord } from './handover';
 export { estimateImpact, formatImpact, type ImpactEstimate } from './impact';
 export { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
+// Part 2 features 109-114: spend caps and expert access.
+export { DEFAULT_PRICES_PER_MILLION, LlmSpendLedger, formatSpend, priceFor, type LlmBudgetConfig, type SpendReport } from './llm-budget';
+export { parseExpertCommand, expertGrantRequest, EXPERT_PREFIX, type ExpertCommand } from './expert-access';
+export { type ExpertRequest, type HealthSummary } from './billing';
