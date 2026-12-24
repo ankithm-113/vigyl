@@ -486,6 +486,82 @@ api
     finish(apiStatus());
   });
 
+// `vigyl cluster ...` — one request to many servers, each through its own REST
+// API and its own key (read from an environment variable). Never approves.
+const clusterCommand = program
+  .command('cluster')
+  .description('Named groups of servers: run one request on all of them through their REST APIs (never approves)');
+
+clusterCommand
+  .command('create')
+  .description('Create an empty cluster')
+  .argument('<name>', 'e.g. web')
+  .action(async (name: string) => {
+    const { clusterCreate } = await import('./commands/cluster');
+    finish(clusterCreate(name));
+  });
+
+clusterCommand
+  .command('add')
+  .description('Add a server: its API URL (https; http only for 127.0.0.1) and the env variable holding its key')
+  .argument('<cluster>', 'the cluster name')
+  .argument('<member>', 'a name for this server, e.g. web-1')
+  .argument('<url>', "the server's API base URL, e.g. https://web-1.example.com")
+  .requiredOption('--key-env <VAR>', "the NAME of the environment variable holding this server's API key (never the key)")
+  .action(async (cluster: string, member: string, url: string, flags: { keyEnv?: string }) => {
+    const { clusterAdd } = await import('./commands/cluster');
+    finish(clusterAdd(cluster, member, url, flags));
+  });
+
+clusterCommand
+  .command('remove-member')
+  .description('Remove a server from a cluster')
+  .argument('<cluster>', 'the cluster name')
+  .argument('<member>', 'the member name')
+  .action(async (cluster: string, member: string) => {
+    const { clusterRemoveMember } = await import('./commands/cluster');
+    finish(clusterRemoveMember(cluster, member));
+  });
+
+clusterCommand
+  .command('list')
+  .description('Show clusters and their members')
+  .action(async () => {
+    const { clusterList } = await import('./commands/cluster');
+    finish(clusterList());
+  });
+
+clusterCommand
+  .command('show')
+  .description('Show a cluster: members, URLs, and whether each key variable is set (never the key)')
+  .argument('<name>', 'the cluster name')
+  .action(async (name: string) => {
+    const { clusterShow } = await import('./commands/cluster');
+    finish(clusterShow(name));
+  });
+
+clusterCommand
+  .command('delete')
+  .description('Delete a cluster (the servers and their keys are untouched)')
+  .argument('<name>', 'the cluster name')
+  .action(async (name: string) => {
+    const { clusterDelete } = await import('./commands/cluster');
+    finish(clusterDelete(name));
+  });
+
+clusterCommand
+  .command('run')
+  .description("Send one request to every member; commands that need approval wait for each server's own people")
+  .argument('<name>', 'the cluster name')
+  .argument('<request>', 'the request, e.g. "show disk usage"')
+  .option('--parallel <n>', 'members at once, 1 to 16 (default 4)')
+  .option('--timeout <seconds>', 'stop following after this long, 1 to 3600 (default 300)')
+  .option('--json', 'print the results as JSON')
+  .action(async (name: string, request: string, flags: { parallel?: string; timeout?: string; json?: boolean }) => {
+    const { clusterRun } = await import('./commands/cluster');
+    finish(await clusterRun(name, request, flags));
+  });
+
 // `vigyl saml ...` — SAML sign-in for the local dashboard (Enterprise). Writes
 // only the config's saml block; never takes a licence key.
 const saml = program
