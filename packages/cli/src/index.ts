@@ -770,6 +770,20 @@ mcp
     finish(mcpScaffold(name));
   });
 
+// `vigyl mcp generate <spec> --name <n>` — an MCP server from an OpenAPI 3 spec (Month 16).
+mcp
+  .command('generate')
+  .description('Create packages/mcp-servers/src/<name> from an OpenAPI 3 file: one tool per operation, risk from its HTTP method')
+  .argument('<spec>', 'openapi.json, or a YAML file in the subset docs/MCP-GENERATE.md describes')
+  .requiredOption('--name <name>', '2-32 lowercase letters, digits and dashes, e.g. petstore')
+  .option('--prefix <prefix>', 'tool name prefix (default: <name>_)')
+  .option('--base-url <url>', 'https base URL (default: the first https server in the spec)')
+  .option('--auth <spec>', 'bearer:ENV, header:Name:ENV or basic:USER_ENV:PASS_ENV (variable names, never values)')
+  .action(async (spec: string, options: { name: string; prefix?: string; baseUrl?: string; auth?: string }) => {
+    const { mcpGenerate } = await import('./commands/mcp-generate');
+    finish(mcpGenerate(spec, options));
+  });
+
 // `vigyl plugin ...` — third-party MCP servers (Month 9). The registry is
 // bundled with the CLI; installs are pinned, script-free and integrity-checked.
 const plugin = program
