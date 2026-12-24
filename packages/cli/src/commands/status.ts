@@ -36,7 +36,8 @@ export function status(cwd: string = process.cwd()): number {
 
   try {
     const config = loadConfig();
-    console.log(chalk.gray(`  Model:     ${resolveLlm(config).model} (${config.provider})`));
+    const llm = resolveLlm(config, 'supervisor');
+    console.log(chalk.gray(`  Model:     ${llm.model} (${llm.provider})`));
     console.log(chalk.gray(`  Chats:     ${config.telegram.allowed_chat_ids.length} authorized`));
   } catch (err) {
     if (err instanceof ConfigError) {

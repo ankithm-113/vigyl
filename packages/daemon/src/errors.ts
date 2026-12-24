@@ -14,6 +14,10 @@ export type SupervisorFailure =
   | 'timeout'
   | 'connection'
   | 'api'
+  /** The model answered, twice, with output that does not fit the schema (llm.ts validated). */
+  | 'invalid_output'
+  /** llm.offline refused a provider that is not on this machine. */
+  | 'offline'
   | 'unknown';
 
 export class SupervisorError extends Error {

@@ -114,7 +114,7 @@ export async function analyze(options: AnalyzeOptions, deps: Dependencies = {}):
       return 1;
     }
     const settings: LogAnalyzerOptions = {
-      llm: createProvider(resolveLlm(config)),
+      llm: createProvider(resolveLlm(config, 'analyzer')),
       allowAnyPath: true,
       allowedPaths: allowedPaths(config),
       onProgress(stage, count) {

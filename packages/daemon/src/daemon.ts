@@ -370,8 +370,12 @@ export class VigylDaemon {
   private readonly escalationListeners: Array<(summary: string) => void> = [];
   /** PagerDuty, when escalation.pagerduty is on and a routing key is set. */
   private readonly escalator: Escalator | undefined;
-  /** The model for /analyze; the same provider settings the Supervisor uses. */
+  /** The model for custom agents: the default provider (llm.agents has no slot for them). */
   private readonly llm: LlmProvider;
+  /** llm.agents.analyzer, else the default: /analyze. */
+  private readonly analyzerLlm: LlmProvider;
+  /** llm.agents.investigate, else the default: /investigate. */
+  private readonly investigateLlm: LlmProvider;
   private readonly logWatcher: LogWatcher | undefined;
   /** The app's Datadog metrics widget (Month 7). */
   private readonly metricsService: MetricsService;
@@ -421,7 +425,7 @@ export class VigylDaemon {
     });
     this.security = new SecurityLayer(config.workspace_root);
     this.executor = parts.executor ?? new Executor(config);
-    this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config));
+    this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config, 'supervisor'));
     this.selfHeal = new SelfHealingLoop(this.executor, this.supervisor, config);
     this.approvals = new ApprovalStore(config.hitl.timeout_seconds);
     this.toolApprovals = new ApprovalStore<McpToolCall>(
@@ -487,6 +491,8 @@ export class VigylDaemon {
         : { hours: { start: config.triage.work_hours_start, end: config.triage.work_hours_end, weekendsOff: config.triage.weekends_off } }),
     });
     this.llm = parts.llm ?? createProvider(resolveLlm(config));
+    this.analyzerLlm = parts.llm ?? createProvider(resolveLlm(config, 'analyzer'));
+    this.investigateLlm = parts.llm ?? createProvider(resolveLlm(config, 'investigate'));
     // Only the config file and .env turn this on; no remote request reaches it.
     const pagerduty = config.escalation?.pagerduty;
     let serverId: string | undefined;
@@ -574,7 +580,7 @@ export class VigylDaemon {
     logger.info('Vigyl daemon started', {
       version: DAEMON_VERSION,
       workspace: this.security.workspaceRoot,
-      model: resolveLlm(this.config).model,
+      model: resolveLlm(this.config, 'supervisor').model,
       selfHeal: this.config.self_heal.enabled,
     });
   }
@@ -612,7 +618,7 @@ export class VigylDaemon {
       busy: this.executor.isRunning,
       version: DAEMON_VERSION,
       workspaceRoot: this.security.workspaceRoot,
-      model: resolveLlm(this.config).model,
+      model: resolveLlm(this.config, 'supervisor').model,
       pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size,
       mcpServers: this.mcp.connectedServers,
       mcpTools: this.mcp.getToolManifest().map((tool) => tool.name),
@@ -647,10 +653,11 @@ export class VigylDaemon {
    * of connected MCP servers. Picked field by field; the API key never leaves.
    */
   serverFacts(): DaemonServerFacts {
-    const llm = resolveLlm(this.config);
+    const llm = resolveLlm(this.config, 'supervisor');
     return {
       version: DAEMON_VERSION,
-      provider: llm.provider,
+      // The app's protocol knows two vendors; the model name says which local one it is.
+      provider: llm.provider === 'anthropic' ? 'anthropic' : 'openai',
       model: llm.model,
       ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
       mcpServers: this.mcp.connectedServers,
@@ -682,7 +689,7 @@ export class VigylDaemon {
         workspaceRoot: this.security.workspaceRoot,
         analyzePaths: this.config.analyze?.paths ?? [],
         settings,
-        llm: this.llm,
+        llm: this.investigateLlm,
         mcp: this.mcp,
         actor: options.owner === undefined ? 'system' : String(options.owner),
         alerts: () => this.alerts.recent(),
@@ -1359,7 +1366,7 @@ export class VigylDaemon {
       const result = await analyzeLogsCounted(
         source,
         {
-          llm: this.llm,
+          llm: this.analyzerLlm,
           allowAnyPath: false,
           allowedPaths: realAllowedPaths([this.security.workspaceRoot, ...(this.config.analyze?.paths ?? [])]),
           onProgress: (stage, lines) =>

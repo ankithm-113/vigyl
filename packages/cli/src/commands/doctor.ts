@@ -17,6 +17,7 @@ import {
   ConfigError,
   checkCommandParsing,
   checkLlmKey,
+  resolveAllLlms,
   resolveLlm,
   checkTelegramToken,
   dashboardTokenPath,
@@ -31,6 +32,8 @@ import {
   spawnHelperPath,
   webhooksPath,
   type CheckResult,
+  type LlmAgent,
+  type LlmSettings,
   type PtySelfTestResult,
   type VigylConfig,
 } from '@vigylx/daemon';
@@ -392,6 +395,45 @@ export function securityChecks(
 }
 
 /** Preflight reports ok/detail; doctor grades pass/warn/fail. */
+const PROVIDER_LABELS: Readonly<Record<string, string>> = {
+  openai: 'OpenAI key',
+  anthropic: 'Anthropic key',
+  ollama: 'Ollama',
+  lmstudio: 'LM Studio',
+  gemini: 'Gemini key',
+  openai_compatible: 'OpenAI-compatible server',
+};
+
+/** "ollama:llama3.1 at http://127.0.0.1:11434": never the key. */
+export function describeModel(settings: LlmSettings): string {
+  return settings.provider + ':' + settings.model + (settings.base_url === undefined ? '' : ' at ' + settings.base_url);
+}
+
+/**
+ * One line per agent (Month 16): which model each part of Vigyl uses, and
+ * whether it is its own (llm.agents) or the default. Reads config only.
+ */
+export function modelLines(config: VigylConfig): Array<{ agent: LlmAgent; name: string; outcome: CheckOutcome }> {
+  return resolveAllLlms(config).map(({ agent, settings, explicit }) => ({
+    agent,
+    name: 'Model: ' + agent,
+    outcome: {
+      status: 'pass' as const,
+      detail: describeModel(settings) + (explicit ? '' : ' (default)') + (settings.offline === true ? ' [offline]' : ''),
+    },
+  }));
+}
+
+/** The distinct endpoints the agents use, so each is checked once. */
+export function distinctModels(config: VigylConfig): LlmSettings[] {
+  const seen = new Map<string, LlmSettings>();
+  for (const { settings } of resolveAllLlms(config)) {
+    const key = [settings.provider, settings.base_url ?? '', settings.model].join(' ');
+    if (!seen.has(key)) seen.set(key, settings);
+  }
+  return [...seen.values()];
+}
+
 function fromCheck(result: CheckResult): CheckOutcome {
   return { status: result.ok ? 'pass' : 'fail', detail: result.detail };
 }
@@ -449,15 +491,19 @@ export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {})
     for (const check of securityChecks(config)) add(check.name, check.outcome);
     // Read-only: config and .vigyl/integrations.json; `vigyl integrations --check` starts the servers.
     add('Integrations', integrationsDoctorOutcome(config));
+    for (const model of modelLines(config)) add(model.name, model.outcome);
 
     if (options.offline === true) {
       add('Slack', await slackDoctorOutcome(config.slack, { offline: true }));
       console.log(chalk.gray('\n  Skipping live credential checks (--offline).'));
     } else {
       add('Slack', await slackDoctorOutcome(config.slack));
-      const llm = resolveLlm(config);
-      const label = llm.provider === 'openai' ? 'OpenAI key' : 'Anthropic key';
-      add(label, fromCheck(await checkLlmKey(llm)));
+      // Each distinct model once: a key check for the clouds, a model listing for the rest.
+      for (const settings of distinctModels(config)) {
+        const label = PROVIDER_LABELS[settings.provider] ?? settings.provider;
+        add(label + (settings.provider === 'openai' || settings.provider === 'anthropic' ? '' : ' (' + settings.model + ')'), fromCheck(await checkLlmKey(settings)));
+      }
+      const llm = resolveLlm(config, 'supervisor');
       add('Telegram token', fromCheck(await checkTelegramToken(config.telegram.bot_token)));
 
       // The only check that proves structured outputs work end to end. Costs

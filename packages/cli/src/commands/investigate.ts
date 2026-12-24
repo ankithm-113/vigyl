@@ -78,7 +78,7 @@ export async function investigateCommand(title: string, options: InvestigateOpti
       workspaceRoot: config.workspace_root,
       analyzePaths: config.analyze?.paths ?? [],
       settings,
-      llm: deps.llm ?? createProvider(resolveLlm(config as VigylConfig)),
+      llm: deps.llm ?? createProvider(resolveLlm(config as VigylConfig, 'investigate')),
       mcp: hub,
       actor: 'cli',
     });
