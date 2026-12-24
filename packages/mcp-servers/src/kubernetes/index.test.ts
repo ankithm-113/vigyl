@@ -153,6 +153,8 @@ describe('Kubernetes settings', () => {
     assert.deepEqual(TOOL_RISKS, {
       k8s_list_pods: 'read', k8s_describe: 'read', k8s_logs: 'read', k8s_events: 'read', k8s_rollout_status: 'read',
       k8s_scale: 'write', k8s_restart: 'write', k8s_patch_limits: 'write', k8s_apply: 'destructive', k8s_delete_pod: 'destructive',
+      k8s_get_deployment: 'read', k8s_argo_rollouts_available: 'read', k8s_argo_rollout_status: 'read',
+      k8s_argo_promote: 'write', k8s_argo_abort: 'write', k8s_argo_promote_full: 'destructive',
     });
     for (const [name, tool] of tools) {
       const risk: Risk = TOOL_RISKS[name]!;
@@ -415,5 +417,46 @@ describe('destructive tools', { skip: !POSIX }, () => {
     const { call } = collectTools();
     payload(await call('k8s_delete_pod', { pod: 'shop-7d9-abc', namespace: 'shop' }));
     assert.deepEqual(calls()[0]!.args, ['delete', 'pod', '--namespace=shop', '--wait=false', '--', 'shop-7d9-abc']);
+  });
+});
+
+describe('canary tools (part 2, feature 89)', { skip: !POSIX }, () => {
+  it('k8s_get_deployment reads replicas and labels', async () => {
+    replies({ stdout: JSON.stringify({
+      spec: { replicas: 4, template: { metadata: { labels: { app: 'shop', track: 'stable' } }, spec: { containers: [{ name: 'web', image: 'shop:1.2' }] } } },
+      status: { readyReplicas: 4, availableReplicas: 4 },
+    }) });
+    const { call } = collectTools();
+    const data = payload(await call('k8s_get_deployment', { deployment: 'shop' }));
+    assert.deepEqual(calls()[0]!.args, ['get', 'deployment', '--namespace=default', '--output=json', '--', 'shop']);
+    assert.deepEqual(data, { deployment: 'shop', namespace: 'default', replicas: 4, ready: 4, available: 4, labels: { app: 'shop', track: 'stable' }, images: ['shop:1.2'] });
+  });
+
+  it('k8s_argo_rollouts_available says no when the CRD is missing', async () => {
+    replies({ stdout: 'customresourcedefinition.apiextensions.k8s.io/rollouts.argoproj.io' }, { code: 1, stderr: 'Error from server (NotFound)' });
+    const { call } = collectTools();
+    assert.equal(payload(await call('k8s_argo_rollouts_available', {})).available, true);
+    assert.equal(payload(await call('k8s_argo_rollouts_available', {})).available, false);
+    assert.deepEqual(calls()[0]!.args, ['get', 'crd', '--output=name', '--', 'rollouts.argoproj.io']);
+  });
+
+  it('promote, abort and full promote patch the Rollout the way the plugin does', async () => {
+    replies({}, {}, {}, {});
+    const { call } = collectTools();
+    payload(await call('k8s_argo_promote', { rollout: 'shop', namespace: 'shop' }));
+    payload(await call('k8s_argo_abort', { rollout: 'shop' }));
+    payload(await call('k8s_argo_promote_full', { rollout: 'shop' }));
+    assert.deepEqual(calls().map((c) => c.args), [
+      ['patch', 'rollouts.argoproj.io', '--namespace=shop', '--type=merge', '--patch=' + JSON.stringify({ status: { pauseConditions: null } }), '--subresource=status', '--', 'shop'],
+      ['patch', 'rollouts.argoproj.io', '--namespace=shop', '--type=merge', '--patch=' + JSON.stringify({ spec: { paused: false } }), '--', 'shop'],
+      ['patch', 'rollouts.argoproj.io', '--namespace=default', '--type=merge', '--patch=' + JSON.stringify({ status: { abort: true } }), '--subresource=status', '--', 'shop'],
+      ['patch', 'rollouts.argoproj.io', '--namespace=default', '--type=merge', '--patch=' + JSON.stringify({ status: { promoteFull: true } }), '--subresource=status', '--', 'shop'],
+    ]);
+  });
+
+  it('the full promote is destructive, the step promote and abort are writes', () => {
+    assert.equal(TOOL_RISKS.k8s_argo_promote_full, 'destructive');
+    assert.equal(TOOL_RISKS.k8s_argo_promote, 'write');
+    assert.equal(TOOL_RISKS.k8s_argo_abort, 'write');
   });
 });

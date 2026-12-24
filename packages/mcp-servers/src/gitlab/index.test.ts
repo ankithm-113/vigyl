@@ -26,7 +26,8 @@ describe('GitLab config', () => {
     const { tools } = await setup({});
     checkRisks(tools, TOOL_RISKS);
     assert.deepEqual(Object.entries(TOOL_RISKS).filter(([, r]) => r !== 'read').map(([n]) => n).sort(),
-      ['gitlab_create_mr', 'gitlab_create_mr_note', 'gitlab_retry_job', 'gitlab_retry_pipeline']);
+      ['gitlab_create_mr', 'gitlab_create_mr_note', 'gitlab_retry_job', 'gitlab_retry_pipeline', 'gitlab_stop_environment']);
+    assert.equal(TOOL_RISKS.gitlab_stop_environment, 'destructive');
   });
 
   it('defaults to gitlab.com over https and refuses http to anything but loopback', () => {
@@ -179,5 +180,29 @@ describe('GitLab errors', () => {
     const { call, texts } = await setup({ 'GET /api/v4/projects': { status: 400, json: { message: 'bad token ' + TOKEN } } });
     errorText(await call('gitlab_list_projects'));
     for (const text of texts) assert.ok(!text.includes(TOKEN), 'token leaked');
+  });
+});
+
+describe('GitLab preview environments (part 2, feature 85)', () => {
+  it('lists environments and marks the previews', async () => {
+    const { call } = await setup({ ['GET ' + P + '/environments']: { json: [
+      { id: 1, name: 'production', state: 'available' },
+      { id: 2, name: 'pr-42', state: 'available', external_url: 'https://pr-42.example.com', created_at: '2026-12-01T00:00:00Z' },
+    ] } });
+    const data = payload(await call('gitlab_list_environments', { project: 'group/app' }));
+    assert.equal(data[0].preview, false);
+    assert.equal(data[1].preview, true);
+    assert.equal(data[1].pr, 42);
+  });
+
+  it('stops a preview environment and refuses production without stopping anything', async () => {
+    const ok = await setup({
+      ['GET ' + P + '/environments/2']: { json: { id: 2, name: 'preview-login' } },
+      ['POST ' + P + '/environments/2/stop']: { json: {} },
+    });
+    assert.equal(payload(await ok.call('gitlab_stop_environment', { project: 'group/app', environment_id: 2 })).stopped, true);
+    const refused = await setup({ ['GET ' + P + '/environments/1']: { json: { id: 1, name: 'production' } } });
+    assert.match(errorText(await refused.call('gitlab_stop_environment', { project: 'group/app', environment_id: 1 })), /Only a preview environment/);
+    assert.equal(refused.fake.seen.filter((s) => s.method === 'POST').length, 0);
   });
 });

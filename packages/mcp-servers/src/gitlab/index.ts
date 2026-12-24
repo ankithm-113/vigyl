@@ -17,6 +17,7 @@ import {
 import type { Risk } from '../shared/risk';
 import { FIX_BRANCH_PREFIX, MAX_PR_FILE_BYTES, MAX_PR_FILES, MAX_READ_FILE_BYTES, isFullSha, isSafeRepoPath } from '../github/ci';
 import { dataResult } from '../shared/untrusted';
+import { isPreviewName, previewPrNumber } from '../shared/preview-names';
 
 const SERVER_NAME = 'vigyl-gitlab';
 const VERSION = SERVER_VERSION;
@@ -34,6 +35,9 @@ export const TOOL_RISKS: Readonly<Record<string, Risk>> = Object.freeze({
   gitlab_get_job: 'read',
   gitlab_get_file: 'read',
   gitlab_create_mr: 'write',
+  // Part 2, feature 85: review apps (pr-*/preview-* environments).
+  gitlab_list_environments: 'read',
+  gitlab_stop_environment: 'destructive',
 });
 
 /**
@@ -120,6 +124,8 @@ const createMr = z.object({
 }).refine((value) => value.source_branch !== value.target_branch);
 
 const PROJECT_HELP = 'project is a numeric id or a path like group/project';
+const listEnvironments = z.object({ project, limit: z.number().int().min(1).max(100).default(50) });
+const stopEnvironment = z.object({ project, environment_id: positiveId });
 
 type Obj = Record<string, unknown>;
 const obj = (value: unknown): Obj => (value && typeof value === 'object' ? value as Obj : {});
@@ -378,6 +384,38 @@ export function registerGitlabTools(server: McpServer, api: HttpClient): void {
       commit: str(commit.id, 40),
       files: files.map((file) => file.path),
     });
+  });
+
+  tool('gitlab_list_environments', {
+    title: 'List GitLab environments',
+    description: 'List the environments of a project (default 50, max 100); pr-* and preview-* ones are marked as previews.',
+    schema: listEnvironments,
+    invalid: 'Invalid request: ' + PROJECT_HELP + '; limit 1-100.',
+  }, async ({ project: p, limit }) => {
+    const rows = await api.json<unknown>({ method: 'GET', path: projectPath(p) + '/environments', query: { per_page: limit } });
+    return dataResult('gitlab environments', (Array.isArray(rows) ? rows : []).slice(0, limit).map((row) => {
+      const e = obj(row);
+      const name = str(e.name, 200) ?? '?';
+      const pr = previewPrNumber(name);
+      return {
+        id: num(e.id), name, state: str(e.state, 40), preview: isPreviewName(name),
+        ...(pr === undefined ? {} : { pr }),
+        url: str(e.external_url, 500), created_at: str(e.created_at, 40), updated_at: str(e.updated_at, 40),
+      };
+    }));
+  });
+
+  tool('gitlab_stop_environment', {
+    title: 'Stop a GitLab preview environment',
+    description: 'Stop one preview environment (named pr-* or preview-*): GitLab runs its on_stop job, which tears the review app down. Refuses any other name. Destructive.',
+    schema: stopEnvironment,
+    invalid: 'Invalid request: ' + PROJECT_HELP + '; environment_id is the numeric environment id.',
+  }, async ({ project: p, environment_id }) => {
+    const e = obj(await api.json<unknown>({ method: 'GET', path: projectPath(p) + '/environments/' + environment_id }));
+    const name = str(e.name, 200);
+    if (!isPreviewName(name)) throw new CiError('Only a preview environment (pr-* or preview-*) can be stopped with this tool.');
+    await api.json<unknown>({ method: 'POST', path: projectPath(p) + '/environments/' + environment_id + '/stop' });
+    return dataResult('gitlab environment stopped', { id: environment_id, name, stopped: true });
   });
 }
 

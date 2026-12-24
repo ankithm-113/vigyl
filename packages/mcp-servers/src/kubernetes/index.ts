@@ -57,6 +57,13 @@ export const TOOL_RISKS: Readonly<Record<string, Risk>> = Object.freeze({
   k8s_patch_limits: 'write',
   k8s_apply: 'destructive',
   k8s_delete_pod: 'destructive',
+  // Part 2, feature 89 (the canary helper): reads, a step promote and an abort, and the full promote.
+  k8s_get_deployment: 'read',
+  k8s_argo_rollouts_available: 'read',
+  k8s_argo_rollout_status: 'read',
+  k8s_argo_promote: 'write',
+  k8s_argo_abort: 'write',
+  k8s_argo_promote_full: 'destructive',
 });
 
 /**
@@ -260,6 +267,9 @@ const patchLimitsSchema = z.object({
 });
 const applySchema = z.object({ manifest: z.string().min(1).max(MAX_MANIFEST_BYTES), namespace });
 const deletePodSchema = z.object({ pod: objectName, namespace });
+const getDeploymentSchema = z.object({ deployment: objectName, namespace });
+const rolloutNameSchema = z.object({ rollout: objectName, namespace });
+const emptySchema = z.object({});
 
 const NAME_RULE = 'names are Kubernetes object names (lowercase letters, digits, - and ., at most 253) and namespaces at most 63 without dots';
 
@@ -600,6 +610,154 @@ export function registerKubernetesTools(server: McpServer, kubectl: Kubectl, set
       try {
         const out = await kubectl(['delete', 'pod', '--namespace=' + ns(n), '--wait=false', '--', pod]);
         return dataResult('kubernetes pod deleted', { pod, namespace: ns(n), kubectl: out.trim() });
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  // -------------------------------------------------------------------------
+  // Part 2, feature 89: the canary helper's reads and steps.
+  // -------------------------------------------------------------------------
+
+  tool(
+    'k8s_get_deployment',
+    'Read a Kubernetes deployment',
+    'Replicas (wanted, ready, available), the pod labels and the image of one deployment.',
+    getDeploymentSchema.shape,
+    async (raw) => {
+      const parsed = getDeploymentSchema.safeParse(raw);
+      if (!parsed.success) return errorResult('Invalid request: ' + NAME_RULE + '.');
+      const { deployment, namespace: n } = parsed.data;
+      try {
+        const out = await kubectl(['get', 'deployment', '--namespace=' + ns(n), '--output=json', '--', deployment]);
+        const dep = parseJson<{
+          spec?: { replicas?: unknown; template?: { metadata?: { labels?: unknown }; spec?: { containers?: unknown } } };
+          status?: { readyReplicas?: unknown; availableReplicas?: unknown; updatedReplicas?: unknown };
+        }>(out);
+        const labels = dep.spec?.template?.metadata?.labels;
+        const containers = Array.isArray(dep.spec?.template?.spec?.containers) ? dep.spec!.template!.spec!.containers as unknown[] : [];
+        return dataResult('kubernetes deployment', {
+          deployment,
+          namespace: ns(n),
+          replicas: num(dep.spec?.replicas) ?? 0,
+          ready: num(dep.status?.readyReplicas) ?? 0,
+          available: num(dep.status?.availableReplicas) ?? 0,
+          labels: labels && typeof labels === 'object' ? Object.fromEntries(Object.entries(labels as Record<string, unknown>).slice(0, 30).filter((e): e is [string, string] => typeof e[1] === 'string')) : {},
+          images: containers.slice(0, 10).map((c) => str((c as { image?: unknown }).image, 300)).filter((i) => i !== undefined),
+        });
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  tool(
+    'k8s_argo_rollouts_available',
+    'Is Argo Rollouts installed',
+    'Whether the cluster has the Argo Rollouts CRD (rollouts.argoproj.io).',
+    emptySchema.shape,
+    async () => {
+      try {
+        await kubectl(['get', 'crd', '--output=name', '--', 'rollouts.argoproj.io']);
+        return dataResult('kubernetes argo rollouts', { available: true });
+      } catch (error) {
+        // A missing CRD is an answer, not an error: kubectl exits non-zero with NotFound.
+        if (error instanceof KubeError && !error.message.includes('not found on PATH') && !error.message.includes('did not finish')) {
+          return dataResult('kubernetes argo rollouts', { available: false });
+        }
+        return failure(error);
+      }
+    },
+  );
+
+  tool(
+    'k8s_argo_rollout_status',
+    'Argo Rollout status',
+    'Phase, current step, canary weight and whether one Argo Rollout is paused.',
+    rolloutNameSchema.shape,
+    async (raw) => {
+      const parsed = rolloutNameSchema.safeParse(raw);
+      if (!parsed.success) return errorResult('Invalid request: ' + NAME_RULE + '.');
+      const { rollout, namespace: n } = parsed.data;
+      try {
+        const out = await kubectl(['get', 'rollouts.argoproj.io', '--namespace=' + ns(n), '--output=json', '--', rollout]);
+        const r = parseJson<{
+          spec?: { paused?: unknown; strategy?: { canary?: { steps?: unknown } } };
+          status?: { phase?: unknown; currentStepIndex?: unknown; canary?: { weights?: { canary?: { weight?: unknown } } }; pauseConditions?: unknown; message?: unknown };
+        }>(out);
+        const steps = Array.isArray(r.spec?.strategy?.canary?.steps) ? (r.spec!.strategy!.canary!.steps as unknown[]) : [];
+        return dataResult('kubernetes argo rollout', {
+          rollout,
+          namespace: ns(n),
+          phase: str(r.status?.phase, 40),
+          step: num(r.status?.currentStepIndex),
+          steps: steps.length,
+          weight: num(r.status?.canary?.weights?.canary?.weight),
+          paused: r.spec?.paused === true || (Array.isArray(r.status?.pauseConditions) && (r.status!.pauseConditions as unknown[]).length > 0),
+          message: str(r.status?.message, 300),
+        });
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  // The three patches are the ones the kubectl argo rollouts plugin sends
+  // (promote, promote --full, abort), through the status subresource.
+  const rolloutPatch = async (rollout: string, n: string | undefined, patch: object, subresource: boolean): Promise<string> =>
+    kubectl(['patch', 'rollouts.argoproj.io', '--namespace=' + ns(n), '--type=merge', '--patch=' + JSON.stringify(patch),
+      ...(subresource ? ['--subresource=status'] : []), '--', rollout]);
+
+  tool(
+    'k8s_argo_promote',
+    'Promote an Argo Rollout one step',
+    'Resume a paused canary Rollout so it moves to its next step. Requires approval.',
+    rolloutNameSchema.shape,
+    async (raw) => {
+      const parsed = rolloutNameSchema.safeParse(raw);
+      if (!parsed.success) return errorResult('Invalid request: ' + NAME_RULE + '.');
+      const { rollout, namespace: n } = parsed.data;
+      try {
+        await rolloutPatch(rollout, n, { status: { pauseConditions: null } }, true);
+        await rolloutPatch(rollout, n, { spec: { paused: false } }, false);
+        return dataResult('kubernetes argo rollout promoted', { rollout, namespace: ns(n), promoted: 'step' });
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  tool(
+    'k8s_argo_promote_full',
+    'Promote an Argo Rollout fully',
+    'Skip the remaining steps and send all traffic to the new version. Destructive: approve it in the Vigyl app.',
+    rolloutNameSchema.shape,
+    async (raw) => {
+      const parsed = rolloutNameSchema.safeParse(raw);
+      if (!parsed.success) return errorResult('Invalid request: ' + NAME_RULE + '.');
+      const { rollout, namespace: n } = parsed.data;
+      try {
+        await rolloutPatch(rollout, n, { status: { promoteFull: true } }, true);
+        return dataResult('kubernetes argo rollout promoted', { rollout, namespace: ns(n), promoted: 'full' });
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  tool(
+    'k8s_argo_abort',
+    'Abort an Argo Rollout',
+    'Abort a canary: traffic goes back to the stable version. Requires approval.',
+    rolloutNameSchema.shape,
+    async (raw) => {
+      const parsed = rolloutNameSchema.safeParse(raw);
+      if (!parsed.success) return errorResult('Invalid request: ' + NAME_RULE + '.');
+      const { rollout, namespace: n } = parsed.data;
+      try {
+        await rolloutPatch(rollout, n, { status: { abort: true } }, true);
+        return dataResult('kubernetes argo rollout aborted', { rollout, namespace: ns(n), aborted: true });
       } catch (error) {
         return failure(error);
       }

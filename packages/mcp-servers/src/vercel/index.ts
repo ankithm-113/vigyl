@@ -39,7 +39,7 @@ interface Deployment {
   buildingAt?: number;
   ready?: number;
   errorMessage?: string;
-  meta?: { githubCommitRef?: string; githubCommitMessage?: string };
+  meta?: { githubCommitRef?: string; githubCommitMessage?: string; githubPrId?: string; githubOrg?: string; githubRepo?: string };
 }
 
 interface Project {
@@ -56,7 +56,8 @@ interface EnvVar {
   id: string;
 }
 
-type Api = <T>(path: string, body?: object) => Promise<T>;
+/** GET without a body, POST with one; DELETE only for vercel_delete_deployment (part 2). */
+type Api = <T>(path: string, body?: object, method?: 'DELETE') => Promise<T>;
 
 class VercelError extends Error {}
 
@@ -68,11 +69,11 @@ export function createVercelApi(
   if (!token) throw new Error('VERCEL_TOKEN is not set.');
   const teamId = env.VERCEL_TEAM_ID?.trim();
 
-  return async <T>(path: string, body?: object): Promise<T> => {
+  return async <T>(path: string, body?: object, method?: 'DELETE'): Promise<T> => {
     const url = new URL('https://api.vercel.com' + path);
     if (teamId) url.searchParams.set('teamId', teamId);
     const response = await fetcher(url.toString(), {
-      method: body ? 'POST' : 'GET',
+      method: method ?? (body ? 'POST' : 'GET'),
       headers: { Authorization: 'Bearer ' + token, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
       signal: AbortSignal.timeout(10_000),
@@ -100,6 +101,9 @@ export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
   vercel_deploy_status: 'read',
   vercel_env_vars: 'read',
   vercel_redeploy: 'destructive',
+  // Part 2, feature 85: preview deployments.
+  vercel_list_previews: 'read',
+  vercel_delete_deployment: 'destructive',
 };
 
 export function registerVercelTools(server: McpServer, api: Api): void {
@@ -192,6 +196,57 @@ export function registerVercelTools(server: McpServer, api: Api): void {
           type: typeof e.type === 'string' ? e.type : undefined,
           id: typeof e.id === 'string' ? e.id : undefined,
         })));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  registerTool(
+    'vercel_list_previews',
+    {
+      title: 'List Vercel preview deployments',
+      description: 'List the preview (non-production) deployments of a project, with their branch and pull request (default 20, max 100).',
+      inputSchema: { projectId: idSchema, limit: z.number().int().min(1).max(100).default(20) },
+    },
+    async (raw: never): Promise<ToolResult> => {
+      const { projectId, limit } = raw as { projectId: string; limit?: number };
+      if (!idSchema.safeParse(projectId).success) return errorResult('Invalid project ID.');
+      const count = limit ?? 20;
+      if (!Number.isInteger(count) || count < 1 || count > 100) return errorResult('Limit must be an integer from 1 to 100.');
+      try {
+        const { deployments } = await api<{ deployments: Deployment[] }>(
+          '/v6/deployments?projectId=' + encodeURIComponent(projectId) + '&target=preview&limit=' + count,
+        );
+        return dataResult('vercel preview deployments', deployments
+          .filter((d) => d.target !== 'production')
+          .map((d) => ({
+            id: d.uid, url: d.url, state: d.state, branch: d.meta?.githubCommitRef,
+            ...(typeof d.meta?.githubPrId === 'string' && /^[0-9]{1,9}$/.test(d.meta.githubPrId) ? { pr: Number(d.meta.githubPrId) } : {}),
+            ...(typeof d.meta?.githubOrg === 'string' && typeof d.meta?.githubRepo === 'string' ? { repository: d.meta.githubOrg + '/' + d.meta.githubRepo } : {}),
+            createdAt: iso(d.createdAt),
+          })));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+
+  registerTool(
+    'vercel_delete_deployment',
+    {
+      title: 'Delete a Vercel preview deployment',
+      description: 'Delete one preview deployment. Refuses a production deployment. Destructive: it cannot be undone.',
+      inputSchema: { deploymentId: idSchema },
+    },
+    async (raw: never): Promise<ToolResult> => {
+      const { deploymentId } = raw as { deploymentId: string };
+      if (!idSchema.safeParse(deploymentId).success) return errorResult('Invalid deployment ID.');
+      try {
+        const d = await api<Deployment>('/v13/deployments/' + encodeURIComponent(deploymentId));
+        if (d.target === 'production') return errorResult('That is a production deployment; only previews are deleted here.');
+        await api<unknown>('/v13/deployments/' + encodeURIComponent(deploymentId), undefined, 'DELETE');
+        return dataResult('vercel deployment deleted', { id: deploymentId, url: d.url, deleted: true });
       } catch (error) {
         return failure(error);
       }

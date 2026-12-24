@@ -23,6 +23,7 @@ import { z } from 'zod';
 import { dataResult, errorResult } from '../shared/untrusted';
 import { withRisks, type Risk } from '../shared/risk';
 import { registerGitHubCiTools, type GitHubCiApi } from './ci';
+import { registerGitHubPreviewTools, type GitHubEnvironmentsApi } from './previews';
 import {
   DEFAULT_COMMITS,
   DEFAULT_PER_PAGE,
@@ -66,7 +67,7 @@ export interface GitHubApi {
   };
   repos: {
     listCommits(params: Record<string, unknown>): Promise<{ data: Commit[] }>;
-  } & GitHubCiApi['repos'];
+  } & GitHubCiApi['repos'] & GitHubEnvironmentsApi;
   actions: {
     createWorkflowDispatch(params: Record<string, unknown>): Promise<unknown>;
   } & GitHubCiApi['actions'];
@@ -130,6 +131,9 @@ export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
   get_file_content: 'read',
   rerun_failed_jobs: 'write',  // runs CI again; a person approves it
   create_pull_request: 'write',  // a new vigyl/ branch and a PR; never merges
+  // Part 2, feature 85: preview environments (previews.ts).
+  github_list_environments: 'read',
+  github_delete_environment: 'destructive',  // deletes a pr-*/preview-* environment only
 };
 
 export function registerGitHubTools(
@@ -412,6 +416,16 @@ export function registerGitHubTools(
   registerGitHubCiTools({
     register: registerTool,
     api,
+    target,
+    writesAllowed: () => writesAllowed(env),
+    writesDisabled: WRITES_DISABLED,
+    describeError: describeGitHubError,
+    repoShape,
+  });
+
+  registerGitHubPreviewTools({
+    register: registerTool,
+    repos: api.repos,
     target,
     writesAllowed: () => writesAllowed(env),
     writesDisabled: WRITES_DISABLED,

@@ -127,8 +127,9 @@ describe('Vercel', () => {
   it('validates all IDs before requests and marks tools for approval', async () => {
     const { tools, requests } = collectTools([]);
     for (const [name, tool] of tools) {
-      assert.equal(tool.config.annotations?.readOnlyHint, name !== 'vercel_redeploy');
-      if (name === 'vercel_redeploy') assert.equal(tool.config.annotations?.destructiveHint, true);
+      const acts = name === 'vercel_redeploy' || name === 'vercel_delete_deployment';
+      assert.equal(tool.config.annotations?.readOnlyHint, !acts, name);
+      if (acts) assert.equal(tool.config.annotations?.destructiveHint, true);
       if (name === 'vercel_list_projects') continue;
       for (const id of ['', 'a/b', 'a%2Fb', 'a b', 'a' + NL, 'a'.repeat(101)]) {
         assert.equal((await tool.call({ projectId: id, deploymentId: id })).isError, true, name);
@@ -143,5 +144,30 @@ describe('Vercel', () => {
     assert.equal(result.isError, true);
     assert.match(result.content[0]!.text, /401/);
     assert.ok(!JSON.stringify(result).includes('private detail'));
+  });
+});
+
+describe('Vercel previews (part 2, feature 85)', () => {
+  it('lists preview deployments with their pull request', async () => {
+    const { tools, requests } = collectTools([{ body: { deployments: [
+      { uid: 'dpl_1', url: 'a.vercel.app', state: 'READY', target: null, createdAt: 1, meta: { githubCommitRef: 'feat', githubPrId: '42', githubOrg: 'acme', githubRepo: 'shop' } },
+      { uid: 'dpl_2', url: 'b.vercel.app', state: 'READY', target: 'production', createdAt: 2 },
+    ] } }]);
+    const data = payload(await tools.get('vercel_list_previews')!.call({ projectId: 'prj_1' })) as Array<Record<string, unknown>>;
+    assert.equal(data.length, 1);
+    assert.equal(data[0]!.pr, 42);
+    assert.equal(data[0]!.repository, 'acme/shop');
+    assert.ok(requests[0]!.url.includes('target=preview'));
+  });
+
+  it('deletes a preview deployment and refuses a production one', async () => {
+    const ok = collectTools([{ body: { url: 'a.vercel.app', target: null } }, { body: {} }]);
+    payload(await ok.tools.get('vercel_delete_deployment')!.call({ deploymentId: 'dpl_1' }));
+    check(ok.requests[1]!, '/v13/deployments/dpl_1', 'DELETE');
+    const prod = collectTools([{ body: { url: 'b.vercel.app', target: 'production' } }]);
+    const result = await prod.tools.get('vercel_delete_deployment')!.call({ deploymentId: 'dpl_2' });
+    assert.equal(result.isError, true);
+    assert.equal(prod.requests.length, 1);
+    assert.equal(ok.tools.get('vercel_delete_deployment')!.config.annotations?.destructiveHint, true);
   });
 });
