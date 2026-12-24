@@ -50,6 +50,7 @@ export const TELEGRAM_CAPABILITIES: ChannelCapabilities = { buttons: true, threa
 
 /** The answer to an Approve press this chat may not give. */
 export const TELEGRAM_APPROVE_IN_APP = 'Approve it in the Vigyl app.';
+import { formatConfidence } from './confidence';
 
 /** Telegram's hard limit on a message body. */
 export const TELEGRAM_MAX_MESSAGE = 4096;
@@ -228,6 +229,11 @@ export function renderStats(stats: DaemonStats, status: DaemonStatus): string {
   return lines.join(nl);
 }
 
+/** " (confidence 0.80)" after a patch line, when the model scored it. */
+function patchConfidence(patch: { confidence?: number }): string {
+  return patch.confidence === undefined ? '' : ` <i>(confidence ${patch.confidence.toFixed(2)})</i>`;
+}
+
 /** Turn a CommandResult into what the user sees. Pure; no Telegram calls. */
 export function renderResult(result: CommandResult): RenderedMessage {
   switch (result.status) {
@@ -237,8 +243,9 @@ export function renderResult(result: CommandResult): RenderedMessage {
         lines.push(`<i>Succeeded on attempt ${result.attempts} after self-healing.</i>`);
       }
       for (const patch of result.patches) {
-        lines.push(`✍ Patched <code>${escapeHtml(patch.proposedPath)}</code> — ${escapeHtml(patch.explanation)}`);
+        lines.push(`✍ Patched <code>${escapeHtml(patch.proposedPath)}</code> — ${escapeHtml(patch.explanation)}${patchConfidence(patch)}`);
       }
+      if (result.confidence !== undefined) lines.push(`<i>Confidence ${escapeHtml(formatConfidence(result.confidence))}</i>`);
       const output = truncateOutput(result.output);
       if (output !== '') lines.push(codeBlock(output));
       return {
@@ -275,6 +282,9 @@ export function renderResult(result: CommandResult): RenderedMessage {
         '',
         'Why:',
         ...result.reasons.map((reason) => `• ${escapeHtml(reason)}`),
+        // Shown for information only: a high score never removes an approval.
+        ...(result.confidence === undefined ? [] : ['', `Confidence: ${escapeHtml(formatConfidence(result.confidence))}`]),
+        ...(result.secondOpinion === undefined || result.secondOpinion.status !== 'ok' ? [] : ['Second opinion: no concerns found (you still decide).']),
         '',
         `<i>Expires in ${secondsLeft}s.</i>`,
       ];
@@ -740,6 +750,7 @@ export class TelegramInterface {
     this.installGrantCommands();
     this.installRunbookCommand();
     this.installIncidentCommands();
+    this.installSmartCommands();
     this.installAutomationCommands();
     this.installApprovalButtons();
     this.installNaturalLanguage();
@@ -1105,6 +1116,27 @@ export class TelegramInterface {
           await this.send(ctx, result);
         } catch (err) {
           await this.reportUnexpected(ctx, err);
+        }
+      });
+    }
+  }
+
+  /**
+   * Part 2 (features 61, 64, 65): /memory, /remember, /forget, /dryrun and
+   * /explain. Handed to handleCommand like the incident commands, so the app
+   * and Slack get the same answers.
+   */
+  private installSmartCommands(): void {
+    for (const name of ['memory', 'remember', 'forget', 'dryrun', 'explain'] as const) {
+      this.bot.command(name, async (ctx) => {
+        const presenter = new ProgressPresenter(ctx);
+        try {
+          const result = await this.daemon.handleCommand(`/${name} ${ctx.match.trim()}`, (line) => presenter.push(line), { owner: ctx.chat.id });
+          await this.send(ctx, result);
+        } catch (err) {
+          await this.reportUnexpected(ctx, err);
+        } finally {
+          presenter.dispose();
         }
       });
     }
@@ -1517,6 +1549,9 @@ const HELP = `<b>Vigyl command reference</b>
 /seen_before &lt;what you see&gt; — similar past incidents
 /schedule &lt;when&gt; &lt;what&gt; — run a request on a schedule, after you confirm it (/schedules, /schedule delete &lt;id&gt;)
 /workflow run &lt;name&gt; [--dry-run] — run a workflow; write steps ask first (/workflow list)
+/dryrun &lt;request&gt; — show what would run, its risk and what it touches; nothing runs
+/explain &lt;command&gt; — what a command does, with a risk rating from Vigyl's own checks
+/memory — what Vigyl remembers about this server (/remember &lt;fact&gt;, /forget &lt;id&gt;)
 
 Anything that changes something shows Approve / Deny buttons.
 Anything destructive can only be denied here: approve it in the Vigyl app.

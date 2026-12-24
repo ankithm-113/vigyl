@@ -800,6 +800,47 @@ statusPage
     finish(await statusPageBuild());
   });
 
+// Part 2, features 61, 64, 65: server memory, dry runs and explanations. None runs a command.
+const memoryCommand = program
+  .command('memory')
+  .description('What Vigyl remembers about this server (.vigyl/memory.json)');
+
+memoryCommand
+  .command('list')
+  .description('List every remembered fact with its id')
+  .action(async () => {
+    const { memoryList } = await import('./commands/smart');
+    finish(memoryList());
+  });
+
+memoryCommand
+  .command('forget')
+  .description('Delete one fact')
+  .argument('<id>', 'the id from vigyl memory list')
+  .action(async (id: string) => {
+    const { memoryForget } = await import('./commands/smart');
+    finish(memoryForget(id));
+  });
+
+memoryCommand
+  .command('clear')
+  .description('Delete everything remembered about this server')
+  .option('--yes', 'confirm')
+  .action(async (flags: { yes?: boolean }) => {
+    const { memoryClear } = await import('./commands/smart');
+    finish(memoryClear(flags));
+  });
+
+
+program
+  .command('explain')
+  .description("Explain a shell command in plain language, with a risk rating from Vigyl's own checks")
+  .argument('<command>', 'the command, in quotes')
+  .action(async (command: string) => {
+    const { explainCommandCli } = await import('./commands/smart');
+    finish(await explainCommandCli(command));
+  });
+
 // `vigyl policy ...` (Month 15): .vigyl/policy.json. Read-only.
 const policyCommand = program
   .command('policy')
@@ -1183,10 +1224,20 @@ slm
     finish(await slmStatus());
   });
 
+// `vigyl run` with no arguments is the foreground daemon that `start` spawns.
+// `vigyl run --dry-run "<request>"` (part 2, feature 64) only reports; a request
+// without --dry-run is refused rather than mistaken for the daemon.
 program
   .command('run', { hidden: true })
-  .description('Run the daemon in the foreground (used internally by `start`)')
-  .action(async () => {
+  .description('Run the daemon in the foreground (used internally by `start`); with --dry-run "<request>", show what a request would run without running it')
+  .argument('[request]', 'with --dry-run: the request, in quotes')
+  .option('--dry-run', 'parse and report only; nothing runs')
+  .action(async (request: string | undefined, flags: { dryRun?: boolean }) => {
+    if (flags.dryRun === true || request !== undefined) {
+      const { runDryRun } = await import('./commands/smart');
+      finish(await runDryRun(request ?? '', flags));
+      return;
+    }
     const { runForeground } = await import('./run');
     finish(await runForeground());
   });

@@ -532,6 +532,29 @@ Both are off by default and are routes on the webhook listener, so
 copy in the config file is refused. Email never runs a write. Setup:
 [WHATSAPP.md](WHATSAPP.md), [EMAIL-INTAKE.md](EMAIL-INTAKE.md).
 
+## Server memory, approval learning and the second opinion
+
+All three are on by default and read with defaults when the blocks are left
+out. See [MEMORY.md](MEMORY.md), [SECOND-OPINION.md](SECOND-OPINION.md) and
+[DRY-RUN.md](DRY-RUN.md).
+
+```json
+{
+  "memory": { "enabled": true, "learn": true },
+  "approval_learning": { "enabled": true, "suggest_after": 5 },
+  "second_opinion": { "enabled": true, "timeout_seconds": 30 }
+}
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `memory.enabled` | `true` | `/memory`, `/remember`, `/forget` and the facts given to the Supervisor |
+| `memory.learn` | `true` | learn from successful commands and fixes; `/remember` works either way |
+| `approval_learning.enabled` | `true` | count approve/deny decisions and suggest one policy change |
+| `approval_learning.suggest_after` | `5` | 2 to 100 consistent decisions; a suggestion still needs an owner or admin to approve it |
+| `second_opinion.enabled` | `true` | review every destructive action before it is put to a person; can block, never approve |
+| `second_opinion.timeout_seconds` | `30` | 1 to 300; slower is "unavailable", which still asks |
+
 ## Schedules and workflows
 
 Schedules live in `<workspace>/.vigyl/schedules.json` (0600) and workflows in
@@ -1311,6 +1334,7 @@ provider is validated against its schema, with one retry. See
 | `openai_compatible.api_key_env` | none | the `.env` variable holding its key; never another service's variable |
 | `llm.offline` | `false` | checked at load and before every model call |
 | `llm.agents.supervisor`, `.analyzer`, `.investigate`, `.monitor` | the default | `"provider:model"` or `"provider"`; `monitor` is reserved (nothing calls a model for it yet) |
+| `llm.agents.reviewer` | the supervisor's model | the second opinion on destructive actions ([SECOND-OPINION.md](SECOND-OPINION.md)) |
 
 ## MCP servers from OpenAPI
 

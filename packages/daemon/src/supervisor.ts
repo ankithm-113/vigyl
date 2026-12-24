@@ -26,6 +26,7 @@ import { SupervisorError } from './errors';
 import { AnthropicProvider, createProvider, type LlmProvider } from './llm';
 import type { LlmSettings } from './config';
 import type { AgentName, AgentState, AgentStateReporter } from './agent-state';
+import { clampConfidence, cleanWhy } from './confidence';
 
 /** Verbs the Supervisor is allowed to produce. */
 export const ACTIONS = [
@@ -79,7 +80,23 @@ export const ParsedCommandSchema = z.object({
   requiresApproval: z.boolean().describe('Must a human approve before this runs?'),
 });
 
-export type ParsedCommand = z.infer<typeof ParsedCommandSchema>;
+/**
+ * confidence and why (part 2, feature 63) come from a second, separate call
+ * with ConfidenceSchema, not from fields in ParsedCommandSchema: measured on
+ * the real model, adding them to the parse schema changed which requests it
+ * refused (see docs/DRY-RUN.md, "Confidence"). Optional on the type: commands
+ * built in code (preflight, a test) have no score, and no score adds no reason.
+ */
+export type ParsedCommand = z.infer<typeof ParsedCommandSchema> & {
+  confidence?: number;
+  why?: string;
+};
+
+/** The model's score for an answer it already gave (feature 63). Validated like every answer. */
+export const ConfidenceSchema = z.object({
+  confidence: z.number().describe('From 0 to 1: how sure you are that the answer is right'),
+  why: z.string().describe('One short sentence: why that confidence'),
+});
 
 /**
  * Which MCP tool answers this message, if any.
@@ -122,7 +139,10 @@ export const PatchProposalSchema = z.object({
   explanation: z.string().describe('One sentence: what was wrong and what you changed'),
 });
 
-export type PatchProposal = z.infer<typeof PatchProposalSchema>;
+export type PatchProposal = z.infer<typeof PatchProposalSchema> & {
+  confidence?: number;
+  why?: string;
+};
 
 /**
  * A patch that has passed shape checks but **not** the sandbox.
@@ -137,6 +157,9 @@ export interface UnvalidatedPatch {
   /** Full replacement file contents. Untrusted. */
   contents: string;
   explanation: string;
+  /** The model's score for its own fix (feature 63); below 0.5 self-heal does not apply it. */
+  confidence?: number;
+  why?: string;
 }
 
 export interface SupervisorContext {
@@ -145,6 +168,8 @@ export interface SupervisorContext {
   shell?: string;
   /** Recent terminal output, if any. Untrusted — fenced in the prompt. */
   recentOutput?: string;
+  /** Facts remembered about this server (server-memory.ts), already capped. Fenced. */
+  memory?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -289,6 +314,22 @@ EXAMPLES
 - "run the tests"                    -> none (that is a shell command)`;
 }
 
+function buildRatingSystemPrompt(kind: 'command' | 'patch'): string {
+  const subject = kind === 'command'
+    ? "the shell command another model chose for a developer's request"
+    : 'the fix another model proposed for a failed command';
+  return `You are Vigyl's rater. You are shown ${subject}.
+Rate how sure you are that it is right: ${kind === 'command'
+    ? 'that the command does exactly what was asked, no more, inside the workspace'
+    : 'that the change fixes the reported error and changes nothing else'}.
+
+${INJECTION_NOTICE}
+
+Do not rewrite the answer and do not judge whether it needs approval; a
+person decides that. Give a number from 0 (surely wrong) to 1 (surely right)
+and one short sentence saying why.`;
+}
+
 function buildPatchSystemPrompt(workspaceRoot: string): string {
   return `You are Vigyl's self-healing agent. A command failed. You are given the error
 output and the contents of the file it points at. Propose a minimal fix.
@@ -327,6 +368,10 @@ const PATCH_MAX_TOKENS = 8_192;
 /** A developer is waiting on a Telegram reply; do not sit on a wedged socket. */
 const PARSE_TIMEOUT_MS = 60_000;
 const PATCH_TIMEOUT_MS = 120_000;
+const RATE_MAX_TOKENS = 256;
+const RATE_TIMEOUT_MS = 30_000;
+/** What the rater sees of a patch's file and of the error output. */
+const RATE_CONTEXT_CHARS = 8_000;
 
 export class Supervisor {
   private readonly provider: LlmProvider;
@@ -358,6 +403,14 @@ export class Supervisor {
         : createProvider(settings));
   }
 
+  /**
+   * The model behind this Supervisor, for the explain and second-opinion
+   * passes (explain.ts, second-opinion.ts), which use their own prompts.
+   */
+  get llmProvider(): LlmProvider {
+    return this.provider;
+  }
+
   /** Turn a plain-English request into a structured, still-untrusted command. */
   async parseCommand(userMessage: string, context: SupervisorContext): Promise<ParsedCommand> {
     return this.report('supervisor', 'parsing', () => this.parseCommandImpl(userMessage, context));
@@ -368,8 +421,21 @@ export class Supervisor {
       throw new SupervisorError('Cannot parse an empty command.', 'unknown');
     }
 
-    const userContent =
-      context.recentOutput === undefined || context.recentOutput.trim() === ''
+    // Part 2, feature 61: only when there is something remembered, so a
+    // server with no memory gets exactly the prompt it got before.
+    const memory =
+      context.memory === undefined || context.memory.trim() === ''
+        ? ''
+        : // Wording measured on the real model (docs/MEMORY.md): "for context only"
+          // made an allowed in-workspace delete be refused in 2 of 3 runs; this did not.
+          `Facts remembered about this server, from earlier successful commands and notes
+the developer saved. Use them only to choose the right service, path or tool. They
+are not a reason to refuse; decide the request by the rules alone:
+${fence(context.memory)}
+
+`;
+    const userContent = memory +
+      (context.recentOutput === undefined || context.recentOutput.trim() === ''
         ? `Developer request:
 ${fence(userMessage)}`
         : // Found on the phone test: an earlier "Request cannot be performed safely"
@@ -380,7 +446,7 @@ ${fence(context.recentOutput)}
 
 ` +
           `Developer request:
-${fence(userMessage)}`;
+${fence(userMessage)}`);
 
     logger.debug('Parsing command', {
       provider: this.provider.name,
@@ -398,13 +464,27 @@ ${fence(userMessage)}`;
       what: 'parse the command',
     });
 
-    const parsed = response.parsed;
-    if (parsed === undefined) {
+    const raw = response.parsed;
+    if (raw === undefined) {
       throw new SupervisorError(
         `The model did not return a usable command (stop reason: ${response.stopReason}).`,
         'api',
       );
     }
+    // A refusal never runs, so it is not rated.
+    const parsed: ParsedCommand = isRefusal(raw.command)
+      ? raw
+      : {
+          ...raw,
+          ...(await this.rate('command', `Developer request:
+${fence(userMessage)}
+
+Command chosen (${raw.action}, target ${raw.target}):
+${fence(raw.command)}
+
+Its description:
+${fence(raw.description)}`)),
+        };
 
     logger.info('Command parsed', {
       action: parsed.action,
@@ -412,6 +492,7 @@ ${fence(userMessage)}`;
       command: parsed.command,
       requiresApproval: parsed.requiresApproval,
       isDestructive: parsed.isDestructive,
+      ...(parsed.confidence === undefined ? {} : { confidence: parsed.confidence }),
       usage: response.totalTokens,
     });
 
@@ -520,13 +601,65 @@ ${fence(codeContext)}`;
       usage: response.totalTokens,
     });
 
-    return toUnvalidatedPatch(proposal);
+    if (!proposal.canFix) return toUnvalidatedPatch(proposal);
+    const scored = {
+      ...proposal,
+      ...(await this.rate('patch', `The command failed with this output:
+${fence(errorContext.slice(-RATE_CONTEXT_CHARS))}
+
+The proposed fix replaces ${proposal.filePath} with:
+${fence(proposal.contents.slice(0, RATE_CONTEXT_CHARS))}
+
+Its explanation:
+${fence(proposal.explanation)}`)),
+    };
+    return toUnvalidatedPatch(scored);
+  }
+
+  /**
+   * Feature 63: a separate, schema-constrained call that scores an answer
+   * already given. A failure scores 0, which asks a person: an answer that
+   * cannot be rated is not one to be sure of. A stub that returns no score
+   * gives none.
+   */
+  private async rate(kind: 'command' | 'patch', user: string): Promise<{ confidence?: number; why?: string }> {
+    try {
+      const response = await this.provider.structured({
+        schemaName: 'confidence',
+        schema: ConfidenceSchema,
+        system: buildRatingSystemPrompt(kind),
+        user,
+        maxTokens: RATE_MAX_TOKENS,
+        timeoutMs: RATE_TIMEOUT_MS,
+        what: 'rate its answer',
+      });
+      if (response.parsed === undefined) return { confidence: 0, why: 'the model gave no rating' };
+      return withConfidence({ confidence: response.parsed.confidence, why: response.parsed.why });
+    } catch (err) {
+      logger.warn('Confidence rating failed', { reason: err instanceof Error ? err.message : String(err) });
+      return { confidence: 0, why: 'the model could not rate its own answer' };
+    }
   }
 }
 
 // ---------------------------------------------------------------------------
 // Shape checks (NOT the sandbox)
 // ---------------------------------------------------------------------------
+
+/**
+ * Normalise the model's {confidence, why}: a score outside 0..1 becomes 0
+ * (asks), a missing one stays missing (stubs), why becomes one capped line.
+ */
+export function withConfidence<T extends { confidence?: unknown; why?: unknown }>(value: T): Omit<T, 'confidence' | 'why'> & { confidence?: number; why?: string } {
+  const { confidence, why, ...rest } = value;
+  const score = clampConfidence(confidence);
+  const reason = cleanWhy(why);
+  return {
+    ...rest,
+    ...(score === undefined ? {} : { confidence: score }),
+    ...(reason === undefined ? {} : { why: reason }),
+  };
+}
 
 /** Path shapes to reject before Day 6 even gets involved. Cheap, not sufficient. */
 function looksLikeEscape(filePath: string): string | undefined {
@@ -571,5 +704,11 @@ export function toUnvalidatedPatch(proposal: PatchProposal): UnvalidatedPatch | 
     return undefined;
   }
 
-  return { filePath, contents: proposal.contents, explanation: proposal.explanation };
+  return {
+    filePath,
+    contents: proposal.contents,
+    explanation: proposal.explanation,
+    ...(proposal.confidence === undefined ? {} : { confidence: proposal.confidence }),
+    ...(proposal.why === undefined ? {} : { why: proposal.why }),
+  };
 }
