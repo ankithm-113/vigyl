@@ -29,6 +29,7 @@ import {
   resolveConfigPath,
   resolveShell,
   spawnHelperPath,
+  vaultDoctorOutcome,
   webhooksPath,
   type CheckResult,
   type PtySelfTestResult,
@@ -449,6 +450,8 @@ export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {})
     for (const check of securityChecks(config)) add(check.name, check.outcome);
     // Read-only: config and .vigyl/integrations.json; `vigyl integrations --check` starts the servers.
     add('Integrations', integrationsDoctorOutcome(config));
+    // Names only: is each referenced vault provider's CLI or variables there? No secret is read.
+    add('Vault refs', vaultDoctorOutcome(config.mcp_servers ?? [], process.env));
 
     if (options.offline === true) {
       add('Slack', await slackDoctorOutcome(config.slack, { offline: true }));

@@ -34,7 +34,9 @@
     "vigyl-mcp-circleci": "dist/circleci/index.js",
     "vigyl-mcp-azure-devops": "dist/azure-devops/index.js",
     "vigyl-mcp-gcp": "dist/gcp/index.js",
-    "vigyl-mcp-azure": "dist/azure/index.js"
+    "vigyl-mcp-azure": "dist/azure/index.js",
+    "vigyl-mcp-cost": "dist/cost/index.js",
+    "vigyl-mcp-reaper": "dist/reaper/index.js"
   },
   "files": [
     "dist",

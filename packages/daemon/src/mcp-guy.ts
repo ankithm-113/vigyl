@@ -17,6 +17,7 @@
  */
 import { logger } from './logger';
 import type { AgentStateReporter } from './agent-state';
+import { resolveVaultEnv, scrubResolvedSecrets } from './vault-refs';
 
 /** A server the daemon should spawn and talk to. */
 export interface McpServerConfig {
@@ -150,6 +151,8 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'az_webapp_restart',
   'az_vm_deallocate',
   'az_vm_stop',
+  // Month 15: the idle-resource reaper deletes volumes, terminates instances and releases IPs.
+  'reaper_delete',
 ]);
 
 export interface ToolGateVerdict {
@@ -379,7 +382,9 @@ export class McpHub {
       isError: result?.isError === true,
     });
 
-    return this.pluginServers.has(tool.serverId) ? fencePluginResult(tool.serverId, name, result) : result;
+    // A server that echoes a vault-resolved secret must not hand it to the model (Month 15).
+    const scrubbed = scrubResolvedSecrets(result);
+    return this.pluginServers.has(tool.serverId) ? fencePluginResult(tool.serverId, name, scrubbed) : scrubbed;
   }
 
   async close(): Promise<void> {
@@ -670,8 +675,10 @@ export async function defaultClientFactory(config: McpServerConfig): Promise<Mcp
     args: [...splitArgs, ...explicitArgs],
     // The server's own environment, plus whatever the config adds. Credentials
     // reach the child this way and never through the command line, where they
-    // would show up in a process listing.
-    env: serverEnv(config, process.env),
+    // would show up in a process listing. ${vault:...} values are resolved
+    // here, at start, straight into the child's environment (vault-refs.ts);
+    // one that cannot be resolved leaves this server not configured.
+    env: await resolveVaultEnv(config.name, serverEnv(config, process.env), { env: process.env }),
     stderr: 'pipe',
   });
 

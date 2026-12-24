@@ -54,8 +54,31 @@ const SECRET_VALUE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 const REDACTED = '[REDACTED]';
 const MAX_REDACT_DEPTH = 8;
 
+/**
+ * Exact values to scrub for the life of the process: secrets resolved from a
+ * vault at run time (vault-refs.ts, Month 15). They have no recognisable
+ * shape, so the patterns above cannot catch them. Longest first, so a value
+ * that contains another is replaced whole. Values under 4 characters are not
+ * taken: they would blank ordinary words all over the log.
+ */
+const runtimeSecrets: string[] = [];
+export const MIN_RUNTIME_SECRET_LENGTH = 4;
+
+export function addRedactedValue(value: string): void {
+  if (typeof value !== 'string' || value.length < MIN_RUNTIME_SECRET_LENGTH || runtimeSecrets.includes(value)) return;
+  runtimeSecrets.push(value);
+  runtimeSecrets.sort((a, b) => b.length - a.length);
+}
+
+/** Replace every runtime secret in a text. Pure apart from reading the set. */
+export function redactRuntimeSecrets(text: string): string {
+  let out = text;
+  for (const secret of runtimeSecrets) if (out.includes(secret)) out = out.split(secret).join(REDACTED);
+  return out;
+}
+
 function scrubString(value: string): string {
-  let out = value;
+  let out = redactRuntimeSecrets(value);
   for (const [pattern, replacement] of SECRET_VALUE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }

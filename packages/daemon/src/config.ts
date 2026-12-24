@@ -14,6 +14,7 @@ import * as path from 'path';
 import * as dotenv from 'dotenv';
 import { z } from 'zod';
 import { LOG_LEVELS, logger, setLogLevel } from './logger';
+import { vaultRefError } from './vault-refs';
 
 /**
  * Load .env into process.env.
@@ -762,7 +763,17 @@ export const VigylConfigSchema = z
             // Values may reference the daemon's own environment as ${VAR};
             // credentials are passed to the child this way rather than on the
             // command line, where they would appear in a process listing.
-            env: z.record(z.string(), z.string()).default({}),
+            // Month 15: or ${vault:<provider>:<ref>}, checked strictly here so
+            // an unknown provider stops startup (vault-refs.ts).
+            env: z
+              .record(
+                z.string(),
+                z.string().superRefine((value, ctx) => {
+                  const problem = vaultRefError(value);
+                  if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: problem });
+                }),
+              )
+              .default({}),
             // Month 9: a third-party plugin, written here by `vigyl plugin
             // install`. Every tool of a plugin needs approval, whatever it
             // declares, except the ones named in trust_tools (the operator's

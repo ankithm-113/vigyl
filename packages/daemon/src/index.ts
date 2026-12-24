@@ -705,10 +705,28 @@ export {
   getLogLevel,
   isLogLevel,
   logger,
+  addRedactedValue,
+  redactRuntimeSecrets,
   redactSecrets,
   setLogLevel,
   type LogLevel,
 } from './logger';
+
+export {
+  VAULT_PROVIDERS,
+  VaultRefError,
+  VaultResolveError,
+  parseVaultRef,
+  resolveVaultEnv,
+  resolveVaultRef,
+  vaultDoctorOutcome,
+  vaultRefError,
+  vaultRefsIn,
+  type VaultDoctorOutcome,
+  type VaultProvider,
+  type VaultRef,
+  type VaultResolverOptions,
+} from './vault-refs';
 
 export {
   AgentStateTracker,

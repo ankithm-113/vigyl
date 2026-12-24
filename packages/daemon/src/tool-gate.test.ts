@@ -53,6 +53,8 @@ const WRITES = [
   'az_webapp_restart',
   'az_vm_deallocate',
   'az_vm_stop',
+  // Month 15: the reaper's delete.
+  'reaper_delete',
 ];
 
 const READS = [
