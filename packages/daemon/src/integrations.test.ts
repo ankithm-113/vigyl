@@ -15,6 +15,7 @@ import {
   probeMcpServer,
   referencedEnvNames,
 } from './integrations';
+import { addRedactedValue } from './logger';
 import { McpHub, type McpClientLike, type McpServerConfig } from './mcp-guy';
 
 const dirs: string[] = [];
@@ -125,6 +126,21 @@ describe('the hub records each call', () => {
     } finally {
       delete process.env.PROBE_TOKEN;
     }
+  });
+
+  it('a resolved vault value a server echoes back never leaves the hub', async () => {
+    // The value a ${vault:...} ref resolved to is registered for redaction;
+    // if a server puts it in a tool result, the hub must scrub it before the
+    // result reaches the model, the app or a log (Month 15, vault refs).
+    const resolved = 'vault-value-' + 'x'.repeat(12);
+    addRedactedValue(resolved);
+    const hub = new McpHub([server], {
+      factory: async () => fakeClient(() => ({ content: [{ type: 'text', text: 'connected with ' + resolved }] })),
+    });
+    await hub.init();
+    const result = await hub.callTool('probe_read', {});
+    assert.equal(result.content[0]?.text?.includes(resolved), false);
+    await hub.close();
   });
 
   it('a health store that cannot write never breaks the call', async () => {
