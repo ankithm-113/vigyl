@@ -128,6 +128,8 @@ vigyl start
 | `vigyl api-key create` / `list` / `revoke`, `vigyl api status` | REST API keys for CI and scripts; keys never approve (off until `api.enabled`; [docs/API.md](docs/API.md)) |
 | `vigyl cluster create\|add\|remove-member\|list\|show\|delete\|run` | Run one request on a group of servers through their REST APIs, each with its own key from an env variable; approvals stay on each server ([docs/CLUSTER.md](docs/CLUSTER.md)) |
 | `vigyl plugin search\|info\|install\|list\|enable\|disable\|remove` | Third-party MCP plugins from the bundled registry: pinned, no install scripts, integrity-checked, installed disabled, every tool approved ([docs/PLUGINS.md](docs/PLUGINS.md)) |
+| `vigyl integrations [--check] [--json]` | Each MCP server: configured (env names only), reachable (`--check` starts it and lists its tools), last success and last error |
+| `vigyl mcp scaffold <name>` | In a Vigyl checkout: a new MCP server and its test from the template (risk tags, fencing, timeout, size cap) plus its `vigyl-mcp-<name>` bin |
 
 `vigyl doctor` is the fastest way to find out why something is not working.
 

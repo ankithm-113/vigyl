@@ -1,0 +1,91 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { FENCE_CLOSE, FENCE_OPEN } from '../shared/untrusted';
+import { riskAnnotations } from '../shared/risk';
+import { TOOL_RISKS, create__PASCAL__Api, register__PASCAL__Tools } from './index';
+
+type Result = { content: Array<{ type: string; text: string }>; isError?: boolean };
+
+interface Captured {
+  config: { description: string; annotations?: Record<string, unknown> };
+  call: (args: unknown) => Promise<Result>;
+}
+
+const TOKEN = 'test-token';
+const ENV = { __ENV___URL: 'https://api.example.com', __ENV___TOKEN: TOKEN };
+
+function setup(fetcher: typeof fetch, options: { timeoutMs?: number; maxBytes?: number } = {}) {
+  const tools = new Map<string, Captured>();
+  const fakeServer = {
+    registerTool(name: string, config: Captured['config'], call: Captured['call']) {
+      tools.set(name, { config, call });
+    },
+  };
+  register__PASCAL__Tools(
+    fakeServer as unknown as Parameters<typeof register__PASCAL__Tools>[0],
+    create__PASCAL__Api(ENV, { fetcher, ...options }),
+  );
+  return tools;
+}
+
+function status(tools: Map<string, Captured>): Promise<Result> {
+  return tools.get('__SNAKE___status')!.call({});
+}
+
+describe('__TITLE__ MCP server', () => {
+  it('needs an https URL and a token at startup', () => {
+    assert.throws(() => create__PASCAL__Api({}), /__ENV___URL is not set/);
+    assert.throws(() => create__PASCAL__Api({ __ENV___URL: 'https://api.example.com' }), /__ENV___TOKEN is not set/);
+    assert.throws(() => create__PASCAL__Api({ ...ENV, __ENV___URL: 'http://api.example.com' }), /https/);
+  });
+
+  it('tags every tool with its risk', () => {
+    const tools = setup(async () => new Response('{}'));
+    for (const [name, tool] of tools) {
+      assert.deepEqual(tool.config.annotations, riskAnnotations(TOOL_RISKS[name]!));
+    }
+  });
+
+  it('fences the result and sends the token only to the configured origin', async () => {
+    const seen: string[] = [];
+    const tools = setup(async (url, init) => {
+      seen.push(String(url));
+      assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + TOKEN);
+      return new Response(JSON.stringify({ ok: true }));
+    });
+    const result = await status(tools);
+    assert.equal(result.isError, undefined);
+    assert.ok(result.content[0]!.text.startsWith(FENCE_OPEN));
+    assert.ok(result.content[0]!.text.endsWith(FENCE_CLOSE));
+    assert.deepEqual(seen, ['https://api.example.com/status']);
+  });
+
+  it('reports an HTTP error without the upstream body or the token', async () => {
+    const tools = setup(async () => new Response('denied for ' + TOKEN, { status: 401 }));
+    const result = await status(tools);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0]!.text, /HTTP 401/);
+    assert.ok(!result.content[0]!.text.includes(TOKEN));
+  });
+
+  it('gives up on a request that takes too long', async () => {
+    const tools = setup(
+      (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+        }),
+      { timeoutMs: 20 },
+    );
+    const result = await status(tools);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0]!.text, /did not answer within 20 ms/);
+  });
+
+  it('refuses a response bigger than the cap', async () => {
+    const tools = setup(async () => new Response(JSON.stringify({ blob: 'x'.repeat(500) })), { maxBytes: 100 });
+    const result = await status(tools);
+    assert.equal(result.isError, true);
+    assert.match(result.content[0]!.text, /larger than 100 bytes/);
+  });
+});

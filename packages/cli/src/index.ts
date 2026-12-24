@@ -641,6 +641,35 @@ saml
     finish(await samlDisable());
   });
 
+// `vigyl integrations` — each MCP server: configured, reachable, last success, last error (Month 11).
+program
+  .command('integrations')
+  .description('Show each MCP server: configured (env names only), reachable (--check), last success and last error')
+  .option('--check', 'start each enabled server, list its tools and stop it')
+  .option('--timeout <seconds>', 'how long --check waits for each server, 1 to 120 (default 20)')
+  .option('--json', 'print the result as JSON')
+  .action(async (options: { check?: boolean; timeout?: string; json?: boolean }) => {
+    const { integrations } = await import('./commands/integrations');
+    const code = await integrations(options);
+    // --check spawns servers; a slow one may still hold a pipe open after its probe gave up.
+    if (options.check === true) finishAndExit(code);
+    else finish(code);
+  });
+
+// `vigyl mcp scaffold <name>` — a new MCP server, from a Vigyl checkout (Month 11).
+const mcp = program
+  .command('mcp')
+  .description('Tools for building MCP servers in a Vigyl checkout');
+
+mcp
+  .command('scaffold')
+  .description('Create packages/mcp-servers/src/<name> (server + test, risk tags, timeout, size cap) and its vigyl-mcp-<name> bin')
+  .argument('<name>', '2-32 lowercase letters, digits and dashes, e.g. grafana')
+  .action(async (name: string) => {
+    const { mcpScaffold } = await import('./commands/mcp');
+    finish(mcpScaffold(name));
+  });
+
 // `vigyl plugin ...` — third-party MCP servers (Month 9). The registry is
 // bundled with the CLI; installs are pinned, script-free and integrity-checked.
 const plugin = program

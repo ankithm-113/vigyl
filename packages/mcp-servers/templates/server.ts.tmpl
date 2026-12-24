@@ -1,0 +1,165 @@
+#!/usr/bin/env node
+/**
+ * __TITLE__ MCP server (made by `vigyl mcp scaffold __NAME__`).
+ *
+ * Replace the example tool with real ones. Every tool needs an entry in
+ * TOOL_RISKS: only `read` runs without approval; a tool that changes anything
+ * is `write` (still approved) or `destructive`. Results go through dataResult,
+ * which fences them as untrusted data and caps their size, and requests are
+ * bounded in time and in response size.
+ */
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
+
+import { dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
+
+type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
+
+type RegisterTool = (
+  name: string,
+  config: {
+    title: string;
+    description: string;
+    inputSchema: Record<string, unknown>;
+    annotations?: Record<string, unknown>;
+  },
+  handler: (args: never) => Promise<ToolResult>,
+) => void;
+
+const SERVER_NAME = 'vigyl-__NAME__';
+const VERSION = '0.1.0';
+const NL = String.fromCharCode(10);
+
+/** How long one request may take. The daemon gives a whole tool call 35 s. */
+export const REQUEST_TIMEOUT_MS = 15_000;
+/** The most a response body may be; anything bigger is refused, not read. */
+export const MAX_RESPONSE_BYTES = 1_000_000;
+
+export type __PASCAL__Api = <T>(path: string) => Promise<T>;
+
+export interface __PASCAL__Options {
+  fetcher?: typeof fetch;
+  timeoutMs?: number;
+  maxBytes?: number;
+}
+
+class __PASCAL__Error extends Error {}
+
+/** Read a body, refusing it once it passes maxBytes. */
+async function readCapped(response: Response, maxBytes: number): Promise<string> {
+  const declared = Number(response.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new __PASCAL__Error('The __TITLE__ response is larger than ' + maxBytes + ' bytes.');
+  }
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      throw new __PASCAL__Error('The __TITLE__ response is larger than ' + maxBytes + ' bytes.');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * The API client. __ENV___URL is the https base URL and __ENV___TOKEN the
+ * credential; the token is only ever sent to that origin, and never appears
+ * in a result or an error.
+ */
+export function create__PASCAL__Api(
+  env: Record<string, string | undefined> = process.env,
+  options: __PASCAL__Options = {},
+): __PASCAL__Api {
+  const fetcher = options.fetcher ?? fetch;
+  const timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const maxBytes = options.maxBytes ?? MAX_RESPONSE_BYTES;
+  const base = env.__ENV___URL?.trim();
+  const token = env.__ENV___TOKEN?.trim();
+  if (!base) throw new Error('__ENV___URL is not set.');
+  if (!token) throw new Error('__ENV___TOKEN is not set.');
+  let origin: URL;
+  try {
+    origin = new URL(base);
+  } catch {
+    throw new Error('__ENV___URL is not a URL.');
+  }
+  if (origin.protocol !== 'https:') throw new Error('__ENV___URL must start with https://.');
+
+  return async <T>(path: string): Promise<T> => {
+    const url = new URL(path, origin);
+    if (url.origin !== origin.origin) throw new __PASCAL__Error('Refusing a request to another host.');
+    let response: Response;
+    try {
+      response = await fetcher(url, {
+        headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (error) {
+      const name = (error as Error)?.name;
+      if (name === 'TimeoutError' || name === 'AbortError') {
+        throw new __PASCAL__Error('__TITLE__ did not answer within ' + timeoutMs + ' ms.');
+      }
+      throw new __PASCAL__Error('Could not reach __TITLE__.');
+    }
+    if (!response.ok) throw new __PASCAL__Error('__TITLE__ request failed (HTTP ' + response.status + ').');
+    const text = await readCapped(response, maxBytes);
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      throw new __PASCAL__Error('__TITLE__ did not answer with JSON.');
+    }
+  };
+}
+
+function failure(error: unknown): ToolResult {
+  return errorResult(error instanceof __PASCAL__Error ? error.message : 'The __TITLE__ request failed.');
+}
+
+/** Each tool's risk (shared/risk.ts). Only `read` runs without a person. */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  __SNAKE___status: 'read',
+};
+
+export function register__PASCAL__Tools(server: McpServer, api: __PASCAL__Api): void {
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
+
+  registerTool(
+    '__SNAKE___status',
+    {
+      title: '__TITLE__ status',
+      description: 'Example read: the service status from GET /status. Replace with a real tool.',
+      inputSchema: {},
+    },
+    async (): Promise<ToolResult> => {
+      try {
+        return dataResult('__NAME__ status', await api<unknown>('/status'));
+      } catch (error) {
+        return failure(error);
+      }
+    },
+  );
+}
+
+async function main(): Promise<void> {
+  const api = create__PASCAL__Api();
+  const server = new McpServer({ name: SERVER_NAME, version: VERSION });
+  register__PASCAL__Tools(server, api);
+  await server.connect(new StdioServerTransport());
+  process.stderr.write(SERVER_NAME + ' ready' + NL);
+}
+
+if (require.main === module) {
+  main().catch((error: unknown) => {
+    process.stderr.write(SERVER_NAME + ' failed to start: ' + (error as Error).message + NL);
+    process.exit(1);
+  });
+}

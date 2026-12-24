@@ -44,7 +44,7 @@ function record(dir: string): { risks: Readonly<Record<string, Risk>>; tools: Re
   const risks = mod.TOOL_RISKS as Readonly<Record<string, Risk>> | undefined;
   assert.ok(risks && typeof risks === 'object', dir + ' must export TOOL_RISKS');
 
-  const registers = Object.keys(mod).filter((key) => /^register[A-Za-z]*Tools$/.test(key));
+  const registers = Object.keys(mod).filter((key) => /^register[A-Za-z0-9]*Tools$/.test(key));
   assert.equal(registers.length, 1, dir + ' must export exactly one register...Tools function');
   const register = mod[registers[0]!] as (...args: unknown[]) => void;
 
