@@ -212,7 +212,8 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
     promise,
     new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error(`no answer within ${ms} ms`)), ms);
-      timer.unref?.();
+      // Not unref'd: the finally clears it, and an unref'd deadline lets
+      // Node 22 end the event loop with the race still pending.
     }),
   ]).finally(() => {
     if (timer) clearTimeout(timer);

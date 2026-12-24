@@ -86,7 +86,7 @@ import { RunbookService, alertTriageText, type AlertAssessment, type RunbookSugg
 import { formatTriage } from './triage';
 import { IncidentService, isIncidentCommand, runIncidentCommand } from './incident-service';
 
-export const DAEMON_VERSION = '1.1.0';
+export const DAEMON_VERSION = '1.3.0';
 
 export type CommandStatus =
   | 'completed'
