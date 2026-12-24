@@ -102,13 +102,13 @@ function oneLine(value: unknown, max = MESSAGE_CHARS): string | undefined {
   return text.length > max ? text.slice(0, max) + '…' : text;
 }
 
-function firstLines(value: unknown): string | undefined {
+function firstLines(value: unknown, maxLines = OUTPUT_LINES): string | undefined {
   if (typeof value !== 'string') return undefined;
   const lines = stripControls(value, true)
     .split(NL)
     .map((line) => line.trimEnd())
     .filter((line) => line.trim() !== '')
-    .slice(0, OUTPUT_LINES)
+    .slice(0, maxLines)
     .map((line) => (line.length > OUTPUT_LINE_CHARS ? line.slice(0, OUTPUT_LINE_CHARS) + '…' : line));
   return lines.length === 0 ? undefined : lines.join(NL);
 }
@@ -283,6 +283,8 @@ interface Context {
   now: () => number;
   pollIntervalMs: number;
   deadline: number;
+  /** Output lines kept per member (5 for people; `vigyl fleet updates` keeps more to parse). */
+  outputLines: number;
 }
 
 type HttpAnswer =
@@ -402,7 +404,7 @@ function httpError(member: ClusterMember, status: number, body: Record<string, u
 }
 
 /** Turn a command view from the API into a member result. */
-function fromView(member: ClusterMember, httpStatus: number, view: Record<string, unknown>): MemberResult {
+function fromView(member: ClusterMember, httpStatus: number, view: Record<string, unknown>, outputLines = OUTPUT_LINES): MemberResult {
   const status = typeof view['status'] === 'string' ? view['status'] : 'error';
   const base: MemberResult = { member: member.name, url: member.url, state: 'error', ok: false, waiting: false, httpStatus, status };
   if (typeof view['id'] === 'string' && COMMAND_ID.test(view['id'])) base.id = view['id'];
@@ -413,7 +415,7 @@ function fromView(member: ClusterMember, httpStatus: number, view: Record<string
     const approvalId = oneLine(view['approvalId'], 64);
     if (approvalId !== undefined) base.approvalId = approvalId;
   }
-  const output = firstLines(view['output']);
+  const output = firstLines(view['output'], outputLines);
   if (output !== undefined) base.output = output;
   if (view['outputOmitted'] === true) base.outputOmitted = true;
   const message = oneLine(view['message']) ?? oneLine(view['reason']);
@@ -467,11 +469,11 @@ async function runOnMember(ctx: Context, member: ClusterMember, request: string,
   if (posted.body === undefined || (posted.status !== 200 && posted.status !== 202)) {
     // A refusal with a command view (422 rejected, 402 limit, 409 busy) still says why.
     if (posted.body !== undefined && typeof posted.body['status'] === 'string' && posted.status !== 401 && posted.status !== 403) {
-      return fromView(member, posted.status, posted.body);
+      return fromView(member, posted.status, posted.body, ctx.outputLines);
     }
     return result('error', httpError(member, posted.status, posted.body), { httpStatus: posted.status });
   }
-  let current = fromView(member, posted.status, posted.body);
+  let current = fromView(member, posted.status, posted.body, ctx.outputLines);
   if (!current.waiting) return current;
   const id = current.id;
   if (id === undefined) return result('error', 'HTTP ' + posted.status + ': the answer had no command id to follow', { httpStatus: posted.status });
@@ -497,7 +499,7 @@ async function runOnMember(ctx: Context, member: ClusterMember, request: string,
       return result('error', httpError(member, polled.status, polled.body), { httpStatus: polled.status, id });
     }
     if (polled.body === undefined) return result('error', 'HTTP ' + polled.status + ': not a JSON answer', { httpStatus: polled.status, id });
-    current = fromView(member, polled.status, polled.body);
+    current = fromView(member, polled.status, polled.body, ctx.outputLines);
     if (current.id === undefined) current.id = id;
     if (!current.waiting) return current;
   }
@@ -507,7 +509,7 @@ async function runOnMember(ctx: Context, member: ClusterMember, request: string,
 export async function runCluster(
   cluster: Cluster,
   request: string,
-  settings: { parallel: number; timeoutMs: number; onResult?: (result: MemberResult) => void },
+  settings: { parallel: number; timeoutMs: number; onResult?: (result: MemberResult) => void; outputLines?: number },
   options: ClusterCommandOptions = {},
 ): Promise<MemberResult[]> {
   const now = options.now ?? Date.now;
@@ -517,6 +519,7 @@ export async function runCluster(
     now,
     pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
     deadline: now() + settings.timeoutMs,
+    outputLines: Math.max(1, Math.min(settings.outputLines ?? OUTPUT_LINES, 500)),
   };
   const env = options.env ?? process.env;
   const keys = cluster.members.map((member) => env[member.key_env]).filter((key): key is string => typeof key === 'string' && key !== '');

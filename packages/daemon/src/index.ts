@@ -874,6 +874,33 @@ export {
 } from './cluster-store';
 
 export {
+  APT_DRY_RUN_REQUEST,
+  APT_UPGRADE_REQUEST,
+  DEFAULT_HEALTH_ATTEMPTS,
+  FLEET_FILENAME,
+  FleetError,
+  FleetStore,
+  MAX_HEALTH_ATTEMPTS,
+  MAX_TAGS_PER_MEMBER,
+  backoffDelay,
+  checkMemberHealth,
+  cleanLine,
+  fleetHealth,
+  fleetPath,
+  fleetSummary,
+  isTag,
+  parseAptSimulation,
+  type AptSimulation,
+  type FleetMemberRecord,
+  type FleetMemberState,
+  type FleetSummary,
+  type HealthOptions,
+  type MemberHealth,
+  type MemberStatusFacts,
+  type UpdateCheck,
+} from './fleet';
+
+export {
   API_APPROVAL_MESSAGE,
   API_RESPONSE_TIMEOUT_MS,
   ApiServer,
