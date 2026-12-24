@@ -209,6 +209,18 @@ variables always beat `.env`.
     "alert_cooldown_seconds": 300     // one alert-triggered run per workflow per this many seconds
   },
 
+  // Month 16. Optional; these are the defaults (recordings off, time saved hidden).
+  "recordings": {
+    "enabled": false,                 // record each command's output as an asciinema .cast, redacted first
+    "retention_days": 30,             // delete recordings last written longer ago than this
+    "max_mb": 500,                    // keep .vigyl/recordings under this; one recording stops at a quarter
+    "terminal": true                  // also record dashboard terminal sessions
+  },
+
+  "analytics": {
+    "minutes_per_heal": 0             // your assumption for "estimated time saved"; 0 hides it
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -528,6 +540,15 @@ Schedules live in `<workspace>/.vigyl/schedules.json` (0600) and workflows in
 timing and switch triggers off. Nothing here can let a schedule or workflow run a
 destructive action: that is refused when one is defined and again when it runs, and
 every step that is not read-only asks a person.
+
+## Session recordings and analytics
+
+`recordings` writes each command's PTY output, and each dashboard terminal
+session, to `<workspace>/.vigyl/recordings/<id>.cast` (asciinema v2, 0600),
+redacted before it is written; see [RECORDINGS.md](RECORDINGS.md). `analytics`
+holds one value, `minutes_per_heal`: with it above 0, `vigyl analytics` and the
+Team usage page show an "estimated time saved" line labelled as that
+assumption; see [ANALYTICS.md](ANALYTICS.md).
 
 ## Environment variables
 
@@ -1227,6 +1248,7 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── schedules.json          scheduled requests and their last run (0600, under workspace_root)
 ├── workflows/              workflow definitions, <name>.json (under workspace_root)
 ├── workflow-runs.json      the last 50 workflow runs and each cron trigger's last tick (0600, under workspace_root)
+├── recordings/             session recordings, <id>.cast and <id>.json, when recordings.enabled (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process

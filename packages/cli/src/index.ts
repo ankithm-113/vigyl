@@ -599,6 +599,59 @@ webhook
     finish(webhookAllowDestructive(id, value));
   });
 
+// `vigyl recordings ...` (Month 16): session recordings in .vigyl/recordings. Read-only.
+const recordingsCommand = program
+  .command('recordings')
+  .description('List, show, replay or export session recordings (asciinema .cast files)');
+
+recordingsCommand
+  .command('list')
+  .description('Recordings on this machine, newest first')
+  .action(async () => {
+    const { recordingsList } = await import('./commands/recordings');
+    finish(recordingsList());
+  });
+
+recordingsCommand
+  .command('show')
+  .description('Details and the recorded text (escape sequences removed)')
+  .argument('<id>', 'the id from vigyl recordings list')
+  .action(async (id: string) => {
+    const { recordingsShow } = await import('./commands/recordings');
+    finish(recordingsShow(id));
+  });
+
+recordingsCommand
+  .command('play')
+  .description('Replay a recording in this terminal at the recorded pace (escape sequences removed)')
+  .argument('<id>', 'the id from vigyl recordings list')
+  .option('--speed <n>', 'playback speed, e.g. 2 (default 1)')
+  .action(async (id: string, flags: { speed?: string }) => {
+    const { recordingsPlay } = await import('./commands/recordings');
+    finish(await recordingsPlay(id, flags));
+  });
+
+recordingsCommand
+  .command('export')
+  .description('Copy the .cast file of a recording (asciinema v2, 0600)')
+  .argument('<id>', 'the id from vigyl recordings list')
+  .option('--out <file>', 'where to write it (default ./<id>.cast); never overwrites')
+  .action(async (id: string, flags: { out?: string }) => {
+    const { recordingsExport } = await import('./commands/recordings');
+    finish(recordingsExport(id, flags));
+  });
+
+// `vigyl analytics` (Month 16): team analytics from the local audit log and incidents.
+program
+  .command('analytics')
+  .description('MTTR, self-heal success, approval latency, top failing services and per-person counts (local data only)')
+  .option('--days <n>', 'the window in days (default 30)')
+  .option('--json', 'print JSON')
+  .action(async (flags: { days?: string; json?: boolean }) => {
+    const { analyticsReport } = await import('./commands/analytics');
+    finish(analyticsReport(flags));
+  });
+
 // `vigyl audit ...` — the audit log in .vigyl/audit (Month 10). Read-only.
 const auditCommand = program
   .command('audit')

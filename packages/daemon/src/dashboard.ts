@@ -53,6 +53,7 @@ import {
 import { TerminalController, originAllowed, type TerminalCommands, type TerminalOptions } from './dashboard-terminal';
 import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
 import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard-workflows';
+import { RecordingsController, type DashboardRecordingsSource } from './dashboard-recordings';
 import {
   TEAM_USAGE_PATH,
   TEAM_USAGE_SCAN_LIMIT,
@@ -136,6 +137,11 @@ export interface DashboardOptions {
    * /workflows answers 404. Only the token-file session gets it.
    */
   workflows?: WorkflowEditorSource;
+  /**
+   * Month 16: session recordings (dashboard-recordings.ts). Without it
+   * /recordings answers 404. A SAML sign-in sees only its own.
+   */
+  recordings?: DashboardRecordingsSource;
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -243,6 +249,7 @@ export function renderHistoryPage(
   scope?: DashboardScope,
   teamLink = false,
   workflowsLink = false,
+  recordingsLink = false,
 ): string {
   const devices = source.devices?.() ?? [];
   const rows = visibleCommands(source, scope)
@@ -276,6 +283,7 @@ export function renderHistoryPage(
     terminalLink ? '<p><a href="/terminal">Open the terminal &rarr;</a></p>' : '',
     teamLink ? '<p><a href="' + TEAM_USAGE_PATH + '">Team usage &rarr;</a></p>' : '',
     workflowsLink ? '<p><a href="/workflows">Workflows &rarr;</a></p>' : '',
+    recordingsLink ? '<p><a href="/recordings">Recordings &rarr;</a></p>' : '',
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
@@ -403,6 +411,7 @@ export class DashboardServer {
   private readonly sessions = new Map<string, SessionRecord>();
   private readonly terminal: TerminalController | undefined;
   private readonly workflowEditor: WorkflowEditorController | undefined;
+  private readonly recordings: RecordingsController | undefined;
   private failures: number[] = [];
   private lockedUntil = 0;
 
@@ -414,6 +423,7 @@ export class DashboardServer {
         ? new TerminalController(commands, options.terminalOptions)
         : undefined;
     this.workflowEditor = options.workflows === undefined ? undefined : new WorkflowEditorController(options.workflows);
+    this.recordings = options.recordings === undefined ? undefined : new RecordingsController(options.recordings);
   }
 
   get port(): number {
@@ -826,6 +836,22 @@ export class DashboardServer {
         return;
       }
 
+      if (this.recordings !== undefined && RecordingsController.handles(url.pathname)) {
+        const session = this.session(req);
+        if (session === undefined) {
+          req.resume();
+          this.send(res, 401, 'Unauthorized. Run: vigyl dashboard');
+          return;
+        }
+        const scope = this.scopeOf(session);
+        this.recordings.handle(req, res, url, {
+          csrfToken: session.csrfToken,
+          owner: session.owner,
+          ...(scope === undefined ? {} : { viewer: scope.viewer }),
+        });
+        return;
+      }
+
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         this.send(res, 405, 'Method not allowed.', { Allow: 'GET, HEAD' });
         return;
@@ -854,7 +880,7 @@ export class DashboardServer {
         this.send(
           res,
           200,
-          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined),
+          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined),
           {},
           pageHeaders,
         );

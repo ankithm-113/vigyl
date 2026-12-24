@@ -59,9 +59,26 @@ export interface TerminalRequestContext {
   viewer?: SignedInViewer;
 }
 
+/**
+ * Month 16: records what one browser session's terminal showed (recordings.ts
+ * RecordingStore.beginTerminal). Everything written is already cleaned; the
+ * recorder redacts again before the disk.
+ */
+export interface TerminalSessionRecorder {
+  open(owner: string): TerminalSessionRecording | undefined;
+}
+
+export interface TerminalSessionRecording {
+  readonly id: string;
+  write(text: string): void;
+  finish(): void;
+}
+
 export interface TerminalOptions {
   /** Commands and approvals per session per minute. */
   commandsPerMinute?: number;
+  /** Month 16: record each browser session's terminal (recordings.terminal). */
+  recorder?: TerminalSessionRecorder;
   /** Clock, for tests. */
   now?: () => number;
 }
@@ -101,6 +118,8 @@ export interface TerminalResult {
   exitCode?: number;
   attempts?: number;
   commandId?: string;
+  /** Month 16: the session recording of the run, when recordings are on. */
+  recordingId?: string;
   output?: string;
   outputTruncated?: boolean;
   reason?: string;
@@ -135,6 +154,7 @@ export function summarizeResult(result: CommandResult): TerminalResult {
         exitCode: result.exitCode,
         attempts: result.attempts,
         ...(result.commandId === undefined ? {} : { commandId: result.commandId }),
+        ...(result.recordingId === undefined ? {} : { recordingId: result.recordingId }),
         ...(result.status === 'failed' && result.message !== undefined ? { message: clean(result.message) } : {}),
         ...(result.status === 'failed' ? { reason: clean(result.reason) } : {}),
         output: output.text,
@@ -562,9 +582,13 @@ export class TerminalController {
   private readonly attempts = new Map<string, number[]>();
   private active: string | undefined;
   private subscriberCount = 0;
+  private readonly recorder: TerminalSessionRecorder | undefined;
+  /** One recording per browser session, oldest first. */
+  private readonly recordings = new Map<string, TerminalSessionRecording>();
 
   constructor(commands: TerminalCommands, options: TerminalOptions = {}) {
     this.commands = commands;
+    this.recorder = options.recorder;
     this.limit = options.commandsPerMinute ?? DEFAULT_COMMANDS_PER_MINUTE;
     this.now = options.now ?? Date.now;
   }
@@ -585,6 +609,39 @@ export class TerminalController {
     this.attempts.clear();
     this.subscriberCount = 0;
     this.active = undefined;
+    for (const recording of this.recordings.values()) this.safely(() => recording.finish());
+    this.recordings.clear();
+  }
+
+  /** The session's recording, opened at its first request. Never throws. */
+  private sessionRecording(sessionId: string, owner: string): TerminalSessionRecording | undefined {
+    if (this.recorder === undefined) return undefined;
+    const open = this.recordings.get(sessionId);
+    if (open !== undefined) return open;
+    let recording: TerminalSessionRecording | undefined;
+    try {
+      recording = this.recorder.open(owner);
+    } catch (err) {
+      logger.warn('Terminal recording did not start', { reason: err instanceof Error ? err.message : String(err) });
+      return undefined;
+    }
+    if (recording === undefined) return undefined;
+    // Sessions come and go; close the oldest past the cap so file handles stay bounded.
+    for (const [key, oldest] of this.recordings) {
+      if (this.recordings.size < MAX_STREAMS) break;
+      this.safely(() => oldest.finish());
+      this.recordings.delete(key);
+    }
+    this.recordings.set(sessionId, recording);
+    return recording;
+  }
+
+  private safely(work: () => void): void {
+    try {
+      work();
+    } catch {
+      // a recording never breaks the terminal
+    }
   }
 
   handle(req: http.IncomingMessage, res: http.ServerResponse, url: URL, context: TerminalRequestContext): void {
@@ -686,8 +743,10 @@ export class TerminalController {
       }
       if (!this.startAllowed(res, context.sessionId)) return;
       const request = text.trim();
-      const id = this.run(context.sessionId, (onProgress) =>
-        this.commands.handleCommand(request, onProgress, { owner: context.owner }),
+      const id = this.run(
+        context.sessionId,
+        (onProgress) => this.commands.handleCommand(request, onProgress, { owner: context.owner }),
+        { owner: context.owner, label: '> ' + request },
       );
       this.sendJson(res, 202, { id });
       return;
@@ -701,8 +760,10 @@ export class TerminalController {
 
     if (pathname === TERMINAL_PATHS.approve) {
       if (!this.startAllowed(res, context.sessionId)) return;
-      const id = this.run(context.sessionId, (onProgress) =>
-        this.commands.approve(approvalId, onProgress, { owner: context.owner }),
+      const id = this.run(
+        context.sessionId,
+        (onProgress) => this.commands.approve(approvalId, onProgress, { owner: context.owner }),
+        { owner: context.owner, label: '> (approved)' },
       );
       this.sendJson(res, 202, { id });
       return;
@@ -767,8 +828,18 @@ export class TerminalController {
     this.streams.delete(id);
   }
 
-  private run(sessionId: string, work: (onProgress: ProgressReporter) => Promise<CommandResult>): string {
+  private run(
+    sessionId: string,
+    work: (onProgress: ProgressReporter) => Promise<CommandResult>,
+    record?: { owner: string; label: string },
+  ): string {
     this.prune();
+    const recording = record === undefined ? undefined : this.sessionRecording(sessionId, record.owner);
+    const CRLF = String.fromCharCode(13, 10);
+    const note = (text: string): void => {
+      if (recording !== undefined) this.safely(() => recording.write(text.split(NL).join(CRLF) + CRLF));
+    };
+    if (record !== undefined) note(clean(record.label));
     const stream: Stream = {
       id: randomBytes(18).toString('base64url'),
       sessionId,
@@ -790,7 +861,9 @@ export class TerminalController {
         }
         return;
       }
-      this.push(stream, frame('progress', clean(line, PROGRESS_LINE_BYTES)));
+      const shown = clean(line, PROGRESS_LINE_BYTES);
+      note(shown);
+      this.push(stream, frame('progress', shown));
     };
 
     let pending: Promise<CommandResult>;
@@ -810,6 +883,9 @@ export class TerminalController {
         },
       )
       .then((summary) => {
+        if (summary.output !== undefined && summary.output !== '') note(summary.output);
+        note('[' + summary.status + (summary.exitCode === undefined ? '' : ', exit ' + summary.exitCode) + ']' +
+          (summary.reason !== undefined ? ' ' + summary.reason : summary.message !== undefined ? ' ' + summary.message : ''));
         this.push(stream, frame('result', summary));
         stream.done = true;
         stream.finishedAt = this.now();

@@ -77,7 +77,30 @@ export function redactRuntimeSecrets(text: string): string {
   return out;
 }
 
-function scrubString(value: string): string {
+/**
+ * Where each runtime secret occurs in a text, as [start, end) offsets. The
+ * values themselves never leave this module. Session recordings (Month 16)
+ * use it to avoid cutting a stream in the middle of one.
+ */
+export function runtimeSecretOccurrences(text: string): Array<{ start: number; end: number }> {
+  const found: Array<{ start: number; end: number }> = [];
+  for (const secret of runtimeSecrets) {
+    let at = text.indexOf(secret);
+    while (at !== -1) {
+      found.push({ start: at, end: at + secret.length });
+      at = text.indexOf(secret, at + 1);
+    }
+  }
+  return found;
+}
+
+/** The length of the longest runtime secret, 0 when there is none. */
+export function runtimeSecretMaxLength(): number {
+  return runtimeSecrets.length === 0 ? 0 : (runtimeSecrets[0] ?? '').length;
+}
+
+/** Every string rule: runtime secrets first, then the token patterns. */
+export function scrubString(value: string): string {
   let out = redactRuntimeSecrets(value);
   for (const [pattern, replacement] of SECRET_VALUE_PATTERNS) {
     out = out.replace(pattern, replacement);

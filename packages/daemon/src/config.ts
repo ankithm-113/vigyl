@@ -527,6 +527,34 @@ export const AuditConfigSchema = z
 
 export type AuditConfig = z.infer<typeof AuditConfigSchema>;
 
+/**
+ * Month 16: session recordings (recordings.ts). Off by default: a recording
+ * holds every byte of command output, redacted before it is written.
+ */
+export const RecordingsConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    retention_days: z.number().int().min(1).max(3650).default(30),
+    max_mb: z.number().int().min(1).max(100_000).default(500),
+    /** Also record dashboard terminal sessions (one .cast per browser session). */
+    terminal: z.boolean().default(true),
+  })
+  .strict();
+
+export type RecordingsConfig = z.infer<typeof RecordingsConfigSchema>;
+
+/**
+ * Month 16: team analytics (analytics.ts). minutes_per_heal is the operator's
+ * own assumption for "estimated time saved"; 0 (the default) hides it.
+ */
+export const AnalyticsConfigSchema = z
+  .object({
+    minutes_per_heal: z.number().min(0).max(1440).default(0),
+  })
+  .strict();
+
+export type AnalyticsConfig = z.infer<typeof AnalyticsConfigSchema>;
+
 /** A Kubernetes DNS label: lowercase letters, digits and hyphens, 1-63, no hyphen at either end. */
 const K8S_LABEL = new RegExp('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$');
 
@@ -1365,6 +1393,10 @@ export const VigylConfigSchema = z
       .prefault({}),
 
     audit: AuditConfigSchema.prefault({}),
+
+    /** Month 16: optional, read with defaults (recordings off, time saved hidden). */
+    recordings: RecordingsConfigSchema.optional(),
+    analytics: AnalyticsConfigSchema.optional(),
 
     /** Month 11: optional, so a config written by hand keeps working; read with defaults. */
     kubernetes: KubernetesConfigSchema.optional(),

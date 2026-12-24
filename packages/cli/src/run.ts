@@ -9,7 +9,11 @@ import * as path from 'node:path';
 import chalk from 'chalk';
 import {
   type ApiServer,
+  AuditLog,
   ConfigError,
+  IncidentStore,
+  computeAnalytics,
+  ownerLabel,
   EmailIntake,
   EmailIntakeConfigSchema,
   type DashboardServer,
@@ -190,6 +194,13 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       stateDir: path.join(workspaceRoot, '.vigyl'),
       // Month 16: the workflow editor at /workflows (validated JSON; dry run only).
       ...(config.workflows?.enabled === false ? {} : { workflows: daemon.workflowEditor() }),
+      // Month 16: /recordings and the player, and the terminal's own session
+      // recordings (recordings.terminal), only when recordings.enabled.
+      ...(() => {
+        const recordings = daemon.recordings;
+        if (recordings === undefined) return {};
+        return { recordings, terminalOptions: { recorder: { open: (owner: string) => recordings.beginTerminal(owner) } } };
+      })(),
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),
@@ -231,6 +242,16 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
           onCall,
           webhooks: () => hooks.list(),
           approvals: () => daemon.stats,
+          // Month 16: analytics from the audit log and incidents, read on each request.
+          analytics: () =>
+            computeAnalytics({
+              audit: new AuditLog({ stateDir }).entries(),
+              incidents: new IncidentStore({ stateDir }).list(),
+              now: Date.now(),
+              minutesPerHeal: config.analytics?.minutes_per_heal ?? 0,
+              label: (owner) =>
+                ownerLabel(owner, { devices: listDevices(workspaceRoot), members: team.members(), webhooks: hooks.list() }),
+            }),
         };
       })(),
     });
