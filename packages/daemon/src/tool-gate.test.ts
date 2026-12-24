@@ -38,6 +38,14 @@ const WRITES = [
   'k8s_patch_limits',
   'k8s_apply',
   'k8s_delete_pod',
+  // Month 12: CI writes.
+  'gitlab_retry_pipeline',
+  'gitlab_retry_job',
+  'gitlab_create_mr_note',
+  'jenkins_trigger_build',
+  'circleci_rerun_failed',
+  'azdo_run_pipeline',
+  'azdo_create_work_item',
 ];
 
 const READS = [

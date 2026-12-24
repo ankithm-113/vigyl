@@ -740,6 +740,13 @@ The daemon always requires approval for `vercel_redeploy`, `railway_deploy`,
 `pd_acknowledge_incident`, `pd_resolve_incident`, `pd_create_incident`,
 `grafana_create_annotation` and `grafana_silence_alert`, even if a server claims
 they are read-only.
+`pd_acknowledge_incident`, `pd_resolve_incident` and `pd_create_incident`, even if
+a server claims they are read-only.
+The CI servers' write tools are on the same list: `gitlab_retry_pipeline`,
+`gitlab_retry_job`, `gitlab_create_mr_note`, `jenkins_trigger_build`,
+`circleci_rerun_failed`, `azdo_run_pipeline` and `azdo_create_work_item`. Their
+setup is in [MCP-GITLAB.md](MCP-GITLAB.md), [MCP-JENKINS.md](MCP-JENKINS.md),
+[MCP-CIRCLECI.md](MCP-CIRCLECI.md) and [MCP-AZURE-DEVOPS.md](MCP-AZURE-DEVOPS.md).
 Other tools that declare themselves destructive or do not declare themselves
 read-only also require approval. These integrations do not take action merely
 by being configured.

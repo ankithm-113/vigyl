@@ -134,6 +134,14 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'do_snapshot', 'do_reboot', 'do_power_on', 'do_power_off', 'do_resize',
   'hz_create_snapshot', 'hz_reboot', 'hz_poweron', 'hz_poweroff', 'hz_rebuild',
   'sentry_resolve_issue', 'sentry_ignore_issue',
+  // Month 12: CI writes. A retry or a triggered build runs code; a note or work item speaks for the team.
+  'gitlab_retry_pipeline',
+  'gitlab_retry_job',
+  'gitlab_create_mr_note',
+  'jenkins_trigger_build',
+  'circleci_rerun_failed',
+  'azdo_run_pipeline',
+  'azdo_create_work_item',
 ]);
 
 export interface ToolGateVerdict {

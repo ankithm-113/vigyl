@@ -28,7 +28,11 @@
     "vigyl-mcp-hetzner": "dist/hetzner/index.js",
     "vigyl-mcp-sentry": "dist/sentry/index.js",
     "vigyl-mcp-newrelic": "dist/newrelic/index.js",
-    "vigyl-mcp-betterstack": "dist/betterstack/index.js"
+    "vigyl-mcp-betterstack": "dist/betterstack/index.js",
+    "vigyl-mcp-gitlab": "dist/gitlab/index.js",
+    "vigyl-mcp-jenkins": "dist/jenkins/index.js",
+    "vigyl-mcp-circleci": "dist/circleci/index.js",
+    "vigyl-mcp-azure-devops": "dist/azure-devops/index.js"
   },
   "files": [
     "dist",

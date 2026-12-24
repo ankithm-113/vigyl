@@ -57,6 +57,11 @@ What works today:
   [Cloudflare](docs/integrations/CLOUDFLARE.md), [DigitalOcean](docs/integrations/DIGITALOCEAN.md),
   [Hetzner](docs/integrations/HETZNER.md), [Sentry](docs/integrations/SENTRY.md),
   [New Relic](docs/integrations/NEWRELIC.md) and [Better Stack](docs/integrations/BETTERSTACK.md).
+- **CI servers:** GitLab, Jenkins, CircleCI and Azure DevOps: pipelines, the
+  last lines of job logs (fenced as untrusted data), and approved retries, builds
+  and comments. Not yet tested with real accounts. Setup and least-privilege
+  tokens: [GitLab](docs/MCP-GITLAB.md), [Jenkins](docs/MCP-JENKINS.md),
+  [CircleCI](docs/MCP-CIRCLECI.md), [Azure DevOps](docs/MCP-AZURE-DEVOPS.md).
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,
