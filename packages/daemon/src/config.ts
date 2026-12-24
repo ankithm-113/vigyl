@@ -629,6 +629,24 @@ export const VigylConfigSchema = z
       .strict()
       .prefault({}),
 
+    /**
+     * The public REST API (Month 9): /v1/commands, /v1/status, /v1/metrics for
+     * CI pipelines and scripts, with API keys from `vigyl api-key create`
+     * (stored hashed in .vigyl/api-keys.json). Off by default, its own
+     * listener on 8475 (8474 is the webhooks'), loopback unless set otherwise:
+     * expose it through a TLS reverse proxy, never as plain HTTP.
+     */
+    api: z
+      .object({
+        enabled: z.boolean().default(false),
+        host: z.string().min(1).default('127.0.0.1'),
+        port: z.number().int().min(1).max(65535).default(8475),
+        /** Accepted requests per key per minute. */
+        requests_per_minute: z.number().int().min(1).max(10_000).default(60),
+      })
+      .strict()
+      .prefault({}),
+
     analyze: AnalyzeConfigSchema.prefault({}),
 
     escalation: EscalationConfigSchema.prefault({}),

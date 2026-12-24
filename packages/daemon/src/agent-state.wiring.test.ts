@@ -162,6 +162,7 @@ function makeConfig(): VigylConfig {
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
     dashboard: { enabled: false, port: 8473, terminal: false },
     webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
+    api: { enabled: false, host: '127.0.0.1', port: 8475, requests_per_minute: 60 },
     analyze: { paths: [], watch: { enabled: false, files: [], max_alerts_per_minute: 3 } },
     escalation: { pagerduty: { enabled: false, max_per_hour: 10, routing_key: '' } },
     metrics: { datadog: { enabled: true, cache_seconds: 60, queries: [{ name: 'CPU', query: 'avg:system.cpu.user{*}', unit: '%', lower_is_worse: false }] } },

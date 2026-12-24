@@ -8,6 +8,7 @@
 import * as path from 'node:path';
 import chalk from 'chalk';
 import {
+  type ApiServer,
   ConfigError,
   type DashboardServer,
   OnCallStore,
@@ -25,6 +26,7 @@ import {
   selfHealNotice,
   setupDashboardSaml,
   slackOptionsFromConfig,
+  startApiServer,
   startDashboard,
   startWebhookServer,
 } from '@vigylx/daemon';
@@ -209,6 +211,40 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     }
   }
 
+  // The REST API (Month 9): off unless api.enabled. Requests run through
+  // handleCommand as api:<keyId>; a key can never approve, so anything that
+  // needs approval goes to the owner's private Telegram chats, which are the
+  // approval's delegates and get the usual buttons.
+  let api: ApiServer | undefined;
+  if (config.api.enabled) {
+    api = await startApiServer({
+      host: config.api.host,
+      port: config.api.port,
+      requestsPerMinute: config.api.requests_per_minute,
+      workspaceRoot: config.workspace_root,
+      daemon: {
+        handleCommand: (text, onProgress, options) => daemon.handleCommand(text, onProgress, options),
+      },
+      status: () => {
+        const status = daemon.status;
+        return {
+          version: status.version,
+          ...(status.startedAt === undefined ? {} : { startedAt: status.startedAt }),
+          busy: status.busy,
+          pendingApprovals: status.pendingApprovals,
+          plan: daemon.billingStatus().plan,
+          agents: daemon.agentState.state,
+        };
+      },
+      metrics: () => daemon.metrics(),
+      approvers: () => bot.approverChatIds().map((owner) => ({ owner })),
+      requestApproval: (result, requestedBy) => bot.requestApproval(result, requestedBy),
+    });
+    if (api === undefined) {
+      console.error(chalk.yellow(`⚠ API server did not start on ${config.api.host}:${config.api.port} (see the log).`));
+    }
+  }
+
   // The detached child writes its own record: `vigyl start` writes one for the
   // child pid it spawned, but in foreground mode nobody else knows we exist.
   writePidRecord(
@@ -234,6 +270,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         if (dashboard) await dashboard.stop();
         if (slack) await slack.stop();
         if (webhooks) await webhooks.stop();
+        if (api) await api.stop();
         await daemon.stop();
       } catch (err) {
         logger.warn('Error during shutdown', {
@@ -276,6 +313,9 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   }
   if (webhooks) {
     console.log(chalk.gray(`  Webhooks: http://${config.webhooks.host}:${config.webhooks.port}/webhook/<id> (vigyl webhook list)`));
+  }
+  if (api) {
+    console.log(chalk.gray(`  API: http://${config.api.host}:${config.api.port}/v1 (vigyl api status)`));
   }
   if (slack) {
     console.log(chalk.gray(`  Slack: connected (${config.slack.allowed_user_ids.length} allowed member(s))`));

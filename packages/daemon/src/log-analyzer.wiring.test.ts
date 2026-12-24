@@ -52,6 +52,7 @@ function config(workspace: string, extra: Partial<VigylConfig> = {}): VigylConfi
     ws: { enabled: true, port: 0, host: '127.0.0.1' },
     dashboard: { enabled: false, port: 8473, terminal: false },
     webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
+    api: { enabled: false, host: '127.0.0.1', port: 8475, requests_per_minute: 60 },
     analyze: { paths: [], watch: { enabled: false, files: [], max_alerts_per_minute: 3 } },
     slack: { enabled: false, bot_token: '', app_token: '', allowed_user_ids: [], allowed_channel_ids: [], team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '' },
     hitl: { require_for: ['production'], timeout_seconds: 300 },

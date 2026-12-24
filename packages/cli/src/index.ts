@@ -440,6 +440,52 @@ auditCommand
     finish(auditExport(flags));
   });
 
+// `vigyl api-key ...` and `vigyl api status` — keys for the REST API (Month 9).
+// A key is shown once by create; only its hash is stored. Keys never approve.
+const apiKey = program
+  .command('api-key')
+  .description('Manage REST API keys for CI pipelines and scripts (the key is shown once)');
+
+apiKey
+  .command('create')
+  .description('Create an API key with the scopes given (commands:run, commands:read, status:read, metrics:read)')
+  .argument('<name>', 'a name to recognise it by, e.g. "github actions"')
+  .option('--scope <scope>', 'a scope to grant (repeat for more)', (value: string, all: string[]) => [...all, value], [] as string[])
+  .option('--expires <days>', 'stop working after this many days (default: never)')
+  .action(async (name: string, flags: { scope?: string[]; expires?: string }) => {
+    const { apiKeyCreate } = await import('./commands/api');
+    finish(apiKeyCreate(name, flags));
+  });
+
+apiKey
+  .command('list')
+  .description('Show API keys: id, name, scopes, created, last used, expiry (never the keys)')
+  .action(async () => {
+    const { apiKeyList } = await import('./commands/api');
+    finish(apiKeyList());
+  });
+
+apiKey
+  .command('revoke')
+  .description('Revoke an API key; requests with it get 401 from then on')
+  .argument('<id>', 'the id from vigyl api-key list')
+  .action(async (id: string) => {
+    const { apiKeyRevoke } = await import('./commands/api');
+    finish(apiKeyRevoke(id));
+  });
+
+const api = program
+  .command('api')
+  .description('The REST API server (api block in vigyl.config.json)');
+
+api
+  .command('status')
+  .description('Show whether the API is on, where it listens, its rate limit and how many keys exist')
+  .action(async () => {
+    const { apiStatus } = await import('./commands/api');
+    finish(apiStatus());
+  });
+
 // `vigyl saml ...` — SAML sign-in for the local dashboard (Enterprise). Writes
 // only the config's saml block; never takes a licence key.
 const saml = program

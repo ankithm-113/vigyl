@@ -125,6 +125,7 @@ vigyl start
 | `vigyl oncall list\|add\|remove` | The on-call schedule: who may also approve teammates' requests during their shift |
 | `vigyl slack connect\|status\|disconnect` | Set up Slack: tokens to `.env`, only allow-listed members can command |
 | `vigyl webhook create` / `list` / `delete` / `enable` / `disable` / `allow-destructive` | Signed incoming webhooks for Zapier, n8n or Make (off until `webhooks.enabled`) |
+| `vigyl api-key create` / `list` / `revoke`, `vigyl api status` | REST API keys for CI and scripts; keys never approve (off until `api.enabled`; [docs/API.md](docs/API.md)) |
 
 `vigyl doctor` is the fastest way to find out why something is not working.
 
