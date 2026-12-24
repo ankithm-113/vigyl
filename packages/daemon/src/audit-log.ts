@@ -52,6 +52,8 @@ export const AUDIT_EVENT_TYPES = [
   'daemon_stopped',
   // Month 12: every step of a CI heal (ci-heal.ts); detail.step says which.
   'ci_heal',
+  // Month 13: one entry per runbook step, run or stopped (runbooks.ts).
+  'runbook_step',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

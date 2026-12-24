@@ -162,6 +162,8 @@ vigyl start
 | `vigyl license status\|activate` | Plan, usage and licence keys |
 | `vigyl agent create\|list\|show\|validate\|run\|remove` | Custom agents: your prompt plus the MCP tools it may use, called with `/agent <name> <request>`; tool calls still need the usual approvals ([docs/AGENTS.md](docs/AGENTS.md)) |
 | `vigyl audit verify\|list\|export` | The tamper-evident audit log: who ran, approved, added or signed in ([docs/AUDIT.md](docs/AUDIT.md)) |
+| `vigyl runbook list\|show\|validate\|run` | Runbooks: your fix-it steps as Markdown, `/runbook run <id>` from any channel; every write step asks first ([docs/RUNBOOKS.md](docs/RUNBOOKS.md)) |
+| `vigyl catalog list\|show\|graph\|impact\|validate` | Service catalog: owners, tiers, dependencies; feeds alert triage, SEV1-SEV4 ([docs/CATALOG.md](docs/CATALOG.md)) |
 | `vigyl oncall list\|add\|remove` | The on-call schedule: who may also approve teammates' requests during their shift |
 | `vigyl slack connect\|status\|disconnect` | Set up Slack: tokens to `.env`, only allow-listed members can command |
 | `vigyl webhook create` / `list` / `delete` / `enable` / `disable` / `allow-destructive` | Signed incoming webhooks for Zapier, n8n or Make (off until `webhooks.enabled`) |

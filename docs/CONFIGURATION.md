@@ -167,6 +167,17 @@ variables always beat `.env`.
     }
   },
 
+  // Month 13. Both blocks are optional; these are the defaults.
+  "runbooks": {
+    "suggest": true                   // an alert matching a runbook's triggers offers a Run button (never runs it)
+  },
+
+  "triage": {
+    "work_hours_start": 8,            // local hour, 0-23
+    "work_hours_end": 20,             // local hour, 1-24, after the start
+    "weekends_off": true              // Saturday and Sunday are outside working hours
+  },
+
   "daemon": {
     "log_level": "info",              // debug | info | warn | error
     "log_retention_days": 7
@@ -297,6 +308,15 @@ Always on. See [AUDIT.md](AUDIT.md) for what is recorded, the entry format,
 `vigyl audit verify|list|export` and the limits of the hash chain.
 `audit.retention_days` (default 365) deletes whole month files whose last day is
 older than that, when the daemon starts; the newest file is never deleted.
+
+## Runbooks, catalog and triage
+
+Runbooks live in `<workspace>/.vigyl/runbooks/*.md` and the service catalog in
+`<workspace>/.vigyl/catalog.json`; see [RUNBOOKS.md](RUNBOOKS.md) and
+[CATALOG.md](CATALOG.md). `runbooks.suggest: false` stops alerts offering runbooks;
+it changes nothing else. `triage` only sets working hours: outside them a SEV3
+alert is marked as able to wait. SEV1 and SEV2 are always "act now". Every write
+or destructive runbook step asks a person whatever is set here.
 
 ## Environment variables
 

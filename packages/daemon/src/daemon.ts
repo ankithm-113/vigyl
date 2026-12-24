@@ -79,6 +79,9 @@ import {
   type RegressionNotice,
 } from './deploy-watch';
 import { probeServices } from './health';
+import { parseRunbookCommand, type RunbookRequest } from './runbooks';
+import { RunbookService, alertTriageText, type AlertAssessment, type RunbookSuggestion } from './runbook-service';
+import { formatTriage } from './triage';
 
 export const DAEMON_VERSION = '1.1.0';
 
@@ -328,6 +331,9 @@ export class VigylDaemon {
    * both invites exactly that mistake.
    */
   private readonly toolApprovals: ApprovalStore<McpToolCall>;
+  /** Month 13: runbooks (their own approval store), catalog and triage. */
+  private readonly runbooks: RunbookService;
+  private onRunbookSuggestion: ((chatIds: readonly number[], suggestions: readonly RunbookSuggestion[]) => void) | undefined;
   private readonly mcp: McpHub;
   /** CI failure self-heal (Month 12): its approvals are its own, claimed through approve()/deny(). */
   private readonly ciHealer: CiHealer;
@@ -459,7 +465,24 @@ export class VigylDaemon {
       ...(config.monitor.anomaly === undefined ? {} : { anomaly: config.monitor.anomaly }),
       stateDir: path.join(config.workspace_root, '.vigyl'),
       // Indirection so the bot can register a sender after construction.
-      notify: (chatIds, alerts) => this.onHealthAlert?.(chatIds, alerts),
+      notify: (chatIds, alerts) => this.onHealthAlert?.(chatIds, alerts.map((alert) => this.withTriage(alert))),
+    });
+    this.runbooks = new RunbookService({
+      workspaceRoot: this.security.workspaceRoot,
+      timeoutSeconds: config.hitl.timeout_seconds,
+      triggers: () => this.config.hitl.require_for,
+      security: this.security,
+      findTool: (name) => this.mcp.findTool(name),
+      callTool: (call) => this.runTool(call),
+      // The Executor, not the self-heal loop: a runbook step is never patched and retried.
+      runShell: async (command) => {
+        const result = await this.executor.execute(command);
+        return { exitCode: result.exitCode, output: result.cleanOutput };
+      },
+      ...(config.runbooks === undefined ? {} : { suggest: config.runbooks.suggest }),
+      ...(config.triage === undefined
+        ? {}
+        : { hours: { start: config.triage.work_hours_start, end: config.triage.work_hours_end, weekendsOff: config.triage.weekends_off } }),
     });
     this.llm = parts.llm ?? createProvider(resolveLlm(config));
     // Only the config file and .env turn this on; no remote request reaches it.
@@ -570,7 +593,7 @@ export class VigylDaemon {
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
     this.k8sTimer = undefined;
     this.playbooks.clear();
-    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear();
+    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear();
     await this.mcp.close();
     this.sessions.clearAll();
     // Nothing is running any more; the done flash timer must not outlive stop.
@@ -588,7 +611,7 @@ export class VigylDaemon {
       version: DAEMON_VERSION,
       workspaceRoot: this.security.workspaceRoot,
       model: resolveLlm(this.config).model,
-      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount,
+      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size,
       mcpServers: this.mcp.connectedServers,
       mcpTools: this.mcp.getToolManifest().map((tool) => tool.name),
       ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
@@ -683,6 +706,10 @@ export class VigylDaemon {
       if (ciResult.status === 'approval_required') this.counts.approvalsRequested += 1;
       return ciResult;
     }
+
+    // Month 13: "/runbook run <id>" (runbook-service.ts). Its write steps take an approval each.
+    const runbookRequest = parseRunbookCommand(userMessage);
+    if (runbookRequest !== undefined) return this.runRunbookCommand(runbookRequest, userMessage, onProgress, options);
 
     // Charge only accepted new requests, before either the tool router or
     // supervisor can call a model. Approval callbacks do not pass this gate.
@@ -962,6 +989,23 @@ export class VigylDaemon {
     await this.deployWatch.tick();
   }
 
+  private async runRunbookCommand(
+    request: RunbookRequest,
+    userMessage: string,
+    onProgress: ProgressReporter,
+    options: HandleOptions,
+  ): Promise<CommandResult> {
+    const result = await this.runbooks.handle(request, {
+      ...(options.owner === undefined ? {} : { owner: options.owner }),
+      ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
+      onProgress,
+      charge: () => this.billing.recordCommand(),
+    });
+    if (result.status === 'approval_required') this.counts.approvalsRequested += 1;
+    else this.remember(options.owner, userMessage, result);
+    return result;
+  }
+
   /** Call a tool that has already been allowed. */
   private async runTool(call: McpToolCall): Promise<ToolCallResult> {
     this.counts.toolCalls += 1;
@@ -1078,12 +1122,23 @@ export class VigylDaemon {
       return toolResult;
     }
 
+    // Month 13: a runbook step's approval, from its own store.
+    const runbookClaim = this.runbooks.approvals.claim(approvalId, options.owner);
+    if (runbookClaim.ok) {
+      this.counts.approvalsGranted += 1;
+      const result = await this.runbooks.resume(runbookClaim.approval, options.owner, onProgress);
+      if (result.status === 'approval_required') this.counts.approvalsRequested += 1;
+      else this.remember(options.owner, '/runbook run ' + runbookClaim.approval.subject.runbook.id, result);
+      return result;
+    }
+
     const claim = this.approvals.claim(approvalId, options.owner);
     if (!claim.ok) {
       // Report the command store's failure: the tool store returning 'unknown'
       // for a command id is noise, but a genuinely expired tool token must
       // still say "expired", so a non-unknown tool failure wins.
-      const failure = toolClaim.failure === 'unknown' ? claim.failure : toolClaim.failure;
+      const other = toolClaim.failure !== 'unknown' ? toolClaim.failure : runbookClaim.failure;
+      const failure = other === 'unknown' ? claim.failure : other;
       auditApproval(this.auditState, 'approval_granted', options.owner, approvalId, 'denied', { failure });
       return { status: 'rejected', reason: explainClaimFailure(failure) };
     }
@@ -1105,9 +1160,10 @@ export class VigylDaemon {
     const deniedTool = this.toolApprovals.deny(approvalId, options.owner);
     if (deniedTool) this.playbooks.denied(approvalId);
     const deniedCommand = this.approvals.deny(approvalId, options.owner);
-    if (deniedTool || deniedCommand) this.counts.approvalsDenied += 1;
-    if (deniedTool || deniedCommand) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
-    return deniedTool || deniedCommand;
+    const deniedRunbook = this.runbooks.deny(approvalId, options.owner);
+    if (deniedTool || deniedCommand || deniedRunbook) this.counts.approvalsDenied += 1;
+    if (deniedTool || deniedCommand || deniedRunbook) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
+    return deniedTool || deniedCommand || deniedRunbook;
   }
 
   /** Where heals started by a CI webhook ask for approval (run.ts: the Telegram bot's private chats). */
@@ -1346,23 +1402,83 @@ export class VigylDaemon {
 
   /** Health alerts the throttle let through, for the app; Telegram is unchanged. */
   private publishHealthAlerts(due: readonly HealthAlert[]): void {
-    for (const alert of due) this.alerts.publish(healthAlertInput(alert));
+    const suggestions: RunbookSuggestion[] = [];
+    for (const alert of due) {
+      const input = healthAlertInput(alert);
+      const assessment = this.assessHealthAlert(alert);
+      suggestions.push(...assessment.suggestions);
+      this.alerts.publish(withTriageText(input, assessment));
+    }
+    this.suggestRunbooks(suggestions);
+  }
+
+  /** Month 13: triage and runbook matches for a health alert, once per alert. */
+  private assessHealthAlert(alert: HealthAlert): AlertAssessment {
+    const input = healthAlertInput(alert);
+    const metric = String(alert.metric);
+    return this.runbooks.assessAlert(alert, {
+      level: input.level,
+      title: input.title,
+      text: input.text,
+      key: 'health:' + metric,
+      ...(metric.startsWith('service:') ? { service: metric.slice('service:'.length) } : {}),
+    });
+  }
+
+  /** The Telegram alert line with its severity. */
+  private withTriage(alert: HealthAlert): HealthAlert {
+    return { ...alert, message: alert.message + ' [' + formatTriage(this.assessHealthAlert(alert).triage) + ']' };
+  }
+
+  /** One suggestion message per batch, to the chats that sent /monitor on. Nothing is run. */
+  private suggestRunbooks(suggestions: readonly RunbookSuggestion[]): void {
+    const unique = suggestions.filter((s, i) => suggestions.findIndex((t) => t.id === s.id) === i).slice(0, 3);
+    if (unique.length === 0) return;
+    const chatIds = this.monitor.subscribedChatIds;
+    if (chatIds.length === 0) return;
+    try {
+      this.onRunbookSuggestion?.(chatIds, unique);
+    } catch (err) {
+      logger.warn('Runbook suggestion failed', { reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  /** Register where runbook suggestions go (the Telegram bot's Run buttons). */
+  onRunbookSuggestions(handler: (chatIds: readonly number[], suggestions: readonly RunbookSuggestion[]) => void): void {
+    this.onRunbookSuggestion = handler;
   }
 
   /** Log alerts go where health alerts go: the chats that sent /monitor on, and the app. */
   private deliverLogAlerts(alerts: readonly LogAlert[]): void {
     const files = this.config.analyze?.watch?.files ?? [];
+    const suggestions: RunbookSuggestion[] = [];
+    const assessments = new Map<LogAlert, AlertAssessment>();
     for (const alert of alerts) {
       const file = files.find((f) => f.path === alert.path && f.name === alert.name);
-      this.alerts.publish(logAlertInput(alert, file?.level === 'warning' ? 'warning' : 'error'));
+      const input = logAlertInput(alert, file?.level === 'warning' ? 'warning' : 'error');
+      const assessment = this.runbooks.assessAlert(alert, {
+        level: input.level,
+        title: input.title,
+        text: input.text,
+        service: alert.name,
+        key: 'log:' + alert.name,
+      });
+      assessments.set(alert, assessment);
+      suggestions.push(...assessment.suggestions);
+      this.alerts.publish(withTriageText(input, assessment));
     }
     const chatIds = this.monitor.subscribedChatIds;
     if (chatIds.length > 0) {
       this.onHealthAlert?.(
         chatIds,
-        alerts.map((alert) => ({ metric: `log:${alert.name}`, message: alert.message })),
+        alerts.map((alert) => {
+          const assessment = assessments.get(alert);
+          const triage = assessment === undefined ? '' : ' [' + formatTriage(assessment.triage) + ']';
+          return { metric: `log:${alert.name}`, message: alert.message + triage };
+        }),
       );
     }
+    this.suggestRunbooks(suggestions);
     for (const alert of alerts) {
       for (const listener of [...this.logAlertListeners]) {
         try {
@@ -1536,6 +1652,14 @@ export class VigylDaemon {
     }
   }
 
+}
+
+/**
+ * Month 13: triage first in the text, so the app's banner shows the severity,
+ * then any runbook suggestion, then the alert. The title is left as it was.
+ */
+function withTriageText<T extends { title: string; text: string }>(input: T, assessment: AlertAssessment): T {
+  return { ...input, text: alertTriageText(assessment) + String.fromCharCode(10) + input.text };
 }
 
 /**
