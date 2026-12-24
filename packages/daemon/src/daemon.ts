@@ -108,6 +108,7 @@ import { IncidentService, isIncidentCommand, runIncidentCommand } from './incide
 import { SECRETS_GATE_TOOLS, SecretsGate, SecretsGateConfigSchema, blockReason, findingsMessage, type GateVerdict } from './secrets-gate';
 import { CertWatchConfigSchema, CertWatcher, RENEW_COMMAND, certWatchPath, type ExpiryAlert } from './cert-watch';
 import { BackupVerifier, BackupVerifyConfigSchema, backupVerifyPath, formatBackupRun, type BackupRun } from './backup-verify';
+import { configureDataMask } from './data-mask';
 import {
   EMPTY_POLICY,
   PolicyCache,
@@ -582,6 +583,7 @@ export class VigylDaemon {
         ? {}
         : { hours: { start: config.triage.work_hours_start, end: config.triage.work_hours_end, weekendsOff: config.triage.weekends_off } }),
     });
+    configureDataMask(config.data_mask);
     this.llm = parts.llm ?? createProvider(resolveLlm(config));
     // Month 13. A config built by hand (tests, embedders) may lack the sections.
     this.incidents = new IncidentService({

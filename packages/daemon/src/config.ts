@@ -18,6 +18,7 @@ import { LOG_LEVELS, logger, setLogLevel } from './logger';
 import { SecretsGateConfigSchema } from './secrets-gate';
 import { CertWatchConfigSchema } from './cert-watch';
 import { BackupVerifyConfigSchema } from './backup-verify';
+import { DataMaskConfigSchema } from './data-mask';
 import { vaultRefError } from './vault-refs';
 
 /**
@@ -1383,6 +1384,8 @@ export const VigylConfigSchema = z
     secrets_gate: SecretsGateConfigSchema.optional(),
     cert_watch: CertWatchConfigSchema.optional(),
     backup_verify: BackupVerifyConfigSchema.optional(),
+    /** Part 2 feature 84: masking personal data in tool results, alerts and prompts (on by default). */
+    data_mask: DataMaskConfigSchema.optional(),
 
     daemon: z
       .object({

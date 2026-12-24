@@ -10,6 +10,7 @@
  */
 import { randomBytes } from 'node:crypto';
 
+import { maskText } from './data-mask';
 import { redactSecrets } from './logger';
 import type { HealthAlert } from './health';
 import type { LogAlert } from './log-watcher';
@@ -68,7 +69,7 @@ const ELLIPSIS = String.fromCharCode(0x2026);
  * range go, so an ANSI escape from a log line cannot reach the phone.
  */
 export function cleanAlertString(value: string, limit: number, keepNewlines: boolean): string {
-  const redacted = String(redactSecrets(value));
+  const redacted = maskText(String(redactSecrets(value)));
   let out = '';
   for (const char of redacted) {
     const code = char.codePointAt(0) ?? 0;

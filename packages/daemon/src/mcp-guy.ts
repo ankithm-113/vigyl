@@ -18,6 +18,7 @@
 import { logger } from './logger';
 import type { AgentStateReporter } from './agent-state';
 import { resolveVaultEnv, scrubResolvedSecrets } from './vault-refs';
+import { maskToolResult } from './data-mask';
 
 /** A server the daemon should spawn and talk to. */
 export interface McpServerConfig {
@@ -400,7 +401,8 @@ export class McpHub {
     });
 
     // A server that echoes a vault-resolved secret must not hand it to the model (Month 15).
-    const scrubbed = scrubResolvedSecrets(result);
+    // Part 2 feature 84: personal data is masked here, once, for the model, the app and every chat.
+    const scrubbed = maskToolResult(scrubResolvedSecrets(result));
     return this.pluginServers.has(tool.serverId) ? fencePluginResult(tool.serverId, name, scrubbed) : scrubbed;
   }
 

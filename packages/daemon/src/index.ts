@@ -455,6 +455,17 @@ export {
 } from './backup-verify';
 
 export {
+  DataMaskConfigSchema,
+  DataMasker,
+  UNMASKED_SCHEMAS,
+  configureDataMask,
+  luhn,
+  maskText,
+  maskToolResult,
+  type DataMaskConfig,
+} from './data-mask';
+
+export {
   HARD_MAX_RETRIES,
   SelfHealingLoop,
   type AppliedPatch,
