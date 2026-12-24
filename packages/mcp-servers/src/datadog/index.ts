@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { asUntrustedData, capSize, dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 
@@ -276,12 +277,24 @@ function isMuted(m: Monitor): boolean {
     m.matching_downtimes.some((d) => d && typeof d === 'object' && (d as { active?: unknown }).active === true);
 }
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  datadog_query_metrics: 'read',
+  datadog_list_monitors: 'read',
+  datadog_list_incidents: 'read',
+  datadog_post_event: 'destructive',
+  datadog_mute_monitor: 'destructive',  // a mute silences alerting
+};
+
 export function registerDatadogTools(
   server: McpServer,
   api: DatadogApi,
   now: () => number = () => Math.floor(Date.now() / 1000),
 ): void {
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
 
   registerTool(
     'datadog_query_metrics',
@@ -290,7 +303,6 @@ export function registerDatadogTools(
       description: 'Run a metric query over a window of at most 7 days (unix seconds). ' +
         'Returns each series with its latest points, ' + MAX_POINTS + ' points at most in total.',
       inputSchema: metricsSchema.shape,
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = metricsSchema.safeParse(raw);
@@ -337,7 +349,6 @@ export function registerDatadogTools(
       description: 'List monitors, optionally by overall state (Alert, Warn, No Data, OK) or name (default 20, max 50). ' +
         'A state filter looks at the first ' + STATUS_SCAN + ' monitors; add a name to narrow larger accounts.',
       inputSchema: monitorsSchema.shape,
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = monitorsSchema.safeParse(raw);
@@ -374,7 +385,6 @@ export function registerDatadogTools(
       description: 'List recent incidents, newest first, optionally by state (default 20, max 50). ' +
         'Needs an application key with the incident_read permission.',
       inputSchema: incidentsSchema.shape,
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = incidentsSchema.safeParse(raw);
@@ -417,7 +427,6 @@ export function registerDatadogTools(
       title: 'Post a Datadog event',
       description: 'Post an event to the Datadog event stream, always tagged source:vigyl. Requires approval.',
       inputSchema: eventSchema.shape,
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = eventSchema.safeParse(raw);
@@ -449,7 +458,6 @@ export function registerDatadogTools(
       title: 'Mute a Datadog monitor',
       description: 'Mute a whole monitor for 1 to 10080 minutes (7 days); it unmutes itself. Never indefinite. Requires approval.',
       inputSchema: muteSchema.shape,
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = muteSchema.safeParse(raw);

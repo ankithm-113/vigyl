@@ -20,6 +20,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 import {
   DEFAULT_ROWS,
   MAX_ROWS,
@@ -97,8 +98,18 @@ export async function runReadOnly(
   }
 }
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  db_query: 'read',
+  db_health: 'read',
+  db_schema: 'read',
+};
+
 export function registerDatabaseTools(server: McpServer, pool: DatabasePool): void {
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
 
   registerTool(
     'db_query',
@@ -119,7 +130,6 @@ export function registerDatabaseTools(server: McpServer, pool: DatabasePool): vo
           .optional()
           .describe(`Maximum rows to return (default ${DEFAULT_ROWS}, max ${MAX_ROWS}).`),
       },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const args = raw as { sql: string; params?: unknown[]; limit?: number };
@@ -153,7 +163,6 @@ export function registerDatabaseTools(server: McpServer, pool: DatabasePool): vo
       title: 'Check the database connection',
       description: 'Round-trip latency and connection pool state.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
     },
     async (): Promise<ToolResult> => {
       const started = Date.now();
@@ -191,7 +200,6 @@ export function registerDatabaseTools(server: McpServer, pool: DatabasePool): vo
         table: z.string().describe('Table name, without the schema.'),
         schema: z.string().optional().describe('Schema name, default public.'),
       },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const args = raw as { table: string; schema?: string };

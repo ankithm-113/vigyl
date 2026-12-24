@@ -13,6 +13,7 @@ import {
 } from '@aws-sdk/client-cloudwatch-logs';
 
 import { dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 type RegisterTool = (
@@ -108,8 +109,19 @@ function failure(error: unknown): ToolResult {
   return errorResult(typeof name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,99}$/.test(name) ? name : 'AWS request failed.');
 }
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  cloudwatch_alarms: 'read',
+  cloudwatch_metric: 'read',
+  cloudwatch_logs: 'read',
+  cloudwatch_log_groups: 'read',
+};
+
 export function registerAwsTools(server: McpServer, clients: AwsClients): void {
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
 
   registerTool(
     'cloudwatch_alarms',
@@ -117,7 +129,6 @@ export function registerAwsTools(server: McpServer, clients: AwsClients): void {
       title: 'List CloudWatch alarms',
       description: 'Read metric and composite alarms, optionally filtered by state (default 20, max 50).',
       inputSchema: alarmsSchema.shape,
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = alarmsSchema.safeParse(raw);
@@ -153,7 +164,6 @@ export function registerAwsTools(server: McpServer, clients: AwsClients): void {
       title: 'Get CloudWatch metric statistics',
       description: 'Read a metric over the last 5 to 10080 minutes (default 60), with about 20 data points.',
       inputSchema: metricSchema.shape,
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = metricSchema.safeParse(raw);
@@ -193,7 +203,6 @@ export function registerAwsTools(server: McpServer, clients: AwsClients): void {
       title: 'Search recent CloudWatch logs',
       description: 'Read one page of recent log events (default 30 minutes, 20 events, max 100 events).',
       inputSchema: logsSchema.shape,
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = logsSchema.safeParse(raw);
@@ -224,7 +233,6 @@ export function registerAwsTools(server: McpServer, clients: AwsClients): void {
       title: 'List CloudWatch log groups',
       description: 'Read log group metadata, optionally filtered by name prefix (default 20, max 50).',
       inputSchema: groupsSchema.shape,
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const parsed = groupsSchema.safeParse(raw);

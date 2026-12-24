@@ -14,6 +14,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 import { loadServiceAccount } from './credentials';
 import {
   DEFAULT_LIMIT,
@@ -147,9 +148,19 @@ type RegisterTool = (
   handler: (args: never) => Promise<ToolResult>,
 ) => void;
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  firestore_query: 'read',
+  auth_user_count: 'read',
+  auth_users_today: 'read',
+};
+
 export function registerFirebaseTools(server: McpServer, handles: FirebaseHandles): void {
   const { db, auth, projectId } = handles;
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
 
   registerTool(
     'firestore_query',
@@ -159,7 +170,6 @@ export function registerFirebaseTools(server: McpServer, handles: FirebaseHandle
         'Read documents from a Firestore collection, newest first if an orderBy ' +
         'is given. Read-only. Returns at most ' + MAX_LIMIT + ' documents.',
       inputSchema: FIRESTORE_QUERY_SHAPE,
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const args = raw as FirestoreQueryArgs;
@@ -205,7 +215,6 @@ export function registerFirebaseTools(server: McpServer, handles: FirebaseHandle
       title: 'Count Firebase Auth users',
       description: 'Total number of users in Firebase Authentication.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
     },
     async (): Promise<ToolResult> => {
       try {
@@ -237,7 +246,6 @@ export function registerFirebaseTools(server: McpServer, handles: FirebaseHandle
           .optional()
           .describe(`IANA time zone deciding when "today" starts (default ${DEFAULT_TIME_ZONE}).`),
       },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const { timeZone } = raw as { timeZone?: string };

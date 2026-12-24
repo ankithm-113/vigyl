@@ -18,6 +18,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { asUntrustedData, dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 
@@ -451,10 +452,6 @@ function failure(error: unknown): ToolResult {
   return errorResult(error instanceof PagerDutyError ? error.message : 'The PagerDuty request failed.');
 }
 
-const READ = { readOnlyHint: true };
-// The daemon's approval gate keys off these: not read-only, and they change
-// what responders see and get paged for.
-const WRITE = { readOnlyHint: false, destructiveHint: true, idempotentHint: false };
 
 export interface RegisterOptions extends ClientOptions {
   env?: Env;
@@ -462,8 +459,22 @@ export interface RegisterOptions extends ClientOptions {
   config?: PagerDutyConfig;
 }
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  pd_list_incidents: 'read',
+  pd_get_incident: 'read',
+  pd_get_oncall: 'read',
+  pd_list_services: 'read',
+  pd_acknowledge_incident: 'destructive',  // changes what responders see and get paged for
+  pd_resolve_incident: 'destructive',
+  pd_create_incident: 'destructive',
+};
+
 export function registerPagerDutyTools(server: McpServer, options: RegisterOptions = {}): void {
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
   const config = options.config ?? loadPagerDutyConfig(options.env);
   const api = createPagerDutyApi(config, options);
   const incidentPath = (id: string) => '/incidents/' + encodeURIComponent(id);
@@ -474,7 +485,6 @@ export function registerPagerDutyTools(server: McpServer, options: RegisterOptio
       title: 'List PagerDuty incidents',
       description: 'Incidents, newest first. Default: triggered and acknowledged, 20 of them (max 50).',
       inputSchema: shapes.listIncidents,
-      annotations: READ,
     },
     async (raw: never): Promise<ToolResult> => {
       const args = parse(shapes.listIncidents, raw);
@@ -505,7 +515,6 @@ export function registerPagerDutyTools(server: McpServer, options: RegisterOptio
       title: 'Get a PagerDuty incident',
       description: 'One incident with its service, escalation policy, assignees and its five latest log entries.',
       inputSchema: shapes.incident,
-      annotations: READ,
     },
     async (raw: never): Promise<ToolResult> => {
       const args = parse(shapes.incident, raw);
@@ -550,7 +559,6 @@ export function registerPagerDutyTools(server: McpServer, options: RegisterOptio
       title: 'Who is on call in PagerDuty',
       description: 'Current on-call responders by escalation policy and level. Names only, no contact details.',
       inputSchema: shapes.oncall,
-      annotations: READ,
     },
     async (raw: never): Promise<ToolResult> => {
       const args = parse(shapes.oncall, raw);
@@ -584,7 +592,6 @@ export function registerPagerDutyTools(server: McpServer, options: RegisterOptio
       title: 'List PagerDuty services',
       description: 'Services with their id and status. Optional name filter. Default 25, max 50.',
       inputSchema: shapes.services,
-      annotations: READ,
     },
     async (raw: never): Promise<ToolResult> => {
       const args = parse(shapes.services, raw);
@@ -612,7 +619,6 @@ export function registerPagerDutyTools(server: McpServer, options: RegisterOptio
       title: 'Acknowledge a PagerDuty incident',
       description: 'Acknowledge an incident, which stops it escalating. Requires approval and PD_FROM_EMAIL.',
       inputSchema: shapes.incident,
-      annotations: WRITE,
     },
     async (raw: never): Promise<ToolResult> => {
       const args = parse(shapes.incident, raw);
@@ -638,7 +644,6 @@ export function registerPagerDutyTools(server: McpServer, options: RegisterOptio
       title: 'Resolve a PagerDuty incident',
       description: 'Resolve an incident, with an optional resolution note. Requires approval and PD_FROM_EMAIL.',
       inputSchema: shapes.resolve,
-      annotations: WRITE,
     },
     async (raw: never): Promise<ToolResult> => {
       const args = parse(shapes.resolve, raw);
@@ -671,7 +676,6 @@ export function registerPagerDutyTools(server: McpServer, options: RegisterOptio
       title: 'Open a PagerDuty incident',
       description: 'Create an incident on a service. This pages whoever is on call. Requires approval and PD_FROM_EMAIL.',
       inputSchema: shapes.create,
-      annotations: WRITE,
     },
     async (raw: never): Promise<ToolResult> => {
       const args = parse(shapes.create, raw);

@@ -6,6 +6,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 import { guardReadOnlySql, wrapForReadOnly } from './sql-guard';
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
@@ -81,8 +82,20 @@ interface EdgeFunction {
 }
 interface Bucket { id: string; name: string; public: boolean; created_at: string }
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  supabase_project_health: 'read',
+  supabase_functions_list: 'read',
+  supabase_storage_buckets: 'read',
+  supabase_auth_stats: 'read',
+  supabase_db_query: 'read',
+};
+
 export function registerSupabaseTools(server: McpServer, api: SupabaseApi): void {
-  const registerTool = bindRegisterTool(server);
+  const registerTool = withRisks(bindRegisterTool(server), TOOL_RISKS);
 
   registerTool(
     'supabase_project_health',
@@ -90,7 +103,6 @@ export function registerSupabaseTools(server: McpServer, api: SupabaseApi): void
       title: 'Check Supabase project health',
       description: 'Read project health and resource usage where available.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
     },
     async (): Promise<ToolResult> => {
       try {
@@ -116,7 +128,6 @@ export function registerSupabaseTools(server: McpServer, api: SupabaseApi): void
       title: 'List Supabase edge functions',
       description: 'List edge function metadata, not source or configuration.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
     },
     async (): Promise<ToolResult> => {
       try {
@@ -136,7 +147,6 @@ export function registerSupabaseTools(server: McpServer, api: SupabaseApi): void
       title: 'List Supabase storage buckets',
       description: 'List bucket metadata, not stored objects.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
     },
     async (): Promise<ToolResult> => {
       try {
@@ -156,7 +166,6 @@ export function registerSupabaseTools(server: McpServer, api: SupabaseApi): void
       title: 'Get Supabase auth statistics',
       description: 'Read daily active user usage statistics. Response shape has not been verified.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
     },
     async (): Promise<ToolResult> => {
       try {
@@ -174,7 +183,6 @@ export function registerSupabaseTools(server: McpServer, api: SupabaseApi): void
       title: 'Run a read-only SQL query on Supabase',
       description: 'Run one SELECT (or WITH ... SELECT) query and return at most 1000 rows. Writes are refused.',
       inputSchema: { sql: z.string().min(1).max(20_000).describe('One read-only SQL query') },
-      annotations: { readOnlyHint: true },
     },
     async (args: unknown): Promise<ToolResult> => {
       const sql = (args as { sql?: unknown }).sql;

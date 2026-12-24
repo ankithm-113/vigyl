@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 
@@ -88,8 +89,20 @@ function failure(error: unknown): ToolResult {
   return errorResult(error instanceof VercelError ? error.message : 'The Vercel request failed.');
 }
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  vercel_list_projects: 'read',
+  vercel_deployments: 'read',
+  vercel_deploy_status: 'read',
+  vercel_env_vars: 'read',
+  vercel_redeploy: 'destructive',
+};
+
 export function registerVercelTools(server: McpServer, api: Api): void {
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
 
   registerTool(
     'vercel_list_projects',
@@ -97,7 +110,6 @@ export function registerVercelTools(server: McpServer, api: Api): void {
       title: 'List Vercel projects',
       description: 'List Vercel projects and their latest deployment URLs.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
     },
     async (): Promise<ToolResult> => {
       try {
@@ -117,7 +129,6 @@ export function registerVercelTools(server: McpServer, api: Api): void {
       title: 'List recent Vercel deployments',
       description: 'List recent deployments for a project (default 5, max 20).',
       inputSchema: { projectId: idSchema, limit: limitSchema },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const { projectId, limit } = raw as { projectId: string; limit?: number };
@@ -145,7 +156,6 @@ export function registerVercelTools(server: McpServer, api: Api): void {
       title: 'Get Vercel deployment status',
       description: 'Read the status of a specific deployment.',
       inputSchema: { deploymentId: idSchema },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const { deploymentId } = raw as { deploymentId: string };
@@ -168,7 +178,6 @@ export function registerVercelTools(server: McpServer, api: Api): void {
       title: 'List Vercel environment variable metadata',
       description: 'List variable keys, targets and types, never their values.',
       inputSchema: { projectId: idSchema },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const { projectId } = raw as { projectId: string };
@@ -194,7 +203,6 @@ export function registerVercelTools(server: McpServer, api: Api): void {
       title: 'Redeploy a Vercel deployment',
       description: 'Trigger a new deployment from an existing deployment. Requires approval.',
       inputSchema: { deploymentId: idSchema },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
     async (raw: never): Promise<ToolResult> => {
       const { deploymentId } = raw as { deploymentId: string };
