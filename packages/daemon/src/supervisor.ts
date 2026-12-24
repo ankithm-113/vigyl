@@ -400,7 +400,7 @@ export class Supervisor {
       options.provider ??
       (options.client !== undefined
         ? new AnthropicProvider(settings.api_key, settings.model, options.client)
-        : createProvider(settings));
+        : createProvider(settings, 'supervisor'));
   }
 
   /**

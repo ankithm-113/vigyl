@@ -155,6 +155,26 @@ const ModelSpecSchema = z
   .string()
   .refine((value) => parseModelSpec(value) !== undefined, 'must be "provider:model", provider one of ' + PROVIDERS.join(', '));
 
+/**
+ * Part 2 feature 113: llm.budget. Estimated USD per calendar month; at
+ * warn_at one alert; at the cap, the local model (on_cap "local", from
+ * `local` or the ollama block) or no model calls at all ("stop").
+ */
+const LlmBudgetSchema = z
+  .object({
+    monthly_usd: z.number().positive('must be greater than 0').max(1_000_000),
+    warn_at: z.number().gt(0).max(1).default(0.8),
+    on_cap: z.enum(['local', 'stop']).default('stop'),
+    /** "ollama:<model>" or "lmstudio:<model>": the model used once the cap is reached. */
+    local: ModelSpecSchema.refine((value) => {
+      const parsed = parseModelSpec(value);
+      return parsed !== undefined && (parsed.provider === 'ollama' || parsed.provider === 'lmstudio');
+    }, 'must be "ollama:<model>" or "lmstudio:<model>"').optional(),
+    /** USD per million tokens by exact model name, overriding the built-in estimates. */
+    prices: z.record(z.string().min(1).max(200), z.number().nonnegative().max(10_000)).optional(),
+  })
+  .strict();
+
 /** Thrown for every config failure. Message is already human-readable. */
 export class ConfigError extends Error {
   public readonly problems: string[];
@@ -1147,6 +1167,8 @@ export const VigylConfigSchema = z
       .object({
         /** Refuse every provider that is not on this machine, at load and at call time. */
         offline: z.boolean().default(false),
+        /** Part 2 feature 113: an estimated monthly spend cap (llm-budget.ts). */
+        budget: LlmBudgetSchema.optional(),
         /** Per-agent "provider:model"; an agent left out uses `provider` and its block. */
         agents: z
           .object({
@@ -1526,7 +1548,8 @@ export interface LlmConfigView {
   lmstudio?: { base_url: string; model?: string | undefined } | undefined;
   gemini?: { api_key: string; model: string; base_url: string } | undefined;
   openai_compatible?: { base_url: string; model: string; api_key_env?: string | undefined; api_key: string } | undefined;
-  llm?: { offline: boolean; agents?: Partial<Record<LlmAgent, string | undefined>> | undefined } | undefined;
+  llm?: { offline: boolean; agents?: Partial<Record<LlmAgent, string | undefined>> | undefined;
+    budget?: { on_cap: 'local' | 'stop'; local?: string | undefined } | undefined } | undefined;
 }
 
 interface LlmProblem {
@@ -1613,6 +1636,21 @@ export function resolveLlm(config: LlmConfigView, agent?: LlmAgent): LlmSettings
     );
   }
   return settings;
+}
+
+/**
+ * Part 2 feature 113: the local model llm.budget switches to at its cap:
+ * llm.budget.local, else the ollama block when one is configured. Undefined
+ * when on_cap is "stop" or no local model is configured.
+ */
+export function resolveBudgetFallback(config: LlmConfigView): LlmSettings | undefined {
+  const budget = config.llm?.budget;
+  if (budget === undefined || budget.on_cap !== 'local') return undefined;
+  const parsed = budget.local === undefined ? undefined : parseModelSpec(budget.local);
+  const provider = parsed?.provider ?? (config.ollama !== undefined ? 'ollama' : undefined);
+  if (provider !== 'ollama' && provider !== 'lmstudio') return undefined;
+  const settings = settingsFor(config, provider, parsed?.model);
+  return 'message' in settings ? undefined : settings;
 }
 
 /** Every agent's model, for `vigyl doctor` and `vigyl status`. */

@@ -3,6 +3,9 @@ import type { DatabaseSync } from 'node:sqlite';
 import { MSP_ORGS_PER_UNIT, planForPrice, type Config } from './config';
 import { bySubscription, transaction, type License, type PaidPlan } from './db';
 import { deriveKey, hashKey } from './keys';
+import { affiliateCharge, attachAffiliate, recordAffiliateEarning } from './affiliates';
+import { creditKey, creditPurchase, creditRefund, creditTotal, sendCreditEmail, type CreditAccount,
+  type ListLineItems } from './credits';
 import { pluginPurchase } from './marketplace';
 import { attachReferral, cancelReferral, createReferralCrediter, recordFirstInvoice, type ReferralStripe } from './referrals';
 
@@ -26,6 +29,8 @@ export interface StripeClient {
   }> };
   checkout: { sessions: {
     create(params: Stripe.Checkout.SessionCreateParams): Promise<{ url: string | null }>;
+    // Part 2 feature 109: a credit pack's price is checked from its line items.
+    listLineItems?: ListLineItems;
   } };
   customers?: ReferralStripe['customers'];
 }
@@ -132,17 +137,37 @@ export function createWebhookHandler(deps: Dependencies) {
     }
   }
 
+  // The credits key goes to the account's own email after every purchase, so
+  // a buyer who lost it gets it back with the next pack.
+  async function mailCredits(accountId: string): Promise<void> {
+    const account = db.prepare('SELECT * FROM credit_accounts WHERE id = ?').get(accountId) as CreditAccount | undefined;
+    if (!account) return;
+    try {
+      await sendCreditEmail(config, mailer, account, creditKey(config.licenseKeySecret, account.id), creditTotal(db, account.id));
+    } catch {
+      console.error('Credits email delivery failed');
+    }
+  }
+
   return async function handle(event: Stripe.Event): Promise<{ received: true; duplicate?: true }> {
     if (seen(event.id)) return { received: true, duplicate: true };
 
     // Fetch Stripe data before opening a synchronous SQLite transaction. Recheck
     // event identity inside it because a concurrent delivery may have committed.
     let apply: (now: string) => string | undefined = () => undefined;
+    // Part 2 feature 109: the credit account whose key to mail after the commit.
+    let creditMail: string | undefined;
     switch (event.type) {
       case 'checkout.session.completed': {
         const session = event.data.object;
         // A paid plugin (Month 16): a one-time session this server made. It
         // only records the sale; no key, email or money moves here.
+        if (session.mode === 'payment' && session.metadata?.kind === 'credits') {
+          const listLineItems = stripe.checkout.sessions.listLineItems?.bind(stripe.checkout.sessions);
+          const record = await creditPurchase(db, config, session, listLineItems);
+          if (record) apply = (now) => { creditMail = record(now); return undefined; };
+          break;
+        }
         if (session.mode === 'payment') {
           const record = pluginPurchase(db, config, session);
           if (record) apply = (now) => { record(now); return undefined; };
@@ -184,6 +209,8 @@ export function createWebhookHandler(deps: Dependencies) {
           // Only this server creates sessions, so the metadata is ours; the
           // code is still checked against the codes table before it counts.
           attachReferral(db, session.metadata?.referral_code, id, now);
+          // Part 2 feature 111: an affiliate's code. It only records; nothing is paid.
+          attachAffiliate(db, config, session.metadata?.affiliate_code, id, referenceId(session.customer) ?? null, email, now);
           return id;
         };
         break;
@@ -200,6 +227,7 @@ export function createWebhookHandler(deps: Dependencies) {
         const invoiceId = invoice.billing_reason === 'subscription_create' ? invoice.id : undefined;
         apply = (now) => {
           if (invoiceId) recordFirstInvoice(db, id, invoiceId, invoice.amount_paid ?? 0, now);
+          recordAffiliateEarning(db, id, invoice.id, invoice.amount_paid, invoice.currency, now);
           db.prepare(`
             UPDATE licenses SET valid_until = max(valid_until, ?), active = 1, updated_at = ?
             WHERE subscription_id = ?
@@ -224,6 +252,20 @@ export function createWebhookHandler(deps: Dependencies) {
         };
         break;
       }
+      // Part 2: a refund takes back unused credits (109) and an affiliate's
+      // share of the refunded invoice (111); any charge may carry a card
+      // fingerprint for the affiliate self-referral check.
+      case 'charge.succeeded':
+      case 'charge.refunded': {
+        const charge = event.data.object;
+        const refund = event.type === 'charge.refunded' ? creditRefund(db, charge) : undefined;
+        apply = (now) => {
+          refund?.(now);
+          affiliateCharge(db, charge);
+          return undefined;
+        };
+        break;
+      }
       case 'customer.subscription.deleted': {
         const id = event.data.object.id;
         apply = (now) => {
@@ -244,6 +286,7 @@ export function createWebhookHandler(deps: Dependencies) {
       return { duplicate: false, id } as const;
     });
     if (result.duplicate) return { received: true, duplicate: true };
+    if (creditMail) await mailCredits(creditMail);
     // The licence and event are durable even when SMTP is down. A later checkout
     // or paid invoice retries the same key; exact event duplicates do nothing.
     if (result.id) await sendPending(result.id);

@@ -162,6 +162,128 @@ export function recordValidation(db: DatabaseSync, orgId: string, now: Date): vo
     ON CONFLICT(org_id, day) DO UPDATE SET count = count + 1`).run(orgId, now.toISOString().slice(0, 10));
 }
 
+// Part 2 feature 114: the MSP client health board.
+
+export const MAX_HEALTH_COUNT = 100_000;
+// A daemon re-validates at least daily, so a day and a bit is normal.
+export const AMBER_AFTER_MS = 26 * HOUR;
+export const RED_AFTER_MS = 72 * HOUR;
+
+export interface OrgHealth {
+  last_validated_at: string;
+  open_incidents: number | null;
+  failed_checks: number | null;
+  reported_at: string | null;
+}
+
+function healthCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && value <= MAX_HEALTH_COUNT
+    ? value : undefined;
+}
+
+/**
+ * Store a client org's validation time and, when its daemon sent them, its
+ * counts. Only the two integers are read from health_summary: any other
+ * field (a hostname, a message) is never stored or shown.
+ */
+export function recordOrgHealth(db: DatabaseSync, orgId: string, summary: unknown, now: Date): void {
+  const body = summary && typeof summary === 'object' && !Array.isArray(summary) ? summary as Record<string, unknown> : {};
+  const incidents = healthCount(body.open_incidents);
+  const failed = healthCount(body.failed_checks);
+  const at = now.toISOString();
+  if (incidents === undefined || failed === undefined) {
+    db.prepare(`INSERT INTO msp_org_health (org_id, last_validated_at) VALUES (?, ?)
+      ON CONFLICT(org_id) DO UPDATE SET last_validated_at = excluded.last_validated_at`).run(orgId, at);
+    return;
+  }
+  db.prepare(`INSERT INTO msp_org_health (org_id, last_validated_at, open_incidents, failed_checks, reported_at)
+    VALUES (?, ?, ?, ?, ?) ON CONFLICT(org_id) DO UPDATE SET last_validated_at = excluded.last_validated_at,
+    open_incidents = excluded.open_incidents, failed_checks = excluded.failed_checks, reported_at = excluded.reported_at`)
+    .run(orgId, at, incidents, failed, at);
+}
+
+export type BoardStatus = 'green' | 'amber' | 'red' | 'off';
+
+/**
+ * Red: never seen, silent for over 72 hours, or open incidents. Amber: silent
+ * for over 26 hours, or failed checks. Green otherwise. An org switched off
+ * (or past its MSP's org limit) is 'off'.
+ */
+export function boardStatus(health: OrgHealth | undefined, now: number, current: boolean):
+    { status: BoardStatus; reason: string } {
+  if (!current) return { status: 'off', reason: 'licence not active' };
+  if (!health) return { status: 'red', reason: 'never validated' };
+  const age = now - Date.parse(health.last_validated_at);
+  if (!(age <= RED_AFTER_MS)) return { status: 'red', reason: 'no validation for over 72 hours' };
+  if ((health.open_incidents ?? 0) > 0) return { status: 'red', reason: 'open incidents' };
+  if (age > AMBER_AFTER_MS) return { status: 'amber', reason: 'no validation for over 26 hours' };
+  if ((health.failed_checks ?? 0) > 0) return { status: 'amber', reason: 'failed checks' };
+  return { status: 'green', reason: health.reported_at ? 'healthy' : 'validating; no counts reported' };
+}
+
+export function orgHealth(db: DatabaseSync, orgId: string): OrgHealth | undefined {
+  return db.prepare('SELECT last_validated_at, open_incidents, failed_checks, reported_at FROM msp_org_health WHERE org_id = ?')
+    .get(orgId) as OrgHealth | undefined;
+}
+
+const MONTH = new RegExp('^[0-9]{4}-(0[1-9]|1[0-2])$');
+
+export interface ReportRow {
+  org: string;
+  status: BoardStatus;
+  reason: string;
+  last_validated_at: string;
+  open_incidents: string;
+  failed_checks: string;
+  validations: number;
+  days_validated: number;
+  key_rotations: number;
+  renews: string;
+}
+
+// A spreadsheet runs a cell that starts with = + - @ (or a tab or CR) as a formula.
+function csvCell(value: string | number): string {
+  let text = String(value);
+  if (/^[=+@-]/.test(text) || text.startsWith(String.fromCharCode(9)) || text.startsWith(String.fromCharCode(13))) {
+    text = "'" + text;
+  }
+  return /[",]/.test(text) || text.includes(String.fromCharCode(10)) || text.includes(String.fromCharCode(13))
+    ? '"' + text.replaceAll('"', '""') + '"' : text;
+}
+
+const REPORT_COLUMNS: (keyof ReportRow)[] = ['org', 'status', 'reason', 'last_validated_at', 'open_incidents',
+  'failed_checks', 'validations', 'days_validated', 'key_rotations', 'renews'];
+
+export function reportCsv(rows: ReportRow[]): string {
+  const NL = String.fromCharCode(13, 10);
+  return [REPORT_COLUMNS.join(','), ...rows.map(row => REPORT_COLUMNS.map(column => csvCell(row[column])).join(','))]
+    .join(NL) + NL;
+}
+
+// Markdown table cells: no pipes, no line breaks, no HTML.
+function mdCell(value: string | number): string {
+  return String(value).replaceAll('|', '/').replaceAll('<', '(').replaceAll('>', ')');
+}
+
+export function reportMarkdown(month: string, rows: ReportRow[], generated: string): string {
+  const NL = String.fromCharCode(10);
+  const counts = { green: 0, amber: 0, red: 0, off: 0 };
+  for (const row of rows) counts[row.status]++;
+  return [
+    '# Client health report, ' + month,
+    '',
+    'Generated ' + generated + '. ' + rows.length + ' client orgs: ' + counts.green + ' green, ' + counts.amber +
+      ' amber, ' + counts.red + ' red, ' + counts.off + ' off.',
+    '',
+    '| Client | Status | Why | Last validated | Open incidents | Failed checks | Validations | Days seen | Key rotations | Renews |',
+    '|---|---|---|---|---|---|---|---|---|---|',
+    ...rows.map(row => '| ' + REPORT_COLUMNS.map(column => mdCell(row[column])).join(' | ') + ' |'),
+    '',
+    'Counts are what each client server reported with its licence check. No hostnames are collected.',
+    '',
+  ].join(NL);
+}
+
 function sendOrgKey(config: Config, mailer: Mailer, msp: License, org: MspOrg, key: string): Promise<unknown> {
   return mailer.sendMail({
     from: config.mailFrom,
@@ -269,6 +391,8 @@ export function createMspHandler(deps: Dependencies, readBody: (request: Incomin
       : request.method === 'POST' && parts.length === 2 && parts[0] === 'orgs' ? 'update'
       : request.method === 'POST' && parts.length === 3 && parts[0] === 'orgs' && parts[2] === 'rotate' ? 'rotate'
       : request.method === 'GET' && parts.length === 3 && parts[0] === 'orgs' && parts[2] === 'usage' ? 'usage'
+      : request.method === 'GET' && parts.length === 1 && parts[0] === 'board' ? 'board'
+      : request.method === 'GET' && parts.length === 1 && parts[0] === 'report' ? 'report'
       : undefined;
     if (!route) {
       send(response, 404, { error: 'Not found' });
@@ -326,6 +450,58 @@ export function createMspHandler(deps: Dependencies, readBody: (request: Incomin
           orgs: orgsOf(account).map(orgView),
         })),
       });
+      return true;
+    }
+
+    if (route === 'board' || route === 'report') {
+      // The board is always now; only the report takes a month.
+      const month = (route === 'report' ? url.searchParams.get('month') : null) ?? now.toISOString().slice(0, 7);
+      const format = url.searchParams.get('format') ?? 'csv';
+      if (route === 'report' && (!MONTH.test(month) || (format !== 'csv' && format !== 'md'))) {
+        send(response, 400, { error: 'Use ?month=YYYY-MM&format=csv or format=md' });
+        return true;
+      }
+      const start = Date.parse(month + '-01T00:00:00.000Z');
+      const end = new Date(start);
+      end.setUTCMonth(end.getUTCMonth() + 1);
+      const rows: (ReportRow & { id: string; account: string })[] = [];
+      for (const account of accounts(session)) {
+        for (const org of orgsOf(account)) {
+          const health = orgHealth(db, org.id);
+          const verdict = boardStatus(health, time, orgIsCurrent(db, org, account, time));
+          const seen = db.prepare(`SELECT coalesce(sum(count), 0) AS total, count(*) AS days FROM msp_validations
+            WHERE org_id = ? AND day >= ? AND day < ?`).get(org.id, month + '-01', end.toISOString().slice(0, 10)) as
+            { total: number; days: number };
+          const rotations = (db.prepare('SELECT count(*) AS n FROM msp_rotations WHERE org_id = ? AND at >= ? AND at < ?')
+            .get(org.id, start, end.getTime()) as { n: number }).n;
+          rows.push({
+            id: org.id, account: handle(session, account), org: org.display_name, ...verdict,
+            last_validated_at: health?.last_validated_at ?? '',
+            open_incidents: health?.open_incidents === null || health === undefined ? '' : String(health.open_incidents),
+            failed_checks: health?.failed_checks === null || health === undefined ? '' : String(health.failed_checks),
+            validations: seen.total, days_validated: seen.days, key_rotations: rotations,
+            renews: account.valid_until.slice(0, 10),
+          });
+        }
+      }
+      if (route === 'board') {
+        send(response, 200, { generated_at: now.toISOString(), orgs: rows.map(row => ({
+          id: row.id, account: row.account, display_name: row.org, status: row.status, reason: row.reason,
+          last_validated_at: row.last_validated_at || null,
+          open_incidents: row.open_incidents === '' ? null : Number(row.open_incidents),
+          failed_checks: row.failed_checks === '' ? null : Number(row.failed_checks),
+          renews: row.renews,
+        })) });
+        return true;
+      }
+      const plain = rows.map(({ id: _id, account: _account, ...row }) => row);
+      const csv = format === 'csv';
+      response.writeHead(200, {
+        'Content-Type': csv ? 'text/csv; charset=utf-8' : 'text/markdown; charset=utf-8',
+        'Content-Disposition': 'attachment; filename="vigyl-clients-' + month + (csv ? '.csv"' : '.md"'),
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
+      });
+      response.end(csv ? reportCsv(plain) : reportMarkdown(month, plain, now.toISOString()));
       return true;
     }
 

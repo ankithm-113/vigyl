@@ -4,7 +4,10 @@ import nodemailer from 'nodemailer';
 import { annualPrice, loadConfig, monthlyPrice, type Billing, type PaidPlan } from './config';
 import { byHash, openDatabase } from './db';
 import { hashKey, isLicenseKey } from './keys';
-import { ADMIN_PATHS, createAdminHandler } from './admin';
+import { ADMIN_PATHS, createAdminHandler, isAdminPost } from './admin';
+import { checkoutAffiliate, isAffiliateCode } from './affiliates';
+import { creditCheckoutParams, creditsPage, findCreditPack } from './credits';
+import { createGrowthPortalHandler } from './growth-portal';
 import { currentHolder, validationReply } from './holders';
 import { findPaidPlugin, hasPurchased, pluginCheckoutParams } from './marketplace';
 import { createMspHandler } from './msp';
@@ -70,7 +73,7 @@ export function createServer(deps: Dependencies & PortalHooks) {
   const handleWebhook = createWebhookHandler(deps);
   const { config, db, stripe, clock } = deps;
   const prices = createPriceCache(deps);
-  const handleAdmin = createAdminHandler(deps, json);
+  const handleAdmin = createAdminHandler(deps, json, request => readBody(request, 4096));
   // Undefined without both GitHub settings: its paths then reach the 404 below.
   const handlePortal = createPortalHandler(deps, async request => {
     const raw = await readBody(request, 4096);
@@ -79,7 +82,7 @@ export function createServer(deps: Dependencies & PortalHooks) {
   });
 
   async function checkoutSession(plan: PaidPlan, email: string, price: string, billing: Billing,
-      referral?: string): Promise<string> {
+      referral?: string, affiliate?: string): Promise<string> {
     const coupon = referral ? config.stripeReferralCoupon : undefined;
     const session = await stripe.checkout.sessions.create({
       mode: 'subscription',
@@ -90,7 +93,9 @@ export function createServer(deps: Dependencies & PortalHooks) {
       // Monthly sessions keep today's metadata exactly. The webhook decides the
       // plan from the price id; this is a readable label in the dashboard only.
       // referral_code is read back by the webhook to attach the referral.
-      metadata: { plan, ...(billing === 'annual' ? { billing } : {}), ...(coupon ? { referral_code: referral! } : {}) },
+      metadata: { plan, ...(billing === 'annual' ? { billing } : {}), ...(coupon ? { referral_code: referral! } : {}),
+        // Part 2 feature 111: read back by the webhook to attach the affiliate.
+        ...(affiliate ? { affiliate_code: affiliate } : {}) },
       // A Checkout Session takes at most one discount, and Stripe refuses
       // `discounts` together with `allow_promotion_codes`. A referral checkout
       // therefore carries the referral coupon and no promotion-code field;
@@ -119,13 +124,22 @@ export function createServer(deps: Dependencies & PortalHooks) {
   // ref field is otherwise ignored everywhere. Pages keep only a well-formed
   // code and never say whether it exists.
   const referrals = !!config.stripeReferralCoupon;
-  const refField = (value: unknown) => referrals && isReferralCode(value) ? value : undefined;
+  // Part 2 feature 111: affiliate codes travel in the same ref field and links.
+  const affiliates = !!config.business.affiliate;
+  const refField = (value: unknown) => (referrals && isReferralCode(value)) || (affiliates && isAffiliateCode(value))
+    ? value as string : undefined;
   let redirects: number[] = [];
   const relayLimiter = createRelayLimiter();
   // The same per-key and total limits as the relay, on their own counters.
   const pluginLimiter = createRelayLimiter();
   // MSP mode (Month 16): JSON under /account/msp, only with the portal configured.
   const handleMsp = createMspHandler(deps, request => readBody(request, 4096));
+  // Part 2: programmes, affiliates and experts pages, with the portal's sign-in.
+  const handleGrowth = createGrowthPortalHandler(deps, async request => {
+    const raw = await readBody(request, 4096);
+    const type = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase();
+    return new URLSearchParams(type === 'application/x-www-form-urlencoded' ? raw.toString('utf8') : '');
+  });
 
   return httpServer(async (request, response) => {
     try {
@@ -143,10 +157,15 @@ export function createServer(deps: Dependencies & PortalHooks) {
         return;
       }
       if (handleMsp && await handleMsp(request, response)) return;
+      if (handleGrowth && await handleGrowth(request, response)) return;
+      if (handleAdmin && request.method === 'POST' && isAdminPost(path)) {
+        await handleAdmin(request, response);
+        return;
+      }
       if (handlePortal && await handlePortal(request, response)) return;
       if (request.method === 'GET') {
         if (handleAdmin && ADMIN_PATHS.includes(path?.split('?', 1)[0] ?? '')) {
-          handleAdmin(request, response);
+          await handleAdmin(request, response);
           return;
         }
         let pathname: string | undefined;
@@ -167,9 +186,9 @@ export function createServer(deps: Dependencies & PortalHooks) {
         }
         // GET /r/<code>: format only, then always our own fixed path. No
         // database read or write, no cookie and no outside redirect target.
-        if (referrals && pathname?.startsWith('/r/')) {
+        if ((referrals || affiliates) && pathname?.startsWith('/r/')) {
           const code = pathname.slice(3);
-          if (!isReferralCode(code)) {
+          if (refField(code) === undefined) {
             json(response, 404, { error: 'Not found' });
             return;
           }
@@ -188,6 +207,10 @@ export function createServer(deps: Dependencies & PortalHooks) {
         }
         if (pathname === '/activated') {
           html(response, 200, activatedPage());
+          return;
+        }
+        if (pathname === '/credits' && config.business.creditPacks.length) {
+          html(response, 200, creditsPage(config), 'public, max-age=300');
           return;
         }
       }
@@ -235,7 +258,8 @@ export function createServer(deps: Dependencies & PortalHooks) {
           return;
         }
         const holder = currentHolder(db, keyHash, clock().getTime());
-        if (!holder) {
+        // A credits key has no plan, so it cannot own a plugin.
+        if (!holder || holder.kind === 'credits') {
           json(response, 403, { error: 'Licence not valid' });
           return;
         }
@@ -250,6 +274,34 @@ export function createServer(deps: Dependencies & PortalHooks) {
           json(response, 200, { url: target.href });
         } catch {
           json(response, 502, { error: 'Could not create checkout session' });
+        }
+        return;
+      }
+      // POST /checkout/credits (part 2 feature 109): a one-time checkout for a
+      // configured credit pack. The price comes from the pack, never the request.
+      if (path === '/checkout/credits' && request.method === 'POST' && config.business.creditPacks.length) {
+        const raw = await readBody(request, 4096);
+        const form = request.headers['content-type']?.split(';')[0]?.trim().toLowerCase() === 'application/x-www-form-urlencoded';
+        const body = form ? Object.fromEntries(new URLSearchParams(raw.toString('utf8'))) : parseObject(raw);
+        const pack = findCreditPack(config, body.pack);
+        if (!pack || !isEmail(body.email)) {
+          if (form) html(response, 400, creditsPage(config, 'Choose a pack and enter a valid email address.'));
+          else json(response, 400, { error: 'Send JSON: { pack, email } naming a credit pack' });
+          return;
+        }
+        try {
+          const session = await stripe.checkout.sessions.create(creditCheckoutParams(config, pack, body.email));
+          const target = new URL(session.url ?? '');
+          if (target.protocol !== 'https:' || target.username || target.password) throw new Error();
+          if (form) {
+            response.writeHead(303, { Location: target.href, 'Cache-Control': 'no-store' });
+            response.end();
+          } else {
+            json(response, 200, { url: target.href });
+          }
+        } catch {
+          if (form) html(response, 502, checkoutFailurePage());
+          else json(response, 502, { error: 'Could not create checkout session' });
         }
         return;
       }
@@ -289,7 +341,8 @@ export function createServer(deps: Dependencies & PortalHooks) {
           json(response, 200, { valid: false });
           return;
         }
-        json(response, 200, validationReply(db, holder, clock()));
+        // Part 2: credits_used (109) and health_summary (114) are optional reports.
+        json(response, 200, validationReply(db, holder, clock(), body));
         return;
       }
 
@@ -323,7 +376,8 @@ export function createServer(deps: Dependencies & PortalHooks) {
       try {
         // Never a discount from the request: only a code, checked here.
         const referral = checkoutReferral(db, config, ref, body.email, clock().getTime());
-        const url = await checkoutSession(body.plan, body.email, price, billing, referral);
+        const affiliate = referral ? undefined : checkoutAffiliate(db, config, ref, body.email);
+        const url = await checkoutSession(body.plan, body.email, price, billing, referral, affiliate);
         if (form) {
           const target = new URL(url);
           if (target.protocol !== 'https:' || target.username || target.password) throw new Error();

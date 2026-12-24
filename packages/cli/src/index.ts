@@ -1315,6 +1315,20 @@ migration
     finish(await migrationCheck(file, options));
   });
 
+// `vigyl llm spend` — this month's estimated model spend (part 2 feature 113).
+const llm = program
+  .command('llm')
+  .description('Model spend and budget');
+
+llm
+  .command('spend')
+  .description("This month's estimated model spend per agent, against llm.budget")
+  .option('--json', 'print JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { llmSpend } = await import('./commands/llm');
+    finish(llmSpend({ json: options.json === true }));
+  });
+
 // `vigyl mcp scaffold <name>` — a new MCP server, from a Vigyl checkout (Month 11).
 const mcp = program
   .command('mcp')

@@ -1514,3 +1514,7 @@ export {
 export { forgottenAlert, forgottenPreviews, listPreviews, parsePreviewCommand, teardownCall, type Preview } from './previews';
 export { CanaryRunner, parseCanaryCommand, parseSteps, type CanaryRun, type CanarySubject } from './canary';
 export { changelogBreaking, checkOutdated, formatCheck, parseDepsCommand, planUpgrade, remoteRepo, runUpgrade, semverRisk, testCommand, type OutdatedDep, type UpgradePlan } from './deps';
+// Part 2 features 109-114: spend caps and expert access.
+export { DEFAULT_PRICES_PER_MILLION, LlmSpendLedger, formatSpend, priceFor, type LlmBudgetConfig, type SpendReport } from './llm-budget';
+export { parseExpertCommand, expertGrantRequest, EXPERT_PREFIX, type ExpertCommand } from './expert-access';
+export { type ExpertRequest, type HealthSummary } from './billing';

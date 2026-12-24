@@ -93,7 +93,8 @@ function readCookie(request: IncomingMessage, name: string): string | undefined 
   return undefined;
 }
 
-function page(title: string, content: string): string {
+// Shared with the part 2 portal pages (growth-portal.ts).
+export function page(title: string, content: string): string {
   return `<!doctype html>
 <html lang="en">
 <head>

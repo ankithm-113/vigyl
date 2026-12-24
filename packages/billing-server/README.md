@@ -12,7 +12,29 @@ LICENSE_KEY_SECRET, SMTP_HOST, SMTP_USER, SMTP_PASS.
 Optional: SMTP_PORT, MAIL_FROM, PUBLIC_URL, DB_PATH, PORT, STRIPE_PRICE_PRO_ANNUAL,
 STRIPE_PRICE_TEAM_ANNUAL, STRIPE_PRICE_ENTERPRISE, STRIPE_PRICE_ENTERPRISE_ANNUAL,
 WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, STRIPE_REFERRAL_COUPON,
-RELAY_SIGNING_KEY, STRIPE_PRICE_MSP, PLUGIN_REGISTRY_PATH.
+RELAY_SIGNING_KEY, STRIPE_PRICE_MSP, PLUGIN_REGISTRY_PATH, CREDIT_PACKS, STUDENT_OSS_PROGRAM,
+STUDENT_DOMAINS, OSS_AUTO_APPROVE, AFFILIATE_PROGRAM, AFFILIATE_SHARE_PERCENT, AFFILIATE_MONTHS, EXPERTS_PATH.
+
+### Part 2: credits, programmes, affiliates, experts (features 109-112)
+
+Each is off until its variables are set; a bad value turns only that feature off, with a warning.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `CREDIT_PACKS` | none | `500:price_a,2000:price_b`: one-time packs of command credits ([docs/CREDITS.md](../../docs/CREDITS.md)) |
+| `STUDENT_OSS_PROGRAM` | off | `on`: free PRO for 12 months for students and maintainers ([docs/STUDENT-OSS.md](../../docs/STUDENT-OSS.md)); needs the portal |
+| `STUDENT_DOMAINS` | none | extra school domains on top of .edu and .ac.<cc> |
+| `OSS_AUTO_APPROVE` | on | `off`: a passing maintainer check still waits for `POST /admin/programs/<id>/approve` |
+| `AFFILIATE_PROGRAM` | off | `on`: affiliate codes and dashboard ([docs/AFFILIATES.md](../../docs/AFFILIATES.md)); needs the portal |
+| `AFFILIATE_SHARE_PERCENT` | 20 | 1-50, of each referred payment |
+| `AFFILIATE_MONTHS` | 12 | 1-60 months after the referred checkout |
+| `EXPERTS_PATH` | none | JSON expert directory ([docs/EXPERTS.md](../../docs/EXPERTS.md)); needs the portal |
+
+New Stripe webhook events to enable for these: `charge.refunded` (credit refunds, affiliate refunds) and
+`charge.succeeded` (card fingerprints for the affiliate self-referral check). New admin routes, behind
+`ADMIN_KEY`: `GET /admin/programs`, `POST /admin/programs/<id>/approve|reject`, `GET /admin/affiliates`,
+`POST /admin/affiliates/<id>/payouts`. **No route pays anyone**: affiliate payouts are made by hand and only
+recorded here. The MSP client health board (feature 114) is in [docs/MSP.md](../../docs/MSP.md).
 
 Prices are never in this code. Every STRIPE_PRICE_* value is a Stripe price id
 (price_...); the amount, currency and interval shown on /pricing are read from
