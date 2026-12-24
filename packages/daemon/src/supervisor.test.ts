@@ -169,7 +169,8 @@ describe('Supervisor.parseCommand', () => {
     let system = '';
     const supervisor = new Supervisor(CONFIG, {
       client: stubClient((request) => {
-        system = request.system;
+        // The first call is the parse; the second is the confidence rating (feature 63).
+        if (system === '') system = request.system;
         return okResponse(VALID_COMMAND);
       }),
     });
@@ -181,7 +182,7 @@ describe('Supervisor.parseCommand', () => {
     let user = '';
     const supervisor = new Supervisor(CONFIG, {
       client: stubClient((request) => {
-        user = JSON.stringify((request as { messages?: unknown }).messages);
+        if (user === '') user = JSON.stringify((request as { messages?: unknown }).messages);
         return okResponse(VALID_COMMAND);
       }),
     });

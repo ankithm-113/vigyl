@@ -53,7 +53,9 @@ function provider(answer: () => unknown): LlmProvider {
   return {
     name: 'anthropic',
     model: 'test-model',
-    async structured() {
+    async structured(req: { schemaName: string }) {
+      // The confidence rating (feature 63) is its own call; it does not take a scripted answer.
+      if (req.schemaName === 'confidence') return { parsed: { confidence: 1, why: 'scripted' }, stopReason: 'end_turn', totalTokens: 1 } as never;
       const parsed = answer();
       return { parsed, stopReason: 'end_turn', totalTokens: 1 } as never;
     },

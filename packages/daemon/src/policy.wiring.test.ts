@@ -303,7 +303,8 @@ describe('JIT grants', () => {
     s.parses.push(parsed({ isDestructive: true }));
     const destructive = await d.handleCommand('run ok', noop, { owner: 'dev-member' });
     assert.equal(destructive.status, 'approval_required');
-    assert.deepEqual(destructive.status === 'approval_required' && destructive.reasons, ['the action is destructive']);
+    // The fake Supervisor has no model, so the second opinion (feature 66) is unavailable: still an approval.
+    assert.deepEqual(destructive.status === 'approval_required' && destructive.reasons, ['the action is destructive', 'second opinion unavailable: decide without it']);
     s.parses.push(parsed({ command: 'node ok.js production' }));
     assert.equal((await d.handleCommand('run ok', noop, { owner: 'dev-member' })).status, 'approval_required');
   });

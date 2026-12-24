@@ -747,6 +747,56 @@ statusPage
     finish(await statusPageBuild());
   });
 
+// Part 2, features 61, 64, 65: server memory, dry runs and explanations. None runs a command.
+const memoryCommand = program
+  .command('memory')
+  .description('What Vigyl remembers about this server (.vigyl/memory.json)');
+
+memoryCommand
+  .command('list')
+  .description('List every remembered fact with its id')
+  .action(async () => {
+    const { memoryList } = await import('./commands/smart');
+    finish(memoryList());
+  });
+
+memoryCommand
+  .command('forget')
+  .description('Delete one fact')
+  .argument('<id>', 'the id from vigyl memory list')
+  .action(async (id: string) => {
+    const { memoryForget } = await import('./commands/smart');
+    finish(memoryForget(id));
+  });
+
+memoryCommand
+  .command('clear')
+  .description('Delete everything remembered about this server')
+  .option('--yes', 'confirm')
+  .action(async (flags: { yes?: boolean }) => {
+    const { memoryClear } = await import('./commands/smart');
+    finish(memoryClear(flags));
+  });
+
+program
+  .command('run')
+  .description('Show what a request would run, its risk and what it touches, without running it (--dry-run)')
+  .argument('<request>', 'the request, in quotes')
+  .option('--dry-run', 'parse and report only; nothing runs (required)')
+  .action(async (request: string, flags: { dryRun?: boolean }) => {
+    const { runDryRun } = await import('./commands/smart');
+    finish(await runDryRun(request, flags));
+  });
+
+program
+  .command('explain')
+  .description("Explain a shell command in plain language, with a risk rating from Vigyl's own checks")
+  .argument('<command>', 'the command, in quotes')
+  .action(async (command: string) => {
+    const { explainCommandCli } = await import('./commands/smart');
+    finish(await explainCommandCli(command));
+  });
+
 // `vigyl policy ...` (Month 15): .vigyl/policy.json. Read-only.
 const policyCommand = program
   .command('policy')
