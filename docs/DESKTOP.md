@@ -43,9 +43,10 @@ your system will warn the first time. That is expected for this build.
 open **System Settings > Privacy & Security**, scroll down, and click **Open
 Anyway** next to the Vigyl message.
 
-If macOS says **"Vigyl is damaged and can't be opened"**, that is the
-unsigned bundle plus the quarantine flag the browser added on download, not a
-broken file. Remove the flag once, then open it normally:
+The Mac build is ad-hoc signed (no Apple account), so macOS treats it like any
+app from an unidentified developer. If an older build says **"Vigyl is damaged
+and can't be opened"**, that is the quarantine flag the browser added on
+download, not a broken file. Remove the flag once, then open it normally:
 
 ```bash
 xattr -dr com.apple.quarantine /Applications/Vigyl.app

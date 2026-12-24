@@ -31,7 +31,9 @@ protocols:
 mac:
   category: public.app-category.developer-tools
   icon: build/icon.png
-  identity: null
+  # Ad-hoc signature (no certificate, no secret): a valid bundle signature, so a
+  # downloaded copy gets the usual Open Anyway prompt instead of "is damaged".
+  identity: "-"
   notarize: false
   hardenedRuntime: false
   target:
