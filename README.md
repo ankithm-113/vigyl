@@ -42,6 +42,12 @@ What works today:
   Grafana dashboards, alerts and Loki logs with approved annotations and
   silences ([docs/PROMETHEUS.md](docs/PROMETHEUS.md),
   [docs/GRAFANA.md](docs/GRAFANA.md)). Not yet tested against live servers.
+- **Kubernetes playbooks and deploy watch:** `/k8s heal <namespace>` reads pods
+  and walks a playbook for OOMKilled, crash loops, image pulls, pending volumes
+  and failing readiness probes; every change asks first. After a deploy, Vigyl
+  can watch health and propose a rollback for you to approve, never run one
+  ([docs/KUBERNETES-SELF-HEAL.md](docs/KUBERNETES-SELF-HEAL.md),
+  [docs/DEPLOY-WATCH.md](docs/DEPLOY-WATCH.md)). Not yet tested on a live cluster.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,
