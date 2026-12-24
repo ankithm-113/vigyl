@@ -545,6 +545,22 @@ export {
 } from './api-keys';
 
 export {
+  CLUSTERS_FILENAME,
+  ClusterStore,
+  ClusterStoreError,
+  MAX_CLUSTERS,
+  MAX_CLUSTER_MEMBERS,
+  clustersPath,
+  containsApiKeyLike,
+  defaultClusterDir,
+  isClusterName,
+  isKeyEnvName,
+  normalizeMemberUrl,
+  type Cluster,
+  type ClusterMember,
+} from './cluster-store';
+
+export {
   API_APPROVAL_MESSAGE,
   API_RESPONSE_TIMEOUT_MS,
   ApiServer,
