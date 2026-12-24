@@ -138,6 +138,8 @@ export {
   isAuditEventType,
   parseAuditTime,
   registerAuditSecrets,
+  scrubForExport,
+  secretValues,
   toCsv,
   toJsonl,
   type AuditBreak,
@@ -973,3 +975,53 @@ export {
   runInvestigation,
   type InvestigationOutcome,
 } from './investigate-command';
+
+export {
+  EMPTY_POLICY,
+  MAX_PATTERN_CHARS,
+  POLICY_FILENAME,
+  PolicyCache,
+  commandRequest,
+  commandRisk,
+  compilePattern,
+  evaluate as evaluatePolicy,
+  inWindow,
+  isReadOnlyCommand,
+  loadPolicy,
+  parsePolicy,
+  parsePolicyText,
+  parseWindow,
+  patternProblem,
+  policyPath,
+  resolveRole,
+  toolRequest,
+  type CompiledRule,
+  type Policy,
+  type PolicyDecision,
+  type PolicyLoad,
+  type PolicyRequest,
+  type RequesterRole,
+  type Risk,
+} from './policy';
+
+export {
+  GRANTS_FILENAME,
+  GRANT_USAGE,
+  GrantError,
+  GrantStore,
+  grantStatus,
+  isGrantScope,
+  parseGrantCommand,
+  type Grant,
+  type GrantCommand,
+  type GrantRequest,
+  type GrantStatus,
+} from './grants';
+
+export {
+  COMPLIANCE_FILES,
+  exportCompliance,
+  writeZip,
+  type ComplianceExportOptions,
+  type ComplianceExportResult,
+} from './compliance-export';

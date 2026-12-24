@@ -571,6 +571,47 @@ auditCommand
     finish(auditExport(flags));
   });
 
+// `vigyl policy ...` (Month 15): .vigyl/policy.json. Read-only.
+const policyCommand = program
+  .command('policy')
+  .description('Check the command policy in .vigyl/policy.json, or see what it decides for a command');
+
+policyCommand
+  .command('validate')
+  .description('Parse policy.json and list every problem')
+  .action(async () => {
+    const { policyValidate } = await import('./commands/policy');
+    finish(policyValidate());
+  });
+
+policyCommand
+  .command('test')
+  .description('Show the decision and rule id a command would get')
+  .argument('<command>', 'the shell command, in quotes')
+  .option('--role <role>', 'owner, admin, member, viewer, api or system')
+  .option('--user <key>', 'the requester (a chat id, a device id, slack:...)')
+  .option('--intent <action>', 'the parsed action: deploy, restart, stop, check, logs, build, test, exec, status')
+  .option('--at <iso>', 'evaluate at this time instead of now')
+  .action(async (command: string, flags: { role?: string; user?: string; intent?: string; at?: string }) => {
+    const { policyTest } = await import('./commands/policy');
+    finish(policyTest(command, flags));
+  });
+
+// `vigyl compliance export` (Month 15): evidence for SOC 2 / ISO 27001 reviews.
+program
+  .command('compliance')
+  .description('Write compliance evidence (audit slices, approvals, access review, policies, grants)')
+  .command('export')
+  .description('Write an evidence folder and a .zip for a date range')
+  .requiredOption('--from <date>', 'from this date (2026-10-01) or ISO time')
+  .requiredOption('--to <date>', 'up to and including this date or ISO time')
+  .option('--out <dir>', 'where the folder goes (default .vigyl/compliance)')
+  .option('--no-zip', 'write the folder only')
+  .action(async (flags: { from?: string; to?: string; out?: string; zip?: boolean }) => {
+    const { complianceExport } = await import('./commands/compliance');
+    finish(complianceExport(flags));
+  });
+
 // `vigyl api-key ...` and `vigyl api status` — keys for the REST API (Month 9).
 // A key is shown once by create; only its hash is stored. Keys never approve.
 const apiKey = program

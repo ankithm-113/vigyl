@@ -680,6 +680,7 @@ export class TelegramInterface {
     this.installAgentCommand();
     this.installK8sCommand();
     this.installCiCommand();
+    this.installGrantCommands();
     this.installRunbookCommand();
     this.installApprovalButtons();
     this.installNaturalLanguage();
@@ -942,6 +943,25 @@ export class TelegramInterface {
         presenter.dispose();
       }
     });
+  }
+
+  /** /grant and /grants (Month 15, grants.ts): the same handleCommand route as /agent. */
+  private installGrantCommands(): void {
+    for (const name of ['grant', 'grants'] as const) {
+      this.bot.command(name, async (ctx) => {
+        const presenter = new ProgressPresenter(ctx);
+        try {
+          const result = await this.daemon.handleCommand(('/' + name + ' ' + ctx.match.trim()).trim(), (line) => presenter.push(line), {
+            owner: ctx.chat.id,
+          });
+          await this.send(ctx, result);
+        } catch (err) {
+          await this.reportUnexpected(ctx, err);
+        } finally {
+          presenter.dispose();
+        }
+      });
+    }
   }
 
   /** /ci heal <provider> <id> (Month 12): the same handleCommand route as /agent. */
