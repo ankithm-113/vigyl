@@ -9,6 +9,7 @@ import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webh
 import { activatedPage, checkoutFailurePage, createPriceCache, html, pricingPage } from './pages';
 import { createPortalHandler, type PortalHooks } from './portal';
 import { checkReferralCoupon, checkoutReferral, isReferralCode } from './referrals';
+import { createRelayLimiter, isClientKey, isServerId, issueServerCredential, roomFor } from './relay';
 
 const SIGNATURE_ERROR = { error: 'Invalid webhook signature' };
 // GET /r/<code> does no database or Stripe work, but it is public, so it gets
@@ -117,6 +118,7 @@ export function createServer(deps: Dependencies & PortalHooks) {
   const referrals = !!config.stripeReferralCoupon;
   const refField = (value: unknown) => referrals && isReferralCode(value) ? value : undefined;
   let redirects: number[] = [];
+  const relayLimiter = createRelayLimiter();
 
   return httpServer(async (request, response) => {
     try {
@@ -180,6 +182,31 @@ export function createServer(deps: Dependencies & PortalHooks) {
           html(response, 200, activatedPage());
           return;
         }
+      }
+      // POST /relay/credential (Month 10): a daemon's licence key in the body,
+      // checked exactly as /license/validate checks it, for a short-lived relay
+      // server credential. Absent entirely (404) without RELAY_SIGNING_KEY.
+      if (path === '/relay/credential' && request.method === 'POST' && config.relaySigningKey) {
+        const body = parseObject(await readBody(request, 4096));
+        if (!isLicenseKey(body.key) || !isServerId(body.serverId) || !isClientKey(body.clientKey)) {
+          json(response, 400, { error: 'Send JSON: { key, serverId, clientKey }' });
+          return;
+        }
+        const keyHash = hashKey(body.key);
+        const wait = relayLimiter.take(keyHash, clock().getTime());
+        if (wait !== undefined) {
+          response.setHeader('Retry-After', wait);
+          json(response, 429, { error: 'Too many requests' });
+          return;
+        }
+        const license = byHash(db, keyHash);
+        if (!license || !license.active || !(Date.parse(license.valid_until) > clock().getTime())) {
+          json(response, 403, { error: 'Licence not valid for the relay' });
+          return;
+        }
+        const room = roomFor(config.relaySigningKey, license, body.serverId);
+        json(response, 200, issueServerCredential(config.relaySigningKey, room, body.clientKey, clock().getTime()));
+        return;
       }
       if (request.method !== 'POST' || !['/webhooks/stripe', '/license/validate', '/checkout'].includes(path ?? '')) {
         json(response, 404, { error: 'Not found' });

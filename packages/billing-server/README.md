@@ -11,7 +11,8 @@ LICENSE_KEY_SECRET, SMTP_HOST, SMTP_USER, SMTP_PASS.
 
 Optional: SMTP_PORT, MAIL_FROM, PUBLIC_URL, DB_PATH, PORT, STRIPE_PRICE_PRO_ANNUAL,
 STRIPE_PRICE_TEAM_ANNUAL, STRIPE_PRICE_ENTERPRISE, STRIPE_PRICE_ENTERPRISE_ANNUAL,
-WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, STRIPE_REFERRAL_COUPON.
+WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, STRIPE_REFERRAL_COUPON,
+RELAY_SIGNING_KEY.
 
 Prices are never in this code. Every STRIPE_PRICE_* value is a Stripe price id
 (price_...); the amount, currency and interval shown on /pricing are read from
@@ -95,6 +96,19 @@ allowed.
 
 Keep LICENSE_KEY_SECRET stable and securely backed up; changing it prevents re-deriving existing licence keys.
 SQLite stores only the hashes, not usable keys. Back up the database separately.
+
+## Relay credentials
+
+`POST /relay/credential` exists only when `RELAY_SIGNING_KEY` is set (32+
+characters; the relay holds the same value and nothing else does). A daemon
+sends `{ key, serverId, clientKey }`: its licence key, its server id and the
+public half of its Ed25519 room key. The licence is checked exactly as
+`/license/validate` checks it; a valid one gets a 15-minute server credential
+for a room derived here from the subscription and server id, so one licence
+cannot open another's room. Refused licences get `403`, bad shapes `400`,
+and the route is rate limited (10 a minute per licence, 300 a minute in
+total). The key signs server credentials only: phones get theirs from their
+own daemon. See docs/RELAY.md.
 
 ## Admin metrics
 
