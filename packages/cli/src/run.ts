@@ -407,6 +407,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       metrics: () => daemon.metrics(),
       approvers: ownerApprovers,
       requestApproval: askOwner,
+      // Part 2 (106, 107): the shell integration and the browser extension. Runs nothing.
+      explain: (request) => daemon.explainFailure(request),
     });
     if (api === undefined) {
       console.error(chalk.yellow(`⚠ API server did not start on ${config.api.host}:${config.api.port} (see the log).`));

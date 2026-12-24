@@ -3,6 +3,8 @@
  * HTTP with an API key (`vigyl api-key create`).
  *
  *   POST /v1/commands        run a request              commands:run
+ *   POST /v1/commands/explain explain a failure; runs   commands:read
+ *                             nothing (part 2, 106/107)
  *   GET  /v1/commands/<id>   poll one of this key's     commands:run or commands:read
  *   GET  /v1/commands        this key's recent ones     commands:run or commands:read
  *   GET  /v1/status          version, uptime, plan      status:read
@@ -44,6 +46,7 @@ import { logger } from './logger';
 import type { MetricsOutcome } from './metrics';
 import type { ProgressReporter } from './self-heal';
 import { isLoopbackHost } from './ws-server';
+import { parseFailureExplainBody, type FailureExplainRequest } from './failure-explain';
 
 /** The daemon call the API needs. VigylDaemon has it; tests fake it. */
 export interface ApiCommands {
@@ -99,6 +102,11 @@ export interface ApiServerOptions {
   responseTimeoutMs?: number;
   /** Clock in ms, for tests. */
   now?: () => number;
+  /**
+   * Part 2 (106, 107): explain a failed command or selected text. Read-only:
+   * nothing is run. Absent, the route answers 503.
+   */
+  explain?: (request: FailureExplainRequest) => Promise<{ text: string; failureType: string }>;
 }
 
 export const DEFAULT_API_PORT = 8475;
@@ -242,6 +250,7 @@ function readBody(req: http.IncomingMessage): Promise<BodyResult> {
 }
 
 type Route =
+  | { kind: 'explain' }
   | { kind: 'commands' }
   | { kind: 'command'; id: string }
   | { kind: 'status' }
@@ -249,6 +258,7 @@ type Route =
 
 function route(pathname: string): Route | undefined {
   if (pathname === '/v1/commands') return { kind: 'commands' };
+  if (pathname === '/v1/commands/explain') return { kind: 'explain' };
   if (pathname === '/v1/status') return { kind: 'status' };
   if (pathname === '/v1/metrics') return { kind: 'metrics' };
   const match = COMMAND_ID_PATTERN.exec(pathname);
@@ -257,6 +267,7 @@ function route(pathname: string): Route | undefined {
 }
 
 function allowedMethods(found: Route): string[] {
+  if (found.kind === 'explain') return ['POST'];
   return found.kind === 'commands' ? ['GET', 'POST'] : ['GET'];
 }
 
@@ -374,6 +385,8 @@ export class ApiServer {
     const needed: ApiScope[] =
       found.kind === 'status' ? ['status:read']
         : found.kind === 'metrics' ? ['metrics:read']
+          // Explaining runs nothing, so a read-only key is enough (and is what the shell and extension use).
+          : found.kind === 'explain' ? ['commands:read']
           : req.method === 'POST' ? ['commands:run']
             : ['commands:run', 'commands:read'];
     if (!needed.some((scope) => key.scopes.includes(scope))) {
@@ -400,6 +413,9 @@ export class ApiServer {
       case 'metrics':
         req.resume();
         await this.sendMetrics(res);
+        return;
+      case 'explain':
+        await this.postExplain(req, res, key);
         return;
       case 'command': {
         req.resume();
@@ -444,6 +460,43 @@ export class ApiServer {
       return;
     }
     this.send(res, 503, { error: outcome.reason, message: outcome.message });
+  }
+
+  /** POST /v1/commands/explain: the read-only failure explainer. Nothing is run, nothing is kept. */
+  private async postExplain(req: http.IncomingMessage, res: http.ServerResponse, key: AuthenticatedKey): Promise<void> {
+    if (!isJsonContentType(typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined)) {
+      req.resume();
+      this.send(res, 415, { error: 'content_type', message: 'Send application/json.' });
+      return;
+    }
+    const body = await readBody(req);
+    if (!body.ok) {
+      this.send(res, body.status, { error: 'body', message: body.message }, { Connection: 'close' });
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body.body.toString('utf8'));
+    } catch {
+      this.send(res, 400, { error: 'json', message: 'The body is not valid JSON.' });
+      return;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      this.send(res, 400, { error: 'json', message: 'The body must be a JSON object.' });
+      return;
+    }
+    const request = parseFailureExplainBody(parsed as Record<string, unknown>);
+    if ('error' in request) {
+      this.send(res, 400, { error: 'body', message: request.error });
+      return;
+    }
+    if (this.options.explain === undefined) {
+      this.send(res, 503, { error: 'unavailable', message: 'Explaining is not available on this daemon.' });
+      return;
+    }
+    logger.info('API explain request', { keyId: key.id, client: request.client ?? 'unknown' });
+    const answer = await this.options.explain(request);
+    this.send(res, 200, { status: 'explained', failureType: answer.failureType, explanation: clean(answer.text), ran: false });
   }
 
   private async post(req: http.IncomingMessage, res: http.ServerResponse, key: AuthenticatedKey, withOutput: boolean): Promise<void> {

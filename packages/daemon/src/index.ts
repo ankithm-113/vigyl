@@ -668,7 +668,12 @@ export {
   resolvePluginBin,
   searchRegistry,
   setPluginEnabled,
+  setPluginPermissions,
   sha512Integrity,
+  upgradePlugin,
+  checkPackageManifest,
+  approvedPermissions,
+  needsReapproval,
   verifyInstalled,
   type InstallOptions,
   type InstalledPlugin,
@@ -1441,3 +1446,68 @@ export { WarRoomService, formatWarRoom, type WarRoomView } from './warroom';
 export { HandoverService, renderHandover, type HandoverRecord } from './handover';
 export { estimateImpact, formatImpact, type ImpactEstimate } from './impact';
 export { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
+
+// Part 2, platform and ecosystem (103-108).
+export {
+  PACKAGE_MANIFEST_FILENAME,
+  PermissionError,
+  PluginPermissionsSchema,
+  TOOL_RISKS,
+  annotationRisk,
+  canonicalPermissions,
+  describePermissions,
+  diffPermissions,
+  effectiveToolRisk,
+  hostAllowed,
+  isFileGlob,
+  isHostPattern,
+  parsePermissions,
+  permissionsDigest,
+  permissionsWithin,
+  readPackageManifest,
+  samePermissions,
+  type NetworkPermission,
+  type PluginPermissions,
+  type ToolRisk,
+} from './plugin-permissions';
+export { PluginNetworkProxy, parseConnectTarget, proxyEnv } from './plugin-proxy';
+export {
+  TemplateError,
+  TemplateSchema,
+  applyPlan,
+  formatTemplatePlan,
+  loadTemplate,
+  loadTemplates,
+  planTemplate,
+  type LoadedTemplate,
+  type PlannedWrite,
+  type TemplateData,
+  type TemplatePlan,
+} from './templates';
+export {
+  HubError,
+  HubRegistrySchema,
+  UNREVIEWED_BANNER,
+  findHubRunbook,
+  formatLocalStats,
+  installHubRunbook,
+  installedRunbookText,
+  loadHubRegistry,
+  localRunbookStats,
+  parseHubRegistry,
+  readHubRunbook,
+  searchHub,
+  sha256Hex,
+  type HubEntry,
+  type HubRegistry,
+  type LocalRunbookStats,
+} from './runbook-hub';
+export {
+  FAILURE_LIMITS,
+  explainFailure,
+  lastLines,
+  parseFailureExplainBody,
+  type FailureExplainRequest,
+  type FailureExplanation,
+} from './failure-explain';
+export { badgeSlug, badgesDir, buildBadges, lastDeployFromAudit, renderBadge, writeBadges, type BadgeFile } from './status-badges';

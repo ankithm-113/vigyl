@@ -13,6 +13,13 @@
  * Paid plugins (Month 16): installing one needs this server's licence to list
  * it as bought, asked of the billing server at install time. `vigyl plugin
  * buy` only prints a Stripe Checkout link; nothing is charged from here.
+ *
+ * Permission manifests (part 2, feature 103): install shows the plugin's
+ * declared tools, env, network and files before the typed yes and records the
+ * approved manifest in its config entry. `upgrade` shows what changed and
+ * asks again when anything did; `approve` records the registry's manifest for
+ * a plugin installed before manifests existed. The daemon will not start a
+ * plugin without an approved manifest.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -23,7 +30,13 @@ import {
   ConfigError,
   PluginError,
   addPluginServer,
+  approvedPermissions,
+  describePermissions,
+  diffPermissions,
   findPlugin,
+  needsReapproval,
+  setPluginPermissions,
+  upgradePlugin,
   findPluginServer,
   installPlugin,
   isPaidPlugin,
@@ -160,6 +173,8 @@ function describeEntry(entry: PluginEntry): string[] {
     ...(isPaidPlugin(entry)
       ? [`  Price:     ${priceOf(entry)} once, per licence (${Math.round(payoutShare(entry) * 100)}% to ${entry.author})`]
       : []),
+    '  Permissions (approved on install, enforced by the daemon):',
+    ...describePermissions(entry.permissions).map((line) => '    ' + line),
   ];
 }
 
@@ -238,7 +253,8 @@ export async function pluginInstall(name: string, options: PluginCommandOptions 
     console.log(chalk.yellow('⚠ This runs third-party code on this server.'));
     console.log(chalk.yellow('  Install scripts are not run, and the package is checked against the integrity above.'));
     console.log(chalk.yellow('  The plugin is installed disabled; every one of its tools will need your approval.'));
-    if (!(await confirmed(options, 'Type yes to install'))) {
+    console.log(chalk.yellow('  Tools not listed above are refused. Network is a best-effort proxy guard, files are advisory.'));
+    if (!(await confirmed(options, 'Type yes to approve these permissions and install'))) {
       console.log('Not installed.');
       return 1;
     }
@@ -260,6 +276,92 @@ export async function pluginInstall(name: string, options: PluginCommandOptions 
     const missing = missingEnv(entry.env, options.env ?? process.env);
     if (missing.length > 0) console.log(`  Put these in .env before enabling: ${missing.join(', ')}`);
     console.log(`  Next: vigyl plugin enable ${entry.name}, then restart the daemon.`);
+    return 0;
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+// ---- approve / upgrade -------------------------------------------------------
+
+/**
+ * Record the registry's manifest for an installed plugin, after showing what
+ * changes. For a plugin installed before manifests existed, or one whose
+ * registry manifest changed without a new version.
+ */
+export async function pluginApprove(name: string, options: PluginCommandOptions = {}): Promise<number> {
+  try {
+    const entry = findPlugin(registryOf(options), name);
+    const ctx = configContext(options);
+    const server = findPluginServer(ctx.raw, name);
+    if (!server) throw new PluginError('not_installed', `${name} is not installed. See: vigyl plugin list`);
+    const record = readPluginRecord(ctx.config.workspace_root, name);
+    if (record && record.version !== entry.version) {
+      throw new PluginError('needs_approval', `${name} ${record.version} is installed and the registry has ${entry.version}. Run: vigyl plugin upgrade ${name}`);
+    }
+    if (!needsReapproval(server, entry)) {
+      console.log(`${name}'s permissions are already approved.`);
+      return 0;
+    }
+    console.log(`${chalk.bold(name)}: permissions to approve`);
+    for (const line of diffPermissions(approvedPermissions(server), entry.permissions)) console.log('  ' + line);
+    if (!(await confirmed(options, 'Type yes to approve'))) {
+      console.log('Not approved.');
+      return 1;
+    }
+    writeConfig(ctx.file, setPluginPermissions(ctx.raw, name, entry.permissions));
+    console.log(chalk.green(`✓ ${name}'s permissions approved.`) + ' Restart the daemon to apply them.');
+    return 0;
+  } catch (err) {
+    return fail(err);
+  }
+}
+
+/**
+ * Install the registry's version over the installed one. A manifest that
+ * changed is shown line by line and needs a typed yes; the plugin is
+ * disabled when it did, so turning it back on is a decision too.
+ */
+export async function pluginUpgrade(name: string, options: PluginCommandOptions = {}): Promise<number> {
+  try {
+    const entry = findPlugin(registryOf(options), name);
+    const ctx = configContext(options);
+    const server = findPluginServer(ctx.raw, name);
+    if (!server) throw new PluginError('not_installed', `${name} is not installed. See: vigyl plugin list`);
+    const record = readPluginRecord(ctx.config.workspace_root, name);
+    if (record && record.version === entry.version && !needsReapproval(server, entry)) {
+      console.log(`${name} is already at ${entry.version}.`);
+      return 0;
+    }
+    if (isPaidPlugin(entry)) {
+      const billing = billingOf(options, ctx.config);
+      const state = await billing.refresh();
+      if (state === 'unavailable' || state === 'malformed' || !billing.purchasedPlugins().includes(entry.name)) {
+        throw new PluginError('purchase_required', `${entry.name} is a paid plugin and the purchase could not be confirmed.`);
+      }
+    }
+    const changes = diffPermissions(approvedPermissions(server), entry.permissions);
+    console.log(`${chalk.bold(name)}: ${record ? record.version : '?'} -> ${entry.version} (${entry.package}, ${entry.integrity})`);
+    if (changes.length === 0) {
+      console.log('  Permissions: unchanged.');
+    } else {
+      console.log(chalk.yellow('  The permission manifest changed and needs your approval again:'));
+      for (const line of changes) console.log('    ' + line);
+    }
+    if (!(await confirmed(options, changes.length === 0 ? 'Type yes to upgrade' : 'Type yes to approve the new permissions and upgrade'))) {
+      console.log('Not upgraded.');
+      return 1;
+    }
+    const installed = await upgradePlugin(entry, {
+      workspaceRoot: ctx.config.workspace_root,
+      ...(options.npm ? { npm: options.npm } : {}),
+    });
+    let raw = setPluginPermissions(ctx.raw, name, entry.permissions, installed.server.args);
+    if (changes.length > 0) raw = setPluginEnabled(raw, name, false);
+    writeConfig(ctx.file, raw);
+    console.log(chalk.green(`✓ ${name} upgraded to ${entry.version} and verified.`));
+    if (changes.length > 0) console.log(`  It is disabled until you run: vigyl plugin enable ${name}`);
+    console.log('  Restart the daemon to load it.');
     return 0;
   } catch (err) {
     return fail(err);
@@ -303,9 +405,11 @@ export function pluginList(options: PluginCommandOptions = {}): number {
       const record = readPluginRecord(ctx.config.workspace_root, name);
       const state = server['enabled'] === true ? chalk.green('enabled') : 'disabled';
       const trusted = Array.isArray(server['trust_tools']) ? (server['trust_tools'] as unknown[]).map(String) : [];
+      const approved = approvedPermissions(server) !== undefined;
       console.log(
         `${chalk.bold(name)}  ${record ? record.package + '@' + record.version : chalk.red('files missing')}  ${state}` +
-          (trusted.length > 0 ? chalk.yellow(`  trusts: ${trusted.join(', ')}`) : ''),
+          (trusted.length > 0 ? chalk.yellow(`  trusts: ${trusted.join(', ')}`) : '') +
+          (approved ? '' : chalk.red(`  no approved permissions: vigyl plugin approve ${name}`)),
       );
     }
     return 0;
@@ -319,6 +423,10 @@ export async function pluginEnable(name: string, options: PluginCommandOptions =
     const ctx = configContext(options);
     const server = findPluginServer(ctx.raw, name);
     if (!server) throw new PluginError('not_installed', `${name} is not installed. See: vigyl plugin list`);
+
+    if (approvedPermissions(server) === undefined) {
+      throw new PluginError('needs_approval', `${name} has no approved permission manifest. Run: vigyl plugin approve ${name}`);
+    }
 
     // The files may have changed since the install: check them again.
     const record = readPluginRecord(ctx.config.workspace_root, name);
