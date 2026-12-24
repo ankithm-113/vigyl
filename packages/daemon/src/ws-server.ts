@@ -48,6 +48,7 @@ import type { AnalysisOutcome, ApprovalRequiredResult, BillingStatus } from './d
 import type { InvestigationOutcome } from './investigate-command';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
 import { DeviceAlertLimiter, type AlertEvent, type AlertFeedLike, type AlertRecord } from './alerts';
+import { FullOutputCache, applyLowBandwidth, isRequestId, logsReplyText } from './low-bandwidth';
 import {
   NO_INTERFACES,
   buildServerInfo,
@@ -116,6 +117,13 @@ export interface ClientMessage {
   payload: {
     text?: string;
     approvalId?: string;
+    /**
+     * On `command` (part 2, feature 71): the phone is on a weak connection.
+     * The result's output comes back summarized (first and last lines and a
+     * count) and the full output is kept for `/logs <request id>`. Additive:
+     * an older daemon drops the field and sends everything.
+     */
+    low_bandwidth?: boolean;
   };
 }
 
@@ -222,7 +230,8 @@ export function parseClientMessage(raw: string): { message?: ClientMessage; reas
   if (type === 'command') {
     const text = typeof payload.text === 'string' ? payload.text.trim() : '';
     if (text === '') return { reason: 'command has no text' };
-    return { message: { id, type, payload: { text } } };
+    // Only a literal true counts: anything else is a full-output request.
+    return { message: { id, type, payload: { text, ...(payload.low_bandwidth === true ? { low_bandwidth: true } : {}) } } };
   }
 
   if (type === 'approve' || type === 'deny') {
@@ -524,7 +533,16 @@ export interface WsDaemonLike {
   metrics?(): Promise<MetricsOutcome>;
   /** Log, health and escalation alerts for the app; absent means none are sent. */
   readonly alerts?: AlertFeedLike;
+  /** CPU, memory and disk with the current health alerts, for /health (part 2); absent means not offered. */
+  healthSnapshot?(): Promise<{ metrics: { cpuPercent: number; memoryPercent: number; diskPercent?: number }; alerts: Array<{ message: string }> }>;
 }
+
+/**
+ * What this server answers for the phone beyond commands, in `hello`, so the
+ * app asks only a server that has it. Part 2 (features 67-72): summarized
+ * results and /logs, /health, and the incident commands the incident screen reads.
+ */
+export const MOBILE_FEATURES: readonly string[] = ['low_bandwidth', 'logs', 'incidents'];
 
 export interface WsServerOptions {
   port?: number;
@@ -630,6 +648,8 @@ export class VigylWebSocketServer {
   private readonly createdAt = Date.now();
   /** Approvals pushed from a chat (pushApproval), shown again to an owner device that connects later. */
   private readonly pushedApprovals = new Map<string, { event: ServerEvent; expiresAt: number }>();
+  /** The full output behind each device's summarized (low-bandwidth) results, for /logs. Memory only. */
+  private readonly fullOutputs = new FullOutputCache();
 
   constructor(
     private readonly daemon: WsDaemonLike,
@@ -884,6 +904,62 @@ export class VigylWebSocketServer {
       return;
     }
     this.send(socket, { id, type: 'success', payload: { message: 'Alerts', data: { status: 'alerts', alerts: feed.recent() } } });
+  }
+
+  private sendFullOutput(socket: DeviceSocket, id: string, deviceId: string, requestId: string | undefined): void {
+    const kept = requestId === undefined || isRequestId(requestId) ? this.fullOutputs.get(deviceId, requestId) : undefined;
+    if (kept === undefined) {
+      this.send(socket, {
+        id,
+        type: 'error',
+        payload: {
+          message: 'No full output kept for that request. Only the last 5 summarized results are kept, until the server restarts.',
+          data: { status: 'refused' },
+        },
+      });
+      return;
+    }
+    const reply = logsReplyText(kept.output);
+    this.send(socket, { id, type: 'success', payload: { message: 'Full output', data: { status: 'logs', id: kept.id, ...reply } } });
+  }
+
+  private async sendHealth(socket: DeviceSocket, id: string): Promise<void> {
+    const snapshot = this.daemon.healthSnapshot?.bind(this.daemon);
+    if (!snapshot) {
+      this.send(socket, { id, type: 'error', payload: { message: 'Health checks are not available on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    let result: Awaited<ReturnType<NonNullable<WsDaemonLike['healthSnapshot']>>>;
+    try {
+      result = await snapshot();
+    } catch (err) {
+      logger.warn('Health snapshot failed', { reason: err instanceof Error ? err.message : String(err) });
+      this.send(socket, { id, type: 'error', payload: { message: 'The health check failed on the server.', data: { status: 'refused' } } });
+      return;
+    }
+    const { metrics, alerts } = result;
+    const pct = (value: number): string => Math.round(value) + '%';
+    const readings = 'CPU ' + pct(metrics.cpuPercent) + ', memory ' + pct(metrics.memoryPercent) +
+      (metrics.diskPercent === undefined ? '' : ', disk ' + pct(metrics.diskPercent));
+    const message = alerts.length === 0
+      ? 'Healthy. ' + readings + '.'
+      : alerts.length + (alerts.length === 1 ? ' problem: ' : ' problems: ') +
+        alerts.slice(0, 3).map((alert) => alert.message).join('; ') + '. ' + readings + '.';
+    this.send(socket, {
+      id,
+      type: 'success',
+      payload: {
+        message,
+        data: {
+          status: 'health',
+          healthy: alerts.length === 0,
+          cpuPercent: metrics.cpuPercent,
+          memoryPercent: metrics.memoryPercent,
+          diskPercent: metrics.diskPercent ?? null,
+          problems: alerts.length,
+        },
+      },
+    });
   }
 
   private sendTeam(socket: DeviceSocket, id: string, deviceId: string): void {
@@ -1228,7 +1304,11 @@ export class VigylWebSocketServer {
       payload: {
         message: 'Connected to the Vigyl daemon',
         serverTime: Date.now(),
-        ...(this.daemon.alerts ? { features: ['alerts'] } : {}),
+        features: [
+          ...(this.daemon.alerts ? ['alerts'] : []),
+          ...MOBILE_FEATURES,
+          ...(this.daemon.healthSnapshot ? ['health'] : []),
+        ],
       },
     });
     // The pipeline screen starts from the truth, not from "all idle": a device
@@ -1336,6 +1416,17 @@ export class VigylWebSocketServer {
         this.sendOnCall(client.socket, message.id, client.deviceId, words);
         return;
       }
+      // Part 2 (feature 71): the full output behind a summarized result, this
+      // device's own only. Answered here: no runner, history, billing or model.
+      if (words[0]?.toLowerCase() === '/logs' && words.length <= 2) {
+        this.sendFullOutput(client.socket, message.id, client.deviceId, words[1]);
+        return;
+      }
+      // Part 2 (feature 68): "is production healthy?" from a phone shortcut. Read only.
+      if (words[0]?.toLowerCase() === '/health' && words.length === 1) {
+        await this.sendHealth(client.socket, message.id);
+        return;
+      }
 
       if (message.type === 'command') {
         // Decided before the request is made, so the approval it may create
@@ -1354,7 +1445,12 @@ export class VigylWebSocketServer {
             payload: { message: String(limited.message ?? 'Free tier limit reached.'), ...limited.billing },
           });
         }
-        const event = toEvent(message.id, result);
+        let event = toEvent(message.id, result);
+        if (message.payload.low_bandwidth === true) {
+          const summarized = applyLowBandwidth(event);
+          event = summarized.event;
+          if (summarized.full !== undefined) this.fullOutputs.put(client.deviceId, message.id, summarized.full);
+        }
         this.send(client.socket, event);
         if (routing !== undefined && event.type === 'hitl_request') this.forwardToOnCall(event, routing);
         return;
