@@ -95,6 +95,17 @@ export interface WebhookServerOptions {
   now?: () => number;
   /** Takes verified github/gitlab events (Month 12). Without it they are acknowledged and ignored. */
   ci?: CiWebhookHandler;
+  /**
+   * Routes outside /webhook/<id> that read the request themselves (Month 14:
+   * /whatsapp/webhook, /email/inbound). Each verifies its own sender.
+   */
+  rawRoutes?: readonly RawWebhookRoute[];
+}
+
+/** A route that handles the whole request, method and body included. */
+export interface RawWebhookRoute {
+  matches(pathname: string): boolean;
+  handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void>;
 }
 
 export const DEFAULT_WEBHOOK_PORT = 8474;
@@ -152,7 +163,7 @@ function headerValue(value: string | string[] | undefined): string | undefined {
   return typeof value === 'string' ? value : undefined;
 }
 
-type BodyResult = { ok: true; body: Buffer } | { ok: false; status: number; message: string };
+export type BodyResult = { ok: true; body: Buffer } | { ok: false; status: number; message: string };
 
 function readBody(req: http.IncomingMessage, max = MAX_WEBHOOK_BODY_BYTES): Promise<BodyResult> {
   const tooLarge = 'Request body too large (' + Math.round(max / 1024) + ' KB at most).';
@@ -188,6 +199,9 @@ function readBody(req: http.IncomingMessage, max = MAX_WEBHOOK_BODY_BYTES): Prom
     });
   });
 }
+
+/** The capped body reader, for raw routes. */
+export const readWebhookBody = readBody;
 
 /** The response body for a finished command, and its HTTP status. */
 export function webhookResponse(result: CommandResult): { status: number; body: Record<string, unknown> } {
@@ -332,6 +346,14 @@ export class WebhookServer {
     }
     const match = ID_SEGMENT.exec(pathname);
     if (match === null || match[1] === undefined) {
+      const raw = this.options.rawRoutes?.find((route) => route.matches(pathname));
+      if (raw !== undefined) {
+        void raw.handle(req, res).catch((err: unknown) => {
+          logger.warn('Webhook route failed', { path: pathname, reason: err instanceof Error ? err.message : String(err) });
+          this.send(res, 500, { error: 'internal', message: 'Internal error.' });
+        });
+        return;
+      }
       req.resume();
       this.send(res, 404, { error: 'not_found', message: 'Not found.' });
       return;
