@@ -1265,3 +1265,31 @@ export {
   type ComplianceExportOptions,
   type ComplianceExportResult,
 } from './compliance-export';
+
+// Part 2, features 73-78: built-in server health (no extra tools).
+export {
+  BuiltinHealth,
+  BuiltinHealthConfigSchema,
+  parseBuiltinHealthCommand,
+  type BuiltinHealthConfig,
+  type BuiltinHealthOptions,
+  type BuiltinHealthRequest,
+  type HealthReply,
+} from './builtin-health';
+export { collectSnapshot, formatBytes, formatSnapshot, type HealthSnapshot, type MountUsage, type ProcessRow, type Section } from './host-stats';
+export { UptimeStore, certificateStatuses, formatUptime, uptimePath, type CertStatus, type UptimeSummary } from './uptime-history';
+export { LogSearchError, searchLogs, searchSources, type LogQuery, type LogSearchResult, type SearchSource } from './log-search';
+export {
+  baselineFrom,
+  flagListeners,
+  formatListeners,
+  listListeners,
+  portsBaselinePath,
+  readPortsBaseline,
+  writePortsBaseline,
+  type FlaggedListener,
+  type Listener,
+  type PortsBaseline,
+} from './ports';
+export { buildServiceGraph, discoverServiceGraph, renderAsciiMap, renderSvgMap, type MapEdge, type MapNode, type ServiceGraph } from './service-map';
+export { HealthHistory, forecastAll, formatForecasts, linearRegression, type Forecast } from './forecast';

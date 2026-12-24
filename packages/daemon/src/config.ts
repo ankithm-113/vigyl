@@ -17,6 +17,7 @@ import { DEFAULT_GEMINI_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL, isLoopbac
 import { LOG_LEVELS, logger, setLogLevel } from './logger';
 import { SecretsGateConfigSchema } from './secrets-gate';
 import { CertWatchConfigSchema } from './cert-watch';
+import { BuiltinHealthConfigSchema } from './builtin-health-config';
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { vaultRefError } from './vault-refs';
 
@@ -1383,6 +1384,8 @@ export const VigylConfigSchema = z
     secrets_gate: SecretsGateConfigSchema.optional(),
     cert_watch: CertWatchConfigSchema.optional(),
     backup_verify: BackupVerifyConfigSchema.optional(),
+    /** Part 2: built-in health (uptime + health history, log search units, forecasts). Optional, read with defaults. */
+    builtin_health: BuiltinHealthConfigSchema.optional(),
 
     daemon: z
       .object({

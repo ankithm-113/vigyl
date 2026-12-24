@@ -351,6 +351,8 @@ export interface MonitorOptions {
   stateDir?: string;
   /** Tests: a detector to use instead of one built from `anomaly`. */
   anomalyDetector?: AnomalyDetector;
+  /** Part 2: every tick's readings and probe results (uptime history, forecasts). Must not throw. */
+  onReading?: (metrics: HealthMetrics, statuses: readonly ServiceStatus[]) => void;
 }
 
 export class HealthMonitor {
@@ -450,6 +452,11 @@ export class HealthMonitor {
       // Probed every tick alongside the metrics: a service that is down is the
       // alert people actually want, and it is cheap to check.
       const statuses = services.length === 0 ? [] : await probeServices(services);
+      try {
+        this.options.onReading?.(metrics, statuses);
+      } catch (err) {
+        logger.warn('Health reading hook failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
       const breaches = [...evaluate(metrics, this.options.thresholds), ...evaluateServices(statuses)];
       // Anomalies have their own consecutive-reading rule and cooldown, so they
       // bypass the threshold throttle (which clears whatever is not firing).
