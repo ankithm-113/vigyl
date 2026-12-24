@@ -104,6 +104,14 @@ variables always beat `.env`.
     // the webhooks themselves are in .vigyl/webhooks.json: see `vigyl webhook`
   },
 
+  "api": {
+    "enabled": false,                 // the REST API for CI and scripts; off until you turn it on
+    "host": "127.0.0.1",              // a non-loopback address is logged as a warning: plain HTTP
+    "port": 8475,
+    "requests_per_minute": 60         // per API key
+    // keys are in .vigyl/api-keys.json (hashed): see `vigyl api-key` and docs/API.md
+  },
+
   "analyze": {
     "paths": [],                      // absolute files or folders a REMOTE /analyze may read, beyond the workspace
     "watch": {
@@ -466,6 +474,19 @@ nginx) in front of it, and give the service the public **https** URL with the
 same `/webhook/<id>` path. Setting `host` to anything other than loopback
 (`0.0.0.0`, a LAN address) is allowed and logged as a warning when the server
 starts.
+
+**`api`** is the REST API for CI pipelines and scripts: `POST /v1/commands`,
+`GET /v1/commands/<id>`, `GET /v1/commands`, `GET /v1/status` and
+`GET /v1/metrics`, authenticated with `Authorization: Bearer <key>`. It is
+**off by default**; set `api.enabled` to `true` and restart. It is its own
+listener on 8475 (8474 is the webhooks'); if the port is taken the daemon logs
+a warning and runs without it. `requests_per_minute` (1-10000, default 60) is
+per key. Keys come from `vigyl api-key create <name> --scope <scope>...`, are
+shown once and stored only as SHA-256 hashes in `.vigyl/api-keys.json`. An API
+key can never approve: a command that needs approval answers `202` and is sent
+to your private Telegram chats. There are no environment overrides for this
+block. Endpoints, scopes, examples and exposure advice (keep it on 127.0.0.1
+behind a TLS reverse proxy) are in [API.md](API.md).
 
 **`analyze`** is log analysis. `/analyze <file path or service name>` from the
 app, Telegram or Slack (in Slack, `!vigyl /analyze ...`) reads the newest 500

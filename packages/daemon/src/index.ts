@@ -245,8 +245,10 @@ export {
 } from './slack';
 
 export {
+  API_OWNER_PREFIX,
   ApprovalStore,
   approvalReasons,
+  isApiOwner,
   type ApprovalDelegate,
   type ApprovalOwner,
   type ClaimFailure,
@@ -422,6 +424,44 @@ export {
   type WebhookLookup,
   type WebhookServerOptions,
 } from './webhook-server';
+
+export {
+  API_KEYS_FILENAME,
+  API_KEY_PREFIX,
+  API_KEY_USAGE_FILENAME,
+  API_SCOPES,
+  ApiKeyStore,
+  MAX_API_KEY_EXPIRY_DAYS,
+  apiKeyUsagePath,
+  apiKeysPath,
+  hashApiKey,
+  isApiKeyId,
+  isApiScope,
+  looksLikeApiKey,
+  validApiKeyName,
+  type ApiKeyRecord,
+  type ApiKeySummary,
+  type ApiScope,
+  type AuthenticatedKey,
+  type CreatedApiKey,
+} from './api-keys';
+
+export {
+  API_APPROVAL_MESSAGE,
+  API_RESPONSE_TIMEOUT_MS,
+  ApiServer,
+  DEFAULT_API_PORT,
+  MAX_API_BODY_BYTES,
+  apiBindingWarning,
+  apiOwner,
+  bearerToken,
+  startApiServer,
+  type ApiCommands,
+  type ApiKeyLookup,
+  type ApiServerOptions,
+  type ApiStatusFacts,
+  type ApprovalOutcome,
+} from './api-server';
 
 export {
   SecurityError,

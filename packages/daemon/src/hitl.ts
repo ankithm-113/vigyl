@@ -32,6 +32,18 @@ import type { ParsedCommand } from './supervisor';
  */
 export type ApprovalOwner = string | number;
 
+/** The owner prefix of a REST API key's requests (Month 9): 'api:<keyId>'. */
+export const API_OWNER_PREFIX = 'api:';
+
+/**
+ * An API key has no person behind it, so it may never approve, not even its
+ * own request: claim() refuses it before anything else. Its approvals go to
+ * the machine owner as delegates (api-server.ts).
+ */
+export function isApiOwner(owner: ApprovalOwner | undefined): boolean {
+  return typeof owner === 'string' && owner.startsWith(API_OWNER_PREFIX);
+}
+
 /**
  * Someone besides the requester who may approve or deny (Month 7: the device
  * on call). Checked when it acts, not only when the approval is made, so a
@@ -153,6 +165,12 @@ export class ApprovalStore<TSubject = ParsedCommand> {
    * be replayed to run a destructive command a second time.
    */
   claim(id: string, owner?: ApprovalOwner): ClaimResult<TSubject> {
+    // Before the lookup, and without removing anything: a key that tries
+    // leaves the approval pending for the person who can say yes.
+    if (isApiOwner(owner)) {
+      logger.warn('Approval claim by an API key refused', { approvalId: id, got: owner });
+      return { ok: false, failure: 'wrong_owner' };
+    }
     // Look this id up BEFORE sweeping expired entries. Sweeping first would
     // delete it and report 'unknown', so the user gets "expired or already
     // handled" and cannot tell whether their deploy ran. Checking its own

@@ -24,7 +24,7 @@ import type { Context } from 'grammy';
 import { logger } from './logger';
 import type { HealthAlert, HealthMetrics } from './health';
 import type { HistoryEntry } from './history';
-import type { AnalysisOutcome, CommandResult, DaemonStats, DaemonStatus } from './daemon';
+import type { AnalysisOutcome, ApprovalRequiredResult, CommandResult, DaemonStats, DaemonStatus } from './daemon';
 import type { McpTool } from './mcp-guy';
 import type { VigylDaemon } from './daemon';
 import type { StopReason } from './self-heal';
@@ -624,6 +624,8 @@ export class TelegramInterface {
   private readonly bot: Bot;
   private readonly daemon: VigylDaemon;
   private readonly allowedChatIds: readonly number[];
+  /** Approvals sent here for an API key, waiting for a button press. */
+  private readonly forwarded = new Map<string, { resolve: (outcome: CommandResult | 'denied') => void; expiresAt: number }>();
 
   /**
    * @param onPollingStopped invoked when long polling ends unexpectedly. In
@@ -947,6 +949,7 @@ export class TelegramInterface {
 
       if (parsed.action === 'deny') {
         const existed = this.daemon.deny(parsed.approvalId, { owner });
+        if (existed) this.settleForwarded(parsed.approvalId, 'denied');
         await ctx.answerCallbackQuery({ text: existed ? 'Cancelled.' : 'Already handled.' });
         await this.clearKeyboard(ctx);
         await ctx.reply(existed ? '❌ Cancelled — nothing was run.' : '❌ That approval is no longer pending.');
@@ -965,6 +968,8 @@ export class TelegramInterface {
           (line) => presenter.push(line),
           { owner },
         );
+        // A refusal (expired, someone else's) leaves the forwarded request waiting.
+        if (result.status !== 'rejected' && result.status !== 'busy') this.settleForwarded(parsed.approvalId, result);
         await this.send(ctx, result);
       } catch (err) {
         await this.reportUnexpected(ctx, err);
@@ -1056,6 +1061,45 @@ export class TelegramInterface {
     await ctx
       .reply(`⚠️ <b>Something went wrong</b>\n${codeBlock(reason)}`, { parse_mode: 'HTML' })
       .catch(() => undefined);
+  }
+
+  /**
+   * Send an approval asked for by something with no chat of its own (a REST
+   * API key, Month 9) to every authorized private chat, with the usual
+   * Approve / Deny buttons. The approval must already name those chats as
+   * delegates, or pressing a button is refused as someone else's. Resolves
+   * with the result when one of them approves, or 'denied'; an approval left
+   * to expire never resolves and is dropped from the map at the next call.
+   */
+  requestApproval(result: ApprovalRequiredResult, requestedBy: string): Promise<CommandResult | 'denied'> {
+    const now = Date.now();
+    for (const [id, entry] of this.forwarded) if (entry.expiresAt <= now) this.forwarded.delete(id);
+    const rendered = renderResult(result);
+    const text = clampMessage('🔑 <b>Requested by ' + escapeHtml(requestedBy) + '</b>' + String.fromCharCode(10) + rendered.text);
+    const markup = rendered.keyboard === undefined ? {} : { reply_markup: rendered.keyboard };
+    for (const chatId of this.approverChatIds()) {
+      this.bot.api.sendMessage(chatId, text, { parse_mode: 'HTML', ...markup }).catch((err: unknown) => {
+        logger.warn('Could not deliver an API approval request', {
+          chatId,
+          reason: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+    return new Promise((resolve) => {
+      this.forwarded.set(result.approvalId, { resolve, expiresAt: result.expiresAt });
+    });
+  }
+
+  /** Private chats only: a group member is not the machine owner. */
+  approverChatIds(): number[] {
+    return this.allowedChatIds.filter((id) => id > 0);
+  }
+
+  private settleForwarded(approvalId: string, outcome: CommandResult | 'denied'): void {
+    const entry = this.forwarded.get(approvalId);
+    if (entry === undefined) return;
+    this.forwarded.delete(approvalId);
+    entry.resolve(outcome);
   }
 
   /** Begin long polling. Resolves once polling has started. */

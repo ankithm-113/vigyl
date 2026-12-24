@@ -514,6 +514,29 @@ describe('webhooks block', () => {
   });
 });
 
+describe('api block (Month 9)', () => {
+  it('is off by default on loopback port 8475 (8474 is the webhooks), 60 requests a minute', () => {
+    write(validConfig());
+    assert.deepEqual(loadConfig(configPath).api, { enabled: false, host: '127.0.0.1', port: 8475, requests_per_minute: 60 });
+  });
+
+  it('takes enabled, host, port and the rate from the file', () => {
+    write({ ...validConfig(), api: { enabled: true, host: '0.0.0.0', port: 9475, requests_per_minute: 10 } });
+    assert.deepEqual(loadConfig(configPath).api, { enabled: true, host: '0.0.0.0', port: 9475, requests_per_minute: 10 });
+  });
+
+  it('refuses a bad port or rate, and unknown keys', () => {
+    for (const api of [{ port: 70000 }, { port: 0 }, { requests_per_minute: 0 }, { requests_per_minute: 1.5 }, { enabled: 'yes' }]) {
+      write({ ...validConfig(), api });
+      resetConfig();
+      assert.throws(() => loadConfig(configPath), ConfigError, JSON.stringify(api));
+    }
+    write({ ...validConfig(), api: { superscope: true } });
+    resetConfig();
+    assert.throws(() => loadConfig(configPath), /Unrecognized key/);
+  });
+});
+
 describe('analyze config (Month 7)', () => {
   it('defaults to no extra paths and the watcher off', () => {
     write(validConfig());
