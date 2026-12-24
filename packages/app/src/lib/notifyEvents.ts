@@ -9,7 +9,8 @@
  * is one notification); an error or a heal by the request id it answered.
  */
 export type NotifyEvent =
-  | { kind: 'approval'; key: string; command?: string; message: string }
+  /** Part 2: `server` (the display name) and `reasons` make the text precise (approvalText.ts). */
+  | { kind: 'approval'; key: string; command?: string; message: string; server?: string; reasons?: readonly string[] }
   | { kind: 'error'; key: string; request: string; message: string }
   | { kind: 'healed'; key: string; request: string; patches: number };
 

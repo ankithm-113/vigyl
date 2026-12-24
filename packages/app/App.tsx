@@ -12,6 +12,7 @@ import { useWorkspaceStore } from './src/stores/workspaceStore';
 import { notifier } from './src/lib/expoNotifications';
 import { useDeviceSurfaces } from './src/hooks/useDeviceSurfaces';
 import { useSettingsStore } from './src/stores/settingsStore';
+import { useMobileFeatures } from './src/hooks/useMobileFeatures';
 
 // The screens use fontFamily 'SpaceMono' throughout (guide key decision 3), so the
 // family is registered under exactly that name. The font ships inside the app bundle;
@@ -38,8 +39,10 @@ export default function App() {
   // The one connection for the whole app. Called before the font gate so the
   // hook order never changes between renders.
   const actions = useWebSocket();
+  // Part 2: the offline queue, shortcuts and incident polling.
+  const mobile = useMobileFeatures(actions);
   // Month 14: widget data, the status notification and notification actions.
-  useDeviceSurfaces(actions);
+  useDeviceSurfaces({ ...actions, runCheck: mobile.runCheck });
 
   useEffect(() => {
     // Saved servers come from secure storage; the controller connects to the

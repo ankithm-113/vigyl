@@ -9,6 +9,7 @@ function fakeController(): jest.Mocked<ConnectionController> {
     metrics: jest.fn(), serverInfo: jest.fn(), oncall: jest.fn(), addShift: jest.fn(), removeShift: jest.fn(),
     team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
     billing: { billing: jest.fn() }, refreshAlerts: jest.fn(() => true),
+    features: jest.fn(() => []), fullLogs: jest.fn(), incidents: jest.fn(), incidentTimeline: jest.fn(),
   } as jest.Mocked<ConnectionController>;
 }
 
@@ -31,7 +32,8 @@ test('the actions forward to the controller with the ids HomeScreen gives', asyn
   result.current.send('npm test');
   result.current.approve('entry-1', 'approval-1');
   result.current.deny('entry-2', 'approval-2');
-  expect(controller.send).toHaveBeenCalledWith('npm test');
+  // Part 2: low-bandwidth mode (off by default) is read at send time.
+  expect(controller.send).toHaveBeenCalledWith('npm test', { lowBandwidth: false });
   expect(controller.approve).toHaveBeenCalledWith('entry-1', 'approval-1');
   expect(controller.deny).toHaveBeenCalledWith('entry-2', 'approval-2');
 });

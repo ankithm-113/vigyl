@@ -467,8 +467,9 @@ export class VIGYLWSClient extends EventEmitter<Events> {
     return { id, result };
   }
 
-  command(text: string, beforeSend?: BeforeSend): SentRequest {
-    return this.send('command', { text }, beforeSend);
+  /** `lowBandwidth` (part 2): ask for a summarized result; the full output stays on the server for /logs. */
+  command(text: string, beforeSend?: BeforeSend, options: { lowBandwidth?: boolean } = {}): SentRequest {
+    return this.send('command', { text, ...(options.lowBandwidth === true ? { low_bandwidth: true } : {}) }, beforeSend);
   }
 
   approve(approvalId: string, beforeSend?: BeforeSend): SentRequest {

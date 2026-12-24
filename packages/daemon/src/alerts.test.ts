@@ -261,7 +261,7 @@ describe('alerts over a live connection', () => {
     const good = await open(port, owner);
     await until(() => good.frames.some((f) => f.type === 'hello'), 'hello');
     const hello = good.frames.find((f) => f.type === 'hello')!;
-    assert.deepEqual(hello.payload['features'], ['alerts']);
+    assert.ok((hello.payload['features'] as string[]).includes('alerts'));
     const bad = await open(port, owner, 'b'.repeat(64));
     assert.equal(await bad.closed, 4001);
 
@@ -393,7 +393,8 @@ describe('a server whose daemon has no alerts', () => {
     const end = Date.now() + 5000;
     while (!frames.some((f) => f.id === 'r') && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 10));
     const hello = frames.find((f) => f.type === 'hello')!;
-    assert.equal(hello.payload['features'], undefined);
+    // Part 2 added the phone's features; 'alerts' is still absent without a feed.
+    assert.ok(!(hello.payload['features'] as string[]).includes('alerts'));
     assert.equal(frames.find((f) => f.id === 'r')?.type, 'error');
     assert.deepEqual(handled, []);
     socket.close();

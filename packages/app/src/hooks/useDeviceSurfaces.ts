@@ -19,7 +19,11 @@ import type { HomeActions } from '../screens/HomeScreen';
 /** How often "last check" is redrawn while nothing else changes. */
 export const SURFACE_TICK_MS = 60_000;
 
-type SurfaceActions = Pick<HomeActions, 'deny'> & { refreshAlerts?: () => boolean };
+type SurfaceActions = Pick<HomeActions, 'deny'> & {
+  refreshAlerts?: () => boolean;
+  /** Part 2 (feature 69): the status notification's Health action, through the shortcut allow-list. */
+  runCheck?: (id: string) => void;
+};
 
 /**
  * Month 14 at the app root: the widget record, the status notification and
@@ -67,6 +71,9 @@ export function useDeviceSurfaces(actions: SurfaceActions): void {
       refresh: () => {
         latest.current.refreshAlerts?.();
         surfaces.update();
+      },
+      runCheck: (check) => {
+        latest.current.runCheck?.(check);
       },
     });
 
