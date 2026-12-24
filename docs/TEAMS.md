@@ -51,8 +51,11 @@ do not render markdown, so output cannot draw links or formatting.
 - **Destructive requests cannot be approved in Teams.** Teams has no biometric
   check, so it may approve only `write`-risk requests. For a destructive one the
   card shows only **Deny** and "approve it in the Vigyl app"; a forged Approve is
-  refused and the request stays pending. An Enterprise can lift this with
-  `channels.chat_destructive_approval: true`.
+  refused and the request stays pending, and it is sent to the owner's paired
+  app devices, which may approve it. The risk is read from every kind of
+  approval (runbook steps, CI heals, Kubernetes playbooks, grants, schedules and
+  workflow steps included). An Enterprise can lift this with
+  `channels.chat_destructive_approval: true` ([APPROVALS.md](APPROVALS.md#approvals-by-channel)).
 - Ten commands a minute per person.
 
 ## Setup

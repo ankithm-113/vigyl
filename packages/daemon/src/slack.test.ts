@@ -27,6 +27,10 @@ import {
   type SlackWebClientLike,
 } from './slack';
 import { ApprovalStore } from './hitl';
+import { DESTRUCTIVE_CHAT_REFUSAL } from './channels/policy';
+import { ChannelRegistry } from './channels/registry';
+import { SlackChannel } from './channels/slack-adapter';
+import type { ApprovalRequiredResult } from './daemon';
 import { SlackConfigSchema } from './config';
 import type { CommandResult, HandleOptions } from './daemon';
 
@@ -120,6 +124,14 @@ class FakeDaemon {
   needsApproval = false;
   progressLines: string[] = [];
   gate: Promise<void> | undefined;
+  /**
+   * The risk approvalRisk reports for a pending approval. Undefined: as a
+   * daemon without approvalRisk, which counts as destructive. 'write' makes
+   * the request a push instead of `rm -rf build`.
+   */
+  risk: 'write' | 'destructive' | undefined;
+  /** Set by the registry tests: approvals pushed to the app. */
+  offered: Array<{ approvalId: string; requestedBy: string }> | undefined;
 
   constructor(timeoutSeconds = 300) {
     this.store = new ApprovalStore<string>(timeoutSeconds, (subject) => subject);
@@ -134,13 +146,15 @@ class FakeDaemon {
     for (const line of this.progressLines) onProgress(line);
     if (this.gate !== undefined) await this.gate;
     if (this.needsApproval) {
-      const approval = this.store.create('rm -rf build', ['the action is destructive'], options.owner);
+      const write = this.risk === 'write';
+      const command = write ? 'git push origin main' : 'rm -rf build';
+      const approval = this.store.create(command, [write ? 'it matches the "push" approval rule' : 'the action is destructive'], options.owner);
       return {
         status: 'approval_required',
         approvalId: approval.id,
-        command: 'rm -rf build',
-        description: 'Delete the build folder',
-        isDestructive: true,
+        command,
+        description: write ? 'Push the branch' : 'Delete the build folder',
+        isDestructive: !write,
         expiresAt: approval.expiresAt,
         reasons: approval.reasons,
       };
@@ -170,6 +184,16 @@ class FakeDaemon {
   deny(id: string, options: HandleOptions = {}): boolean {
     this.denied.push({ id, owner: options.owner });
     return this.store.deny(id, options.owner);
+  }
+
+  approvalRisk(id: string): 'write' | 'destructive' | undefined {
+    return this.store.peek(id) === undefined ? undefined : this.risk;
+  }
+
+  offerToApp(result: ApprovalRequiredResult, requestedBy: string): boolean {
+    if (this.offered === undefined) return false;
+    this.offered.push({ approvalId: result.approvalId, requestedBy });
+    return true;
   }
 }
 
@@ -527,26 +551,54 @@ describe('slack: running a command', () => {
 });
 
 describe('slack: approvals', () => {
-  async function requestApproval(daemon = new FakeDaemon()) {
+  // Changed 2026-12-25: the requests approved below are `write` (a push); a
+  // destructive one can no longer be approved from Slack (see the tests after).
+  async function requestApproval(daemon = new FakeDaemon(), risk: 'write' | 'destructive' = 'write') {
     daemon.needsApproval = true;
+    daemon.risk = risk;
     const ctx = setup({}, { daemon });
     await ctx.slack.handleEnvelope(messageEnvelope({ ts: '100.1' }).envelope);
-    const prompt = ctx.web.posts.find((post) => allText(post.blocks).includes(ACTION_APPROVE));
+    const prompt = ctx.web.posts.find((post) => allText(post.blocks).includes(ACTION_DENY));
     assert.ok(prompt, 'an approval prompt was posted');
     const actions = prompt.blocks?.find((block) => block.type === 'actions') as unknown as { elements: Array<{ action_id: string; value: string }> };
     return { ...ctx, prompt, actions };
   }
 
-  it('posts reasons, the exact command and buttons carrying the approval id', async () => {
-    const { prompt, actions, daemon } = await requestApproval();
+  // Changed 2026-12-25: `rm -rf build` is destructive, so the prompt has Deny only and says to use the app.
+  it('posts reasons, the exact command and Deny only for a destructive request', async () => {
+    const { prompt, actions, daemon } = await requestApproval(new FakeDaemon(), 'destructive');
     const pending = [...(daemon.store as unknown as { pending: Map<string, unknown> }).pending.keys()];
     assert.equal(pending.length, 1);
     const id = pending[0];
-    assert.deepEqual(actions.elements.map((el) => el.action_id), [ACTION_APPROVE, ACTION_DENY]);
-    assert.deepEqual(actions.elements.map((el) => el.value), [id, id]);
+    assert.deepEqual(actions.elements.map((el) => el.action_id), [ACTION_DENY]);
+    assert.deepEqual(actions.elements.map((el) => el.value), [id]);
     assert.ok(allText(prompt.blocks).includes('rm -rf build'));
     assert.ok(allText(prompt.blocks).includes('the action is destructive'));
+    assert.ok(allText(prompt.blocks).includes('approve it in the Vigyl app'));
     assert.equal(prompt.thread_ts, '100.1');
+  });
+
+  it('posts both buttons carrying the approval id for a write request', async () => {
+    const { prompt, actions, daemon } = await requestApproval();
+    const id = [...(daemon.store as unknown as { pending: Map<string, unknown> }).pending.keys()][0];
+    assert.deepEqual(actions.elements.map((el) => el.action_id), [ACTION_APPROVE, ACTION_DENY]);
+    assert.deepEqual(actions.elements.map((el) => el.value), [id, id]);
+    assert.ok(allText(prompt.blocks).includes('git push origin main'));
+  });
+
+  it('refuses an Approve click on a destructive request and leaves it pending; Deny still works', async () => {
+    const { slack, daemon, web, actions } = await requestApproval(new FakeDaemon(), 'destructive');
+    const id = actions.elements[0]!.value;
+    // Forged: the prompt has no Approve button, but the action id is easy to send.
+    await slack.handleEnvelope(clickEnvelope(ACTION_APPROVE, id, 'U1').envelope);
+    assert.equal(daemon.approved.length, 0);
+    assert.equal(daemon.store.size, 1, 'still pending, for the app');
+    assert.equal(web.ephemerals.length, 1);
+    assert.ok(web.ephemerals[0]!.text.includes(DESTRUCTIVE_CHAT_REFUSAL));
+    assert.ok(!web.updates.some((u) => allText(u.blocks).includes('Approved by')));
+    await slack.handleEnvelope(clickEnvelope(ACTION_DENY, id, 'U1').envelope);
+    assert.deepEqual(daemon.denied, [{ id, owner: 'slack:T1:U1' }]);
+    assert.equal(daemon.store.size, 0);
   });
 
   it('refuses a different user with an ephemeral and never calls approve', async () => {
@@ -579,10 +631,12 @@ describe('slack: approvals', () => {
     const result = web.posts[web.posts.length - 1];
     assert.ok(allText(result?.blocks).includes('*Done*'));
     assert.equal(result?.thread_ts, '100.1');
-    // Single use: a second press reaches the store and is refused there.
+    // Single use. Changed 2026-12-25: a used approval's risk is unknown (it is
+    // not pending), which the channel rule refuses before the store is asked.
     await slack.handleEnvelope(clickEnvelope(ACTION_APPROVE, id, 'U1').envelope);
+    assert.deepEqual(daemon.approved, [{ id, owner: 'slack:T1:U1' }], 'not asked again');
     const last = web.updates[web.updates.length - 1];
-    assert.ok(allText(last?.blocks).includes('no longer valid'));
+    assert.ok(allText(last?.blocks).includes('no longer pending'));
   });
 
   it('denies through daemon.deny and removes the buttons', async () => {
@@ -596,14 +650,16 @@ describe('slack: approvals', () => {
     assert.ok(!allText(last?.blocks).includes(ACTION_DENY));
   });
 
-  it("shows the daemon's own message for an expired approval", async () => {
+  // Changed 2026-12-25: an expired approval's risk is unknown, which counts as
+  // destructive, so the click is refused before the daemon is asked.
+  it('refuses an Approve click on an expired approval without asking the daemon', async () => {
     const daemon = new FakeDaemon(0); // expires immediately
-    const { slack, web, actions } = await requestApproval(daemon);
-    const id = actions.elements[0]!.value;
+    const { slack, web } = await requestApproval(daemon);
+    const id = [...(daemon.store as unknown as { pending: Map<string, unknown> }).pending.keys()][0] ?? 'gone';
     await slack.handleEnvelope(clickEnvelope(ACTION_APPROVE, id, 'U1').envelope);
-    assert.equal(daemon.approved.length, 1);
+    assert.equal(daemon.approved.length, 0);
     const last = web.updates[web.updates.length - 1];
-    assert.ok(allText(last?.blocks).includes('That approval expired. Send the command again if you still want it.'));
+    assert.ok(allText(last?.blocks).includes('no longer pending'));
   });
 
   it('ignores a click from another team when pinned', async () => {
@@ -670,5 +726,65 @@ describe('slack: notify, start and stop', () => {
       socket: new FakeSocket(),
     });
     await assert.rejects(slack.start(), (err: Error) => !err.message.includes(secret));
+  });
+});
+
+describe('slack: through the channel registry', () => {
+  async function registered(daemon: FakeDaemon, chatDestructiveApproval = false) {
+    const ctx = setup({}, { daemon });
+    const registry = new ChannelRegistry(daemon, { chatDestructiveApproval });
+    await registry.register(new SlackChannel(ctx.slack, registry.decider));
+    return { ...ctx, registry };
+  }
+
+  it('sends each command through dispatch with the Slack owner and answers in the thread', async () => {
+    const daemon = new FakeDaemon();
+    daemon.nextResult = completed('Filesystem 42%');
+    const { slack, web } = await registered(daemon);
+    await slack.handleEnvelope(messageEnvelope({ ts: '300.1' }).envelope);
+    assert.deepEqual(daemon.handled, [{ text: 'check disk', owner: 'slack:T1:U1' }]);
+    const shown = [...web.posts, ...web.updates].map((message) => allText(message.blocks));
+    assert.ok(shown.some((text) => text.includes('Filesystem 42%')));
+  });
+
+  it('approves a write request from Slack through the registry decider', async () => {
+    const daemon = new FakeDaemon();
+    daemon.needsApproval = true;
+    daemon.risk = 'write';
+    const { slack, web } = await registered(daemon);
+    await slack.handleEnvelope(messageEnvelope({ ts: '100.1' }).envelope);
+    const prompt = web.posts.find((post) => allText(post.blocks).includes(ACTION_APPROVE));
+    assert.ok(prompt, 'both buttons');
+    const id = [...(daemon.store as unknown as { pending: Map<string, unknown> }).pending.keys()][0]!;
+    await slack.handleEnvelope(clickEnvelope(ACTION_APPROVE, id, 'U1').envelope);
+    assert.deepEqual(daemon.approved, [{ id, owner: 'slack:T1:U1' }]);
+  });
+
+  it('shows a destructive request with Deny only, offers it to the app, and refuses Approve', async () => {
+    const daemon = new FakeDaemon();
+    daemon.needsApproval = true;
+    daemon.offered = [];
+    const { slack, web } = await registered(daemon);
+    await slack.handleEnvelope(messageEnvelope({ ts: '100.1' }).envelope);
+    const id = [...(daemon.store as unknown as { pending: Map<string, unknown> }).pending.keys()][0]!;
+    const prompt = web.posts.find((post) => allText(post.blocks).includes(ACTION_DENY));
+    assert.ok(prompt);
+    assert.ok(!allText(prompt.blocks).includes(ACTION_APPROVE));
+    assert.deepEqual(daemon.offered, [{ approvalId: id, requestedBy: 'Slack' }]);
+    await slack.handleEnvelope(clickEnvelope(ACTION_APPROVE, id, 'U1').envelope);
+    assert.equal(daemon.approved.length, 0);
+    assert.equal(daemon.store.size, 1);
+  });
+
+  it('approves a destructive request from Slack only with channels.chat_destructive_approval on', async () => {
+    const daemon = new FakeDaemon();
+    daemon.needsApproval = true;
+    daemon.risk = 'destructive';
+    const { slack, web } = await registered(daemon, true);
+    await slack.handleEnvelope(messageEnvelope({ ts: '100.1' }).envelope);
+    assert.ok(web.posts.some((post) => allText(post.blocks).includes(ACTION_APPROVE)));
+    const id = [...(daemon.store as unknown as { pending: Map<string, unknown> }).pending.keys()][0]!;
+    await slack.handleEnvelope(clickEnvelope(ACTION_APPROVE, id, 'U1').envelope);
+    assert.deepEqual(daemon.approved, [{ id, owner: 'slack:T1:U1' }]);
   });
 });

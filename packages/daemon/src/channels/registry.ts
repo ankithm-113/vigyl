@@ -7,11 +7,27 @@
  * The registry is also the command path: a channel's onCommand lands in
  * dispatch(), which calls daemon.handleCommand with the channel's owner key
  * and hands the result back to the channel (sendResult, or requestApproval
- * when the daemon asks for one).
+ * when the daemon asks for one). Every command is made with the owner's
+ * paired app devices as delegates, and an approval this channel may only deny
+ * (a destructive one, policy.ts) is pushed to them: the app is where it is
+ * approved.
  */
 import { logger } from '../logger';
 import { ApprovalDecider } from './policy';
+import type { HandleOptions } from '../daemon';
 import type { Channel, ChannelDaemon, IncomingCommand } from './types';
+
+/** How the app names the chat an approval came from ("Requested by Telegram"). */
+const CHANNEL_LABELS: Readonly<Record<string, string>> = {
+  telegram: 'Telegram',
+  slack: 'Slack',
+  discord: 'Discord',
+  teams: 'Teams',
+};
+
+export function channelLabel(id: string): string {
+  return CHANNEL_LABELS[id] ?? id.slice(0, 32);
+}
 
 export interface ChannelRegistryOptions {
   /** channels.chat_destructive_approval: the Enterprise switch. Default false. */
@@ -45,6 +61,7 @@ export class ChannelRegistry {
       const work = this.dispatch(channel, cmd);
       this.inFlight.add(work);
       void work.finally(() => this.inFlight.delete(work));
+      return work;
     });
     if (this.started) await this.startOne(channel);
   }
@@ -112,11 +129,15 @@ export class ChannelRegistry {
         await channel.sendResult(cmd.target, { status: 'notice', text });
         return;
       }
-      const result = await this.daemon.handleCommand(cmd.text, () => undefined, { owner: cmd.owner });
+      const delegates = this.daemon.appApprovers?.() ?? [];
+      const options: HandleOptions = delegates.length === 0 ? { owner: cmd.owner } : { owner: cmd.owner, delegates };
+      const result = await this.daemon.handleCommand(cmd.text, cmd.onProgress ?? (() => undefined), options);
       if (result.status === 'approval_required') {
         const { risk, allowed } = this.decider.assess(result.approvalId, channel.capabilities);
+        // A request this chat may only deny goes to the app as well, where it can be approved.
+        const offered = !allowed && this.daemon.offerToApp?.(result, channelLabel(channel.id)) === true;
         const delivered = await channel.requestApproval(cmd.target, { ...result, risk, chatMayApprove: allowed });
-        if (!delivered) {
+        if (!delivered && !offered) {
           // Nobody can press a button that was never shown: do not leave it pending.
           this.daemon.deny(result.approvalId, { owner: cmd.owner });
           logger.warn('Approval prompt not delivered; the request was denied', { channel: channel.id });

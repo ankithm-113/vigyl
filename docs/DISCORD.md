@@ -34,9 +34,13 @@ anyone else.
   biometric check, so it may approve only `write`-risk requests. For a
   destructive one Vigyl shows only **Deny** and the line "approve it in the
   Vigyl app"; a forged Approve press is refused the same way and the request
-  stays pending. An Enterprise can lift this with
+  stays pending, and it is sent to the owner's paired app devices, which may
+  approve it. The risk is read from every kind of approval (runbook steps, CI
+  heals, Kubernetes playbooks, grants, schedules and workflow steps included),
+  so none of them is refused just for being unknown. An Enterprise can lift this with
   `channels.chat_destructive_approval: true` (see
-  [CONFIGURATION.md](CONFIGURATION.md#chat-channels-discord-and-teams)).
+  [CONFIGURATION.md](CONFIGURATION.md#chat-channels-discord-and-teams) and
+  [APPROVALS.md](APPROVALS.md#approvals-by-channel)).
 - Ten commands a minute per person.
 
 ## Setup

@@ -601,6 +601,11 @@ export class CiHealer {
     return this.pendingPlans.size;
   }
 
+  /** A pending heal's plan, without claiming it: for the chat approval rule's risk (daemon.approvalRisk). */
+  peek(approvalId: string): CiPlan | undefined {
+    return this.approvals.peek(approvalId)?.subject;
+  }
+
   /** Is this approval id one of ours (still pending)? */
   owns(approvalId: string): boolean {
     return this.pendingPlans.has(approvalId);

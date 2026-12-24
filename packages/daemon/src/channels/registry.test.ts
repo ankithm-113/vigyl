@@ -4,7 +4,10 @@ import { describe, it } from 'node:test';
 import { ApprovalDecider, DESTRUCTIVE_CHAT_REFUSAL, chatMayApprove, commandRisk, toolRisk } from './policy';
 import { ChannelRegistry } from './registry';
 import { SlackChannel } from './slack-adapter';
-import type { ApprovalRequest, Channel, ChannelCapabilities, IncomingCommand, Result, Target } from './types';
+import type { ApprovalRequest, Channel, ChannelCapabilities, CommandListener, IncomingCommand, Result, Target } from './types';
+import type { ApprovalDelegate } from '../hitl';
+import type { ApprovalRequiredResult, CommandResult, HandleOptions } from '../daemon';
+import type { ProgressReporter } from '../self-heal';
 import type { McpTool } from '../mcp-guy';
 import { FakeChannelDaemon, approvalResult, completed } from '../../tests/channel-fakes';
 
@@ -206,25 +209,119 @@ describe('ChannelRegistry', () => {
   });
 });
 
+// Rewritten 2026-12-25: the adapter now hands Slack's commands to the registry
+// (it used to wrap only start/stop/notify). SlackInterface's own behaviour is in slack.test.ts.
 describe('SlackChannel adapter', () => {
-  it('delegates the lifecycle, posts results to notify, and shows no foreign approvals', async () => {
+  it('hands over the decider, routes commands to the registry, and answers through the interface', async () => {
     const calls: string[] = [];
+    let listener: CommandListener | undefined;
+    let decider: unknown;
     const slack = {
       start: async () => void calls.push('start'),
       stop: async () => void calls.push('stop'),
-      notify: async (text: string) => {
-        calls.push('notify:' + text.split(String.fromCharCode(10))[0]);
+      useDecider: (value: unknown) => void (decider = value),
+      setCommandListener: (cb: CommandListener) => void (listener = cb),
+      deliverTo: async (_target: Target, result: Result) => void calls.push('result:' + result.status),
+      deliverApprovalTo: async (_target: Target, req: ApprovalRequest) => {
+        calls.push('approval:' + String(req.chatMayApprove));
         return true;
       },
     };
-    const channel = new SlackChannel(slack);
+    const daemon = new FakeChannelDaemon();
+    const registry = new ChannelRegistry(daemon);
+    const channel = new SlackChannel(slack as never, registry.decider);
+    assert.equal(decider, registry.decider, 'one switch for every chat');
     assert.equal(channel.capabilities.biometric, false);
-    await channel.start();
-    await channel.sendResult({ conversationId: '', userId: '' }, completed());
-    assert.equal(await channel.requestApproval({ conversationId: '', userId: '' }, { ...approvalResult(), risk: 'write', chatMayApprove: true }), false);
-    await channel.stop();
-    assert.deepEqual(calls.slice(0, 1), ['start']);
-    assert.match(calls[1] ?? '', new RegExp('^notify:Done'));
-    assert.equal(calls[2], 'stop');
+    await registry.register(channel);
+    await registry.startAll();
+    daemon.queue.push(approvalResult({ isDestructive: true, command: 'rm -rf build' }));
+    await listener?.({ channel: 'slack', owner: 'slack:T1:U1', kind: 'run', text: 'delete build', target: { conversationId: 'C1', userId: 'U1' } });
+    daemon.queue.push(completed());
+    await listener?.({ channel: 'slack', owner: 'slack:T1:U1', kind: 'run', text: 'df', target: { conversationId: 'C1', userId: 'U1' } });
+    await registry.stopAll();
+    assert.deepEqual(daemon.of('handle').map((call) => call.owner), ['slack:T1:U1', 'slack:T1:U1']);
+    assert.deepEqual(calls, ['start', 'approval:false', 'result:completed', 'stop']);
+  });
+});
+
+/** A FakeChannelDaemon with an app route: records the options handleCommand got and what was offered. */
+class AppRoutedDaemon extends FakeChannelDaemon {
+  readonly options: HandleOptions[] = [];
+  readonly offered: Array<{ approvalId: string; requestedBy: string }> = [];
+  devices: ApprovalDelegate[] = [{ owner: 'phone-1' }];
+
+  override async handleCommand(text: string, onProgress: ProgressReporter, options: HandleOptions = {}): Promise<CommandResult> {
+    this.options.push(options);
+    return super.handleCommand(text, onProgress, options);
+  }
+  appApprovers(): readonly ApprovalDelegate[] {
+    return this.devices;
+  }
+  offerToApp(result: ApprovalRequiredResult, requestedBy: string): boolean {
+    this.offered.push({ approvalId: result.approvalId, requestedBy });
+    return true;
+  }
+}
+
+describe('ChannelRegistry and the app', () => {
+  it('makes every command with the owner devices as delegates', async () => {
+    const daemon = new AppRoutedDaemon();
+    const registry = new ChannelRegistry(daemon);
+    const channel = new FakeChannel('telegram');
+    await registry.register(channel);
+    channel.emit('check disk');
+    await registry.whenIdle();
+    assert.deepEqual(daemon.options, [{ owner: 'telegram:42', delegates: [{ owner: 'phone-1' }] }]);
+    daemon.devices = [];
+    channel.emit('check disk');
+    await registry.whenIdle();
+    assert.deepEqual(daemon.options[1], { owner: 'telegram:42' }, 'no delegates key without devices');
+  });
+
+  it('offers only what the chat may not approve to the app, labelled by channel', async () => {
+    const daemon = new AppRoutedDaemon();
+    const registry = new ChannelRegistry(daemon);
+    for (const id of ['telegram', 'slack', 'discord', 'teams']) {
+      const channel = new FakeChannel(id);
+      await registry.register(channel);
+      const destructive = approvalResult({ isDestructive: true, command: 'rm -rf build' });
+      daemon.queue.push(destructive, approvalResult());
+      channel.emit('delete it');
+      channel.emit('push it');
+      await registry.whenIdle();
+      assert.deepEqual(channel.approvals.map((entry) => entry.req.chatMayApprove), [false, true], id);
+    }
+    assert.deepEqual(daemon.offered.map((entry) => entry.requestedBy), ['Telegram', 'Slack', 'Discord', 'Teams']);
+  });
+
+  it('keeps an undelivered destructive prompt pending when the app has it, and denies an undelivered write one', async () => {
+    const daemon = new AppRoutedDaemon();
+    const registry = new ChannelRegistry(daemon);
+    const channel = new FakeChannel('telegram');
+    channel.deliver = false;
+    await registry.register(channel);
+    const destructive = approvalResult({ isDestructive: true, command: 'rm -rf build' });
+    const write = approvalResult();
+    daemon.queue.push(destructive, write);
+    channel.emit('delete it');
+    channel.emit('push it');
+    await registry.whenIdle();
+    assert.deepEqual(daemon.of('deny').map((call) => call.approvalId), [write.approvalId]);
+    assert.equal(daemon.approvalRisk(destructive.approvalId), 'destructive', 'still pending, for the app');
+  });
+
+  it('lets Telegram and Slack approve write but never destructive, like Discord and Teams', async () => {
+    const daemon = new FakeChannelDaemon();
+    const registry = new ChannelRegistry(daemon);
+    daemon.risks.set('w', 'write');
+    daemon.risks.set('d', 'destructive');
+    for (const channel of ['telegram', 'slack', 'discord', 'teams']) {
+      const write = await registry.decider.decide({ approvalId: 'w', owner: channel + ':1', approve: true, capabilities: CHAT, channel });
+      assert.equal(write.kind, 'ran', channel);
+      daemon.risks.set('w', 'write');
+      const destructive = await registry.decider.decide({ approvalId: 'd', owner: channel + ':1', approve: true, capabilities: CHAT, channel });
+      assert.deepEqual(destructive, { kind: 'refused', message: DESTRUCTIVE_CHAT_REFUSAL }, channel);
+    }
+    assert.equal(daemon.risks.get('d'), 'destructive', 'never consumed');
   });
 });
