@@ -14,6 +14,8 @@ const mockUseWebSocket = jest.fn(() => mockActions);
 jest.mock('./stores/bindings', () => ({}));
 const mockNotifier = { init: jest.fn(async () => true), handle: jest.fn(async () => true) };
 jest.mock('./lib/expoNotifications', () => ({ notifier: mockNotifier }));
+// Month 14's widget, status notification and notification actions have their own tests.
+jest.mock('./hooks/useDeviceSurfaces', () => ({ useDeviceSurfaces: jest.fn() }));
 // Without measurements SafeAreaProvider renders nothing under Jest; the library ships this mock for tests.
 jest.mock('react-native-safe-area-context', () => require('react-native-safe-area-context/jest/mock').default);
 jest.mock('./hooks/useWebSocket', () => ({ useWebSocket: () => mockUseWebSocket() }));
