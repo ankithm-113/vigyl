@@ -84,7 +84,7 @@ import {
   type RegressionNotice,
 } from './deploy-watch';
 import { probeServices } from './health';
-import { classifyShellCommand, parseRunbookCommand, type RunbookRequest } from './runbooks';
+import { assessStep, classifyShellCommand, parseRunbookCommand, type RiskContext, type RunbookRequest, type RunbookStep } from './runbooks';
 import {
   Scheduler,
   parseScheduleCommand,
@@ -94,11 +94,13 @@ import {
 } from './schedules';
 import {
   WorkflowService,
+  assessWorkflowStep,
   findWorkflow,
   formatPlan,
   parseWorkflowCommand,
   saveWorkflow,
   validateWorkflowSource,
+  type WorkflowApprovalSubject,
 } from './workflows';
 import type { WorkflowEditorSource } from './dashboard-workflows';
 import { SchedulesConfigSchema, WorkflowsConfigSchema } from './config';
@@ -324,6 +326,20 @@ export interface CiApprovalRoute {
   requestApproval(result: ApprovalRequiredResult, requestedBy: string): Promise<unknown>;
 }
 
+/**
+ * The owner's paired app devices (run.ts: the WebSocket server). A chat may
+ * not approve a destructive request (channels/policy.ts), so the app, which
+ * checks a biometric first, is where it is approved: these devices are added
+ * as delegates to approvals a chat creates, and a prompt a chat could only
+ * deny is pushed to them.
+ */
+export interface AppApprovalRoute {
+  /** Each device as a delegate whose stillAllowed is checked again when it acts. */
+  approvers(): readonly ApprovalDelegate[];
+  /** Show a pending approval on those devices (a hitl_request frame). */
+  push(result: ApprovalRequiredResult, requestedBy: string): void;
+}
+
 export class DaemonNotStartedError extends Error {
   constructor() {
     super('Daemon has not been started. Call start() first.');
@@ -395,6 +411,7 @@ export class VigylDaemon {
   /** CI failure self-heal (Month 12): its approvals are its own, claimed through approve()/deny(). */
   private readonly ciHealer: CiHealer;
   private ciRoute: CiApprovalRoute | undefined;
+  private appRoute: AppApprovalRoute | undefined;
   private readonly agents = new AgentStateTracker();
   private readonly counts = {
     commandsRun: 0,
@@ -1954,11 +1971,107 @@ export class VigylDaemon {
    * nothing with this id is pending (callers treat that as destructive).
    */
   approvalRisk(approvalId: string): ApprovalRisk | undefined {
+    // The same stores, in the same order, as approve() claims them, so the
+    // risk is that of the approval an Approve press would run.
+    const ci = this.ciHealer.peek(approvalId);
+    if (ci !== undefined) return toolRisk(this.mcp.findTool(ci.tool), { tool: ci.tool });
     const tool = this.toolApprovals.peek(approvalId);
     if (tool !== undefined) return toolRisk(this.mcp.findTool(tool.subject.tool), tool.subject);
+    const draft = this.scheduler.drafts.peek(approvalId);
+    if (draft !== undefined) return this.requestTextRisk(draft.subject.definition.request);
+    const workflowStep = this.workflows.approvals.peek(approvalId);
+    if (workflowStep !== undefined) return this.workflowStepRisk(workflowStep.subject);
+    const runbookStep = this.runbooks.approvals.peek(approvalId);
+    if (runbookStep !== undefined) return this.runbookStepRisk(runbookStep.subject.runbook.steps[runbookStep.subject.index]);
+    const grant = this.grantApprovals.peek(approvalId);
+    if (grant !== undefined) return this.grantRisk(grant.subject.scope);
     const command = this.approvals.peek(approvalId);
     if (command !== undefined) return commandRisk(command.subject);
     return undefined;
+  }
+
+  /** findTool, hitl.require_for and the security layer, as runbooks and workflows see them. */
+  private stepRiskContext(): RiskContext {
+    return { findTool: (name) => this.mcp.findTool(name), triggers: this.config.hitl.require_for, security: this.security };
+  }
+
+  /** Free text that will be sent as a request: requestRisk, and the shell words as a second vote. */
+  private requestTextRisk(text: string): ApprovalRisk {
+    if (requestRisk(text, { security: this.security }).risk === 'destructive') return 'destructive';
+    return commandRisk({ command: text, action: 'exec', isDestructive: false });
+  }
+
+  /** One runbook step: its effective risk (assessStep), and the channel rule's own reading of the action. */
+  private runbookStepRisk(step: RunbookStep | undefined): ApprovalRisk {
+    if (step === undefined) return 'destructive';
+    const assessment = assessStep(step, this.stepRiskContext());
+    if (assessment.risk === 'destructive' || assessment.blocked !== undefined) return 'destructive';
+    if (step.action.kind === 'shell') return commandRisk({ command: step.action.command, action: 'exec', isDestructive: false });
+    return toolRisk(this.mcp.findTool(step.action.tool), { tool: step.action.tool });
+  }
+
+  /** The workflow step waiting for a yes, read from the workflow the run was started with. */
+  private workflowStepRisk(subject: WorkflowApprovalSubject): ApprovalRisk {
+    const step = subject.workflow.steps.find((candidate) => candidate.index === subject.index);
+    if (step === undefined) return 'destructive';
+    const context = this.workflows.riskContext();
+    const plan = assessWorkflowStep(step, context);
+    if (plan.risk === 'destructive' || plan.verdict === 'refused') return 'destructive';
+    const action = step.action;
+    if (action.kind === 'tool') return toolRisk(this.mcp.findTool(action.name), { tool: action.name });
+    if (action.kind === 'request') return this.requestTextRisk(action.text);
+    if (action.kind === 'runbook') {
+      const runbook = context.loadRunbook(action.id);
+      if (runbook === undefined) return 'destructive';
+      return runbook.steps.some((runbookStep) => this.runbookStepRisk(runbookStep) === 'destructive') ? 'destructive' : 'write';
+    }
+    return 'write';
+  }
+
+  /**
+   * A grant only lifts require_approval rules (grants.ts) and never a
+   * destructive check, but what it opens is read from its scope all the same:
+   * tool:<name> by that tool, command:<intent> by the intent's words.
+   */
+  private grantRisk(scope: string): ApprovalRisk {
+    if (scope === 'prod:write') return 'write';
+    if (scope.startsWith('tool:')) {
+      const name = scope.slice('tool:'.length);
+      return toolRisk(this.mcp.findTool(name), { tool: name });
+    }
+    if (scope.startsWith('command:')) {
+      const intent = scope.slice('command:'.length);
+      return commandRisk({ command: intent, action: intent === 'stop' ? 'stop' : 'exec', isDestructive: false });
+    }
+    return 'destructive';
+  }
+
+  /** Where approvals a chat may not give are answered (run.ts: the WebSocket server's paired devices). */
+  setAppApprovalRoute(route: AppApprovalRoute | undefined): void {
+    this.appRoute = route;
+  }
+
+  /** The owner's paired app devices, as delegates. Empty without a route or when it fails. */
+  appApprovers(): ApprovalDelegate[] {
+    try {
+      return [...(this.appRoute?.approvers() ?? [])];
+    } catch (err) {
+      logger.warn('Could not list the app devices for an approval', { reason: err instanceof Error ? err.message : String(err) });
+      return [];
+    }
+  }
+
+  /** Show a pending approval in the app. False when there is no app route. Never throws. */
+  offerToApp(result: ApprovalRequiredResult, requestedBy: string): boolean {
+    const route = this.appRoute;
+    if (route === undefined) return false;
+    try {
+      route.push(result, requestedBy);
+      return true;
+    } catch (err) {
+      logger.warn('Could not send an approval to the app', { reason: err instanceof Error ? err.message : String(err) });
+      return false;
+    }
   }
 
   /** Inspect a pending approval without consuming it. */

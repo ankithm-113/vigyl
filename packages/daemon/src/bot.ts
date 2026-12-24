@@ -18,6 +18,15 @@
  *   3. An edit per progress line. Telegram rate-limits edits to roughly one per
  *      second per chat, and the guide edits on every callback — which earns a
  *      429 partway through a noisy build and loses the rest of the updates.
+ *
+ * Month 14: Telegram is a Channel (channels/telegram.ts). Registered in the
+ * daemon's ChannelRegistry, every request goes through its dispatch, which
+ * adds the owner's paired app devices as delegates. Approvals follow the
+ * channel rule (channels/policy.ts): a chat has no biometric check, so it may
+ * approve `write` requests only. A destructive one (or one whose risk is
+ * unknown) shows Deny only and "approve it in the Vigyl app", is pushed to the
+ * app, and an Approve press for it is refused and left pending. The one way
+ * back is channels.chat_destructive_approval (default false).
  */
 import { Bot, GrammyError, HttpError, InlineKeyboard, InputFile } from 'grammy';
 import type { Context } from 'grammy';
@@ -32,6 +41,15 @@ import type { StopReason } from './self-heal';
 import type { VigylConfig } from './config';
 import type { RunbookSuggestion } from './runbook-service';
 import { RUNBOOK_ID_PATTERN } from './runbooks';
+import { ApprovalDecider, DESTRUCTIVE_CHAT_REFUSAL, NOT_PENDING_CHAT_REFUSAL } from './channels/policy';
+import type { ApprovalRequest, ChannelCapabilities, CommandListener, Result, Target } from './channels/types';
+import type { ApprovalOwner } from './hitl';
+
+/** Telegram has buttons and no biometric check: it may approve `write` requests only. */
+export const TELEGRAM_CAPABILITIES: ChannelCapabilities = { buttons: true, threads: false, biometric: false };
+
+/** The answer to an Approve press this chat may not give. */
+export const TELEGRAM_APPROVE_IN_APP = 'Approve it in the Vigyl app.';
 
 /** Telegram's hard limit on a message body. */
 export const TELEGRAM_MAX_MESSAGE = 4096;
@@ -426,6 +444,31 @@ export function parseCallbackData(
   return undefined;
 }
 
+/**
+ * An approval prompt. When this chat may approve it, renderResult's prompt
+ * with Approve and Deny. When it may not (destructive, policy.ts), the same
+ * prompt led by the reason, with Deny only. Pure.
+ */
+export function renderApprovalPrompt(result: ApprovalRequiredResult, chatMayApprove: boolean): RenderedMessage {
+  const rendered = renderResult(result);
+  if (chatMayApprove) return rendered;
+  const nl = String.fromCharCode(10);
+  return {
+    text: clampMessage('🔒 <b>' + escapeHtml(DESTRUCTIVE_CHAT_REFUSAL) + '</b>' + nl + nl + rendered.text),
+    keyboard: new InlineKeyboard().text('❌ Deny', `${CALLBACK_DENY}:${result.approvalId}`),
+  };
+}
+
+/** What a Telegram Target's context holds: the update to reply to. */
+interface TelegramTargetContext {
+  ctx: Context;
+}
+
+function contextOf(target: Target): Context | undefined {
+  const value = target.context as Partial<TelegramTargetContext> | undefined;
+  return value?.ctx;
+}
+
 /** One message for the runbooks an alert batch matched, with Run and Dry run buttons. Pure. */
 export function renderRunbookSuggestion(suggestions: readonly RunbookSuggestion[]): RenderedMessage {
   const lines = ['📘 <b>A runbook matches this alert</b>', ''];
@@ -651,6 +694,11 @@ export class TelegramInterface {
   private readonly allowedChatIds: readonly number[];
   /** Approvals sent here for an API key, waiting for a button press. */
   private readonly forwarded = new Map<string, { resolve: (outcome: CommandResult | 'denied') => void; expiresAt: number }>();
+  /** Who may approve what from this chat (channels/policy.ts). The registry's, once registered. */
+  private decider: ApprovalDecider;
+  /** The registry's dispatch (TelegramChannel). Unset: requests go straight to the daemon. */
+  private listener: CommandListener | undefined;
+  private polling = false;
 
   /**
    * @param onPollingStopped invoked when long polling ends unexpectedly. In
@@ -667,6 +715,15 @@ export class TelegramInterface {
     this.bot.api.config.use(createFloodControl() as never);
     this.daemon = daemon;
     this.allowedChatIds = config.telegram.allowed_chat_ids;
+    // A stand-in daemon without approvalRisk counts every approval as destructive.
+    this.decider = new ApprovalDecider(
+      {
+        approve: (approvalId, onProgress, options) => daemon.approve(approvalId, onProgress, options),
+        deny: (approvalId, options) => daemon.deny(approvalId, options),
+        approvalRisk: (approvalId) => (typeof daemon.approvalRisk === 'function' ? daemon.approvalRisk(approvalId) : undefined),
+      },
+      { chatDestructiveApproval: config.channels?.chat_destructive_approval === true },
+    );
 
     this.warnAboutGroupChats();
     this.installAuth();
@@ -851,15 +908,8 @@ export class TelegramInterface {
         parse_mode: 'HTML',
       });
 
-      const presenter = new ProgressPresenter(ctx);
-      try {
-        const result = await this.daemon.repeat(owner, (line) => presenter.push(line), { owner });
-        await this.send(ctx, result);
-      } catch (err) {
-        await this.reportUnexpected(ctx, err);
-      } finally {
-        presenter.dispose();
-      }
+      // daemon.repeat re-enters handleCommand with the original message; through the registry, the same text.
+      await this.runCommand(ctx, entry.userMessage, (onProgress) => this.daemon.repeat(owner, onProgress, { owner }));
     });
   }
 
@@ -915,17 +965,7 @@ export class TelegramInterface {
   private installAgentCommand(): void {
     this.bot.command('agent', async (ctx) => {
       await ctx.replyWithChatAction('typing').catch(() => undefined);
-      const presenter = new ProgressPresenter(ctx);
-      try {
-        const result = await this.daemon.handleCommand(`/agent ${ctx.match.trim()}`, (line) => presenter.push(line), {
-          owner: ctx.chat.id,
-        });
-        await this.send(ctx, result);
-      } catch (err) {
-        await this.reportUnexpected(ctx, err);
-      } finally {
-        presenter.dispose();
-      }
+      await this.runCommand(ctx, `/agent ${ctx.match.trim()}`);
     });
   }
 
@@ -933,17 +973,7 @@ export class TelegramInterface {
   private installK8sCommand(): void {
     this.bot.command('k8s', async (ctx) => {
       await ctx.replyWithChatAction('typing').catch(() => undefined);
-      const presenter = new ProgressPresenter(ctx);
-      try {
-        const result = await this.daemon.handleCommand(`/k8s ${ctx.match.trim()}`, (line) => presenter.push(line), {
-          owner: ctx.chat.id,
-        });
-        await this.send(ctx, result);
-      } catch (err) {
-        await this.reportUnexpected(ctx, err);
-      } finally {
-        presenter.dispose();
-      }
+      await this.runCommand(ctx, `/k8s ${ctx.match.trim()}`);
     });
   }
 
@@ -951,17 +981,7 @@ export class TelegramInterface {
   private installGrantCommands(): void {
     for (const name of ['grant', 'grants'] as const) {
       this.bot.command(name, async (ctx) => {
-        const presenter = new ProgressPresenter(ctx);
-        try {
-          const result = await this.daemon.handleCommand(('/' + name + ' ' + ctx.match.trim()).trim(), (line) => presenter.push(line), {
-            owner: ctx.chat.id,
-          });
-          await this.send(ctx, result);
-        } catch (err) {
-          await this.reportUnexpected(ctx, err);
-        } finally {
-          presenter.dispose();
-        }
+        await this.runCommand(ctx, ('/' + name + ' ' + ctx.match.trim()).trim());
       });
     }
   }
@@ -970,17 +990,7 @@ export class TelegramInterface {
   private installCiCommand(): void {
     this.bot.command('ci', async (ctx) => {
       await ctx.replyWithChatAction('typing').catch(() => undefined);
-      const presenter = new ProgressPresenter(ctx);
-      try {
-        const result = await this.daemon.handleCommand(`/ci ${ctx.match.trim()}`, (line) => presenter.push(line), {
-          owner: ctx.chat.id,
-        });
-        await this.send(ctx, result);
-      } catch (err) {
-        await this.reportUnexpected(ctx, err);
-      } finally {
-        presenter.dispose();
-      }
+      await this.runCommand(ctx, `/ci ${ctx.match.trim()}`);
     });
   }
 
@@ -1040,10 +1050,40 @@ export class TelegramInterface {
   }
 
   private async runRunbookText(ctx: Context, text: string): Promise<void> {
-    const owner = ctx.chat?.id;
+    await this.runCommand(ctx, text);
+  }
+
+  /**
+   * One request from this chat. Registered (TelegramChannel), it goes to the
+   * registry's dispatch and is answered through deliver/deliverApproval; it
+   * is awaited, so updates are still handled one at a time. Otherwise (a bot
+   * built on its own, as in tests) straight to the daemon, as before.
+   */
+  private async runCommand(
+    ctx: Context,
+    text: string,
+    direct?: (onProgress: (line: string) => void) => Promise<CommandResult>,
+  ): Promise<void> {
+    const chatId = ctx.chat?.id;
     const presenter = new ProgressPresenter(ctx);
     try {
-      const result = await this.daemon.handleCommand(text, (line) => presenter.push(line), owner === undefined ? {} : { owner });
+      const listener = this.listener;
+      if (listener !== undefined && chatId !== undefined) {
+        const context: TelegramTargetContext = { ctx };
+        await listener({
+          channel: 'telegram',
+          owner: chatId,
+          kind: 'run',
+          text,
+          target: { conversationId: String(chatId), userId: String(ctx.from?.id ?? chatId), context },
+          onProgress: (line) => presenter.push(line),
+        });
+        return;
+      }
+      const result =
+        direct !== undefined
+          ? await direct((line) => presenter.push(line))
+          : await this.daemon.handleCommand(text, (line) => presenter.push(line), chatId === undefined ? {} : { owner: chatId });
       await this.send(ctx, result);
     } catch (err) {
       await this.reportUnexpected(ctx, err);
@@ -1158,6 +1198,24 @@ export class TelegramInterface {
         return;
       }
 
+      // The channel rule, before anything else: a destructive (or unknown)
+      // request cannot be approved from a chat. The approval is left pending,
+      // buttons and all, for Deny here or Approve in the app.
+      const verdict = owner === undefined ? undefined : this.decider.assess(parsed.approvalId, TELEGRAM_CAPABILITIES);
+      if (verdict !== undefined && !verdict.allowed && !verdict.pending) {
+        // Expired or used: nothing to approve here or in the app.
+        await ctx.answerCallbackQuery({ text: 'Already handled.' });
+        await this.clearKeyboard(ctx);
+        await ctx.reply('⚠️ ' + NOT_PENDING_CHAT_REFUSAL);
+        return;
+      }
+      if (owner === undefined || verdict === undefined || !verdict.allowed) {
+        logger.warn('Telegram approval of a destructive request refused', { approvalId: parsed.approvalId });
+        await ctx.answerCallbackQuery({ text: TELEGRAM_APPROVE_IN_APP });
+        await ctx.reply('🔒 ' + DESTRUCTIVE_CHAT_REFUSAL);
+        return;
+      }
+
       // Acknowledge immediately: Telegram shows a spinner until we answer, and
       // the command may take minutes.
       await ctx.answerCallbackQuery({ text: 'Approved — running now.' });
@@ -1165,11 +1223,20 @@ export class TelegramInterface {
 
       const presenter = new ProgressPresenter(ctx);
       try {
-        const result = await this.daemon.approve(
-          parsed.approvalId,
-          (line) => presenter.push(line),
-          { owner },
-        );
+        const decision = await this.decider.decide({
+          approvalId: parsed.approvalId,
+          owner,
+          approve: true,
+          capabilities: TELEGRAM_CAPABILITIES,
+          channel: 'telegram',
+          onProgress: (line) => presenter.push(line),
+        });
+        if (decision.kind !== 'ran') {
+          // Its risk changed between the check above and now: still refused, still pending.
+          await ctx.reply('🔒 ' + DESTRUCTIVE_CHAT_REFUSAL);
+          return;
+        }
+        const result = decision.result;
         // A refusal (expired, someone else's) leaves the forwarded request waiting.
         if (result.status !== 'rejected' && result.status !== 'busy') this.settleForwarded(parsed.approvalId, result);
         await this.send(ctx, result);
@@ -1187,18 +1254,7 @@ export class TelegramInterface {
       if (text === '' || text.startsWith('/')) return; // commands handled above
 
       await ctx.replyWithChatAction('typing').catch(() => undefined);
-
-      const presenter = new ProgressPresenter(ctx);
-      try {
-        const result = await this.daemon.handleCommand(text, (line) => presenter.push(line), {
-          owner: ctx.chat.id,
-        });
-        await this.send(ctx, result);
-      } catch (err) {
-        await this.reportUnexpected(ctx, err);
-      } finally {
-        presenter.dispose();
-      }
+      await this.runCommand(ctx, text);
     });
   }
 
@@ -1228,13 +1284,25 @@ export class TelegramInterface {
    * ten-minute deploy because one byte upset the parser is not an acceptable
    * failure mode, so a rejected message is re-sent unformatted.
    */
-  private async send(ctx: Context, result: CommandResult): Promise<void> {
-    const rendered = renderResult(result);
+  private async send(ctx: Context, result: CommandResult, chatMayApprove?: boolean): Promise<boolean> {
+    return this.sendVia((text, other) => ctx.reply(text, other), result, chatMayApprove);
+  }
+
+  /** send(), to any reply function. True when the result reached the chat. */
+  private async sendVia(
+    reply: (text: string, other: Record<string, unknown>) => Promise<unknown>,
+    result: CommandResult,
+    chatMayApprove?: boolean,
+  ): Promise<boolean> {
+    const rendered =
+      result.status === 'approval_required'
+        ? renderApprovalPrompt(result, chatMayApprove ?? this.decider.assess(result.approvalId, TELEGRAM_CAPABILITIES).allowed)
+        : renderResult(result);
     const markup = rendered.keyboard === undefined ? {} : { reply_markup: rendered.keyboard };
 
     try {
-      await ctx.reply(rendered.text, { parse_mode: 'HTML', ...markup });
-      return;
+      await reply(rendered.text, { parse_mode: 'HTML', ...markup });
+      return true;
     } catch (err) {
       logger.warn('Formatted reply rejected; retrying as plain text', {
         reason: err instanceof Error ? err.message : String(err),
@@ -1242,14 +1310,60 @@ export class TelegramInterface {
     }
 
     try {
-      await ctx.reply(stripHtml(rendered.text), markup);
+      await reply(stripHtml(rendered.text), markup);
+      return true;
     } catch (err) {
       // Nothing further to try; the result is in the log either way.
       logger.error('Could not deliver the result to Telegram', {
         status: result.status,
         reason: err instanceof Error ? err.message : String(err),
       });
+      return false;
     }
+  }
+
+  /** Where a Target's reply goes: the update it came from, or an allowed chat by id. */
+  private replyFor(target: Target): ((text: string, other: Record<string, unknown>) => Promise<unknown>) | undefined {
+    const ctx = contextOf(target);
+    if (ctx !== undefined) return (text, other) => ctx.reply(text, other);
+    const chatId = Number(target.conversationId);
+    if (!Number.isInteger(chatId) || !this.allowedChatIds.includes(chatId)) return undefined;
+    return (text, other) => this.bot.api.sendMessage(chatId, text, other);
+  }
+
+  // ---------------------------------------------------------------------------
+  // The Channel side (channels/telegram.ts)
+  // ---------------------------------------------------------------------------
+
+  /** Requests go to this listener (the registry's dispatch) instead of straight to the daemon. */
+  setCommandListener(listener: CommandListener): void {
+    this.listener = listener;
+  }
+
+  /** Use the registry's decider, so Telegram and the other chats read one switch. */
+  useDecider(decider: ApprovalDecider): void {
+    this.decider = decider;
+  }
+
+  /** A result for a Target (Channel.sendResult). */
+  async deliver(target: Target, result: Result): Promise<void> {
+    const reply = this.replyFor(target);
+    if (reply === undefined) return;
+    if (result.status === 'notice') {
+      await reply(escapeHtml(result.text), { parse_mode: 'HTML' }).catch((err: unknown) => {
+        logger.warn('Could not deliver a notice to Telegram', { reason: err instanceof Error ? err.message : String(err) });
+      });
+      return;
+    }
+    await this.sendVia(reply, result);
+  }
+
+  /** An approval prompt for a Target (Channel.requestApproval), drawn as the registry assessed it. */
+  async deliverApproval(target: Target, request: ApprovalRequest): Promise<boolean> {
+    const reply = this.replyFor(target);
+    if (reply === undefined) return false;
+    const { risk: _risk, chatMayApprove, ...result } = request;
+    return this.sendVia(reply, result, chatMayApprove);
   }
 
   /** Remove the buttons so an approval cannot be pressed twice. */
@@ -1276,7 +1390,8 @@ export class TelegramInterface {
   requestApproval(result: ApprovalRequiredResult, requestedBy: string): Promise<CommandResult | 'denied'> {
     const now = Date.now();
     for (const [id, entry] of this.forwarded) if (entry.expiresAt <= now) this.forwarded.delete(id);
-    const rendered = renderResult(result);
+    // Deny only when this chat may not approve it; it then waits for the app (run.ts pushes it there).
+    const rendered = renderApprovalPrompt(result, this.mayApprove(result.approvalId));
     const text = clampMessage('🔑 <b>Requested by ' + escapeHtml(requestedBy) + '</b>' + String.fromCharCode(10) + rendered.text);
     const markup = rendered.keyboard === undefined ? {} : { reply_markup: rendered.keyboard };
     for (const chatId of this.approverChatIds()) {
@@ -1290,6 +1405,11 @@ export class TelegramInterface {
     return new Promise((resolve) => {
       this.forwarded.set(result.approvalId, { resolve, expiresAt: result.expiresAt });
     });
+  }
+
+  /** May this chat approve the pending approval (channels/policy.ts)? */
+  mayApprove(approvalId: string): boolean {
+    return this.decider.assess(approvalId, TELEGRAM_CAPABILITIES).allowed;
   }
 
   /** Private chats only: a group member is not the machine owner. */
@@ -1306,6 +1426,9 @@ export class TelegramInterface {
 
   /** Begin long polling. Resolves once polling has started. */
   async start(): Promise<void> {
+    // Idempotent: run.ts starts it through the registry, and a second grammY start would throw.
+    if (this.polling) return;
+    this.polling = true;
     logger.info('Telegram bot starting', { authorizedChats: this.allowedChatIds.length });
     // start() only resolves when the bot STOPS, so it must not be awaited.
     // It must still be caught: an invalid token rejects here, and an
@@ -1334,6 +1457,8 @@ export class TelegramInterface {
   }
 
   async stop(): Promise<void> {
+    if (!this.polling) return;
+    this.polling = false;
     await this.bot.stop();
     logger.info('Telegram bot stopped');
   }
@@ -1393,5 +1518,6 @@ const HELP = `<b>Vigyl command reference</b>
 /schedule &lt;when&gt; &lt;what&gt; — run a request on a schedule, after you confirm it (/schedules, /schedule delete &lt;id&gt;)
 /workflow run &lt;name&gt; [--dry-run] — run a workflow; write steps ask first (/workflow list)
 
-Anything destructive shows Approve / Deny buttons.
+Anything that changes something shows Approve / Deny buttons.
+Anything destructive can only be denied here: approve it in the Vigyl app.
 If a build fails, I will try to fix it and run it again.`;

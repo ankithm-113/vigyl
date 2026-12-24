@@ -259,8 +259,11 @@ export {
   CALLBACK_DENY,
   CALLBACK_LOG,
   LOG_AS_FILE_THRESHOLD,
+  TELEGRAM_APPROVE_IN_APP,
+  TELEGRAM_CAPABILITIES,
   TELEGRAM_MAX_MESSAGE,
   TelegramInterface,
+  renderApprovalPrompt,
   clampMessage,
   escapeHtml,
   explainStopReason,
@@ -320,6 +323,8 @@ export {
 } from './channels/policy';
 export { ChannelRegistry, type ChannelRegistryOptions } from './channels/registry';
 export { SlackChannel } from './channels/slack-adapter';
+export { TelegramChannel } from './channels/telegram';
+export { channelLabel } from './channels/registry';
 export {
   DISCORD_API_BASE,
   DISCORD_GATEWAY_URL,

@@ -1,28 +1,36 @@
 /**
- * Slack behind the Channel interface, as a thin wrapper (Month 14).
+ * Slack behind the Channel interface (Month 14).
  *
- * SlackInterface (slack.ts, Month 5) is not changed: it still reads its own
- * messages, runs them through daemon.handleCommand, renders its own approval
- * prompts and sends button presses to daemon.approve/deny with the presser's
- * owner key. This wrapper only gives it the common lifecycle and a way to post
- * a result to its notify channel, so the registry can hold it beside Discord
- * and Teams. Porting Slack's message handling onto onCommand (and so onto the
- * chat approval rule in policy.ts) is a follow-up; until then Slack approves
- * exactly as it did.
+ * SlackInterface (slack.ts, Month 5) still reads its own Socket Mode events,
+ * checks who may talk to it, renders its own messages and buttons, and checks
+ * that only the requester presses them. Registered through this adapter, each
+ * command it accepts goes through ChannelRegistry.dispatch (the owner's
+ * paired app devices become delegates, and a prompt Slack may only deny is
+ * pushed to the app), and the answer comes back through sendResult /
+ * requestApproval into the same thread.
+ *
+ * Approvals follow the channel rule (policy.ts): `write` only. A destructive
+ * request shows Deny only and "approve it in the Vigyl app"; an Approve click
+ * for one is refused and stays pending. channels.chat_destructive_approval
+ * is the one switch back, read by the registry's decider handed over here.
  */
-import type { SlackInterface } from '../slack';
-import { renderResultMarkdown } from './render';
-import type { ApprovalRequest, Channel, ChannelCapabilities, IncomingCommand, Result, Target } from './types';
-
-/** Slack's limit on a section block is 3,000 characters. */
-const SLACK_NOTICE_MAX = 2_800;
+import { SLACK_CAPABILITIES, type SlackInterface } from '../slack';
+import type { ApprovalDecider } from './policy';
+import type { ApprovalRequest, Channel, ChannelCapabilities, CommandListener, Result, Target } from './types';
 
 export class SlackChannel implements Channel {
   readonly id = 'slack';
-  readonly capabilities: ChannelCapabilities = { buttons: true, threads: true, biometric: false };
-  private readonly listeners: Array<(cmd: IncomingCommand) => void> = [];
+  readonly capabilities: ChannelCapabilities = SLACK_CAPABILITIES;
 
-  constructor(private readonly slack: Pick<SlackInterface, 'start' | 'stop' | 'notify'>) {}
+  constructor(
+    private readonly slack: Pick<
+      SlackInterface,
+      'start' | 'stop' | 'setCommandListener' | 'useDecider' | 'deliverTo' | 'deliverApprovalTo'
+    >,
+    decider: ApprovalDecider,
+  ) {
+    slack.useDecider(decider);
+  }
 
   start(): Promise<void> {
     return this.slack.start();
@@ -32,21 +40,17 @@ export class SlackChannel implements Channel {
     return this.slack.stop();
   }
 
-  /** Kept for the port; SlackInterface runs its own commands and emits none. */
-  onCommand(cb: (cmd: IncomingCommand) => void): void {
-    this.listeners.push(cb);
+  onCommand(cb: CommandListener): void {
+    this.slack.setCommandListener(cb);
   }
 
-  /** Posts to notify_channel_id (a no-op without one); slack.ts sanitizes and escapes it. */
-  async sendResult(_target: Target, result: Result): Promise<void> {
-    await this.slack.notify(renderResultMarkdown(result, SLACK_NOTICE_MAX));
+  /** Into the command's thread; a Target Slack did not make goes to notify_channel_id (a no-op without one). */
+  sendResult(target: Target, result: Result): Promise<void> {
+    return this.slack.deliverTo(target, result);
   }
 
-  /**
-   * Slack renders approval prompts only for requests it made itself, owned by
-   * the Slack user who asked. One from elsewhere is not shown here.
-   */
-  async requestApproval(_target: Target, _req: ApprovalRequest): Promise<boolean> {
-    return false;
+  /** In the requester's thread; a Target Slack did not make is not shown here. */
+  requestApproval(target: Target, req: ApprovalRequest): Promise<boolean> {
+    return this.slack.deliverApprovalTo(target, req);
   }
 }

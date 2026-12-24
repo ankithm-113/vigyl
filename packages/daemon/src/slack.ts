@@ -26,6 +26,12 @@
  *     with expiry and single use. Nothing runs except through daemon.approve.
  *   - Everything shown passes through sanitizeOutput (control bytes, ANSI,
  *     redactSecrets plus Slack tokens) and escapeMrkdwn.
+ *   - Month 14: Slack is a Channel (channels/slack-adapter.ts). Registered,
+ *     its commands go through ChannelRegistry.dispatch, and approvals follow
+ *     the channel rule (channels/policy.ts): `write` may be approved here; a
+ *     destructive (or unknown) request shows Deny only and "approve it in the
+ *     Vigyl app", and an Approve click for one is refused and left pending.
+ *     channels.chat_destructive_approval: true is the one way back.
  *
  * Config mapping (the `slack` block in vigyl.config.json, snake_case):
  *   bot_token -> botToken, app_token -> appToken,
@@ -42,6 +48,11 @@ import { logger, redactSecrets } from './logger';
 import { explainStopReason, progressBar } from './bot';
 import type { AnalysisOutcome, CommandResult, ApprovalRequiredResult, SelfHealEvent, VigylDaemon } from './daemon';
 import type { SlackConfig } from './config';
+import { ApprovalDecider, DESTRUCTIVE_CHAT_REFUSAL, NOT_PENDING_CHAT_REFUSAL } from './channels/policy';
+import type { ApprovalRequest, ChannelCapabilities, CommandListener, Result, Target } from './channels/types';
+
+/** Slack has buttons and threads and no biometric check: `write` approvals only. */
+export const SLACK_CAPABILITIES: ChannelCapabilities = { buttons: true, threads: true, biometric: false };
 
 // ---------------------------------------------------------------------------
 // Options and seams
@@ -98,7 +109,7 @@ export function slackOptionsFromConfig(slack: SlackConfig): SlackInterfaceOption
 }
 
 /** The daemon calls this interface makes, and no others. analyze is optional (Month 7). */
-export type SlackDaemon = Pick<VigylDaemon, 'handleCommand' | 'approve' | 'deny'> & Partial<Pick<VigylDaemon, 'analyze'>>;
+export type SlackDaemon = Pick<VigylDaemon, 'handleCommand' | 'approve' | 'deny'> & Partial<Pick<VigylDaemon, 'analyze' | 'approvalRisk'>>;
 
 /**
  * The argument of an explicit "/analyze <x>", or undefined when the command is
@@ -176,6 +187,8 @@ export interface SlackInterfaceDeps {
   rateLimit?: { max: number; windowMs: number };
   /** Minimum gap between progress edits. Default 1200 ms. */
   progressIntervalMs?: number;
+  /** channels.chat_destructive_approval, until the registry's decider is handed over. Default false. */
+  chatDestructiveApproval?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -426,9 +439,34 @@ export function renderApprovalRequest(
   result: ApprovalRequiredResult,
   requesterId: string,
   now: number = Date.now(),
+  /** False for a request this chat may only deny (destructive, channels/policy.ts): Deny only. */
+  chatMayApprove = true,
 ): RenderedSlackMessage {
   const secondsLeft = Math.max(0, Math.round((result.expiresAt - now) / 1000));
   const why = result.reasons.map((reason) => `${String.fromCharCode(0x2022)} ${inlineText(reason)}`);
+  const deny: SlackBlock = {
+    type: 'button',
+    action_id: ACTION_DENY,
+    style: 'danger',
+    text: { type: 'plain_text', text: 'Deny' },
+    value: result.approvalId,
+  } as unknown as SlackBlock;
+  if (!chatMayApprove) {
+    return {
+      text: 'Vigyl: a command needs approval in the Vigyl app',
+      blocks: [
+        section(`:lock: *${inlineText(DESTRUCTIVE_CHAT_REFUSAL)}*`),
+        section(`:warning: *This needs approval* (asked by ${mention(requesterId)})${NL}${inlineText(result.description)}`),
+        section(`Command:${NL}${codeBlock(result.command, 1_500)}`),
+        section(['Why:', ...why].join(NL)),
+        {
+          type: 'context',
+          elements: [{ type: 'mrkdwn', text: `Expires in ${secondsLeft}s. Only ${mention(requesterId)} can deny it here.` }],
+        },
+        { type: 'actions', block_id: 'vigyl_approval', elements: [deny] },
+      ],
+    };
+  }
   const blocks: SlackBlock[] = [
     section(`:warning: *This needs approval* (asked by ${mention(requesterId)})${NL}${inlineText(result.description)}`),
     section(`Command:${NL}${codeBlock(result.command, 1_500)}`),
@@ -705,6 +743,25 @@ interface TrackedApproval {
   deciding: boolean;
 }
 
+/** Where a Slack command's answer goes. */
+interface SlackRoute {
+  channel: string;
+  threadTs: string;
+  userId: string;
+  ownerKey: string;
+}
+
+/** What a Slack Target's context holds: the command's progress message and route. */
+interface SlackTargetContext {
+  presenter: SlackProgress;
+  route: SlackRoute;
+}
+
+function slackContextOf(target: Target): SlackTargetContext | undefined {
+  const value = target.context as Partial<SlackTargetContext> | undefined;
+  return value?.presenter instanceof SlackProgress && value.route !== undefined ? (value as SlackTargetContext) : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Interface
 // ---------------------------------------------------------------------------
@@ -724,6 +781,10 @@ export class SlackInterface {
   private readonly approvals = new Map<string, TrackedApproval>();
   private readonly presenters = new Set<SlackProgress>();
   private readonly inFlight = new Set<Promise<void>>();
+  /** Who may approve what from Slack (channels/policy.ts). The registry's, once registered. */
+  private decider: ApprovalDecider;
+  /** The registry's dispatch (SlackChannel). Unset: commands go straight to the daemon. */
+  private listener: CommandListener | undefined;
 
   constructor(options: SlackInterfaceOptions, daemon: SlackDaemon, deps: SlackInterfaceDeps = {}) {
     this.options = {
@@ -737,7 +798,51 @@ export class SlackInterface {
     const rate = deps.rateLimit ?? DEFAULT_RATE_LIMIT;
     this.limiter = new RateLimiter(rate.max, rate.windowMs);
     this.progressIntervalMs = deps.progressIntervalMs ?? EDIT_INTERVAL_MS;
+    // A stand-in daemon without approvalRisk counts every approval as destructive.
+    this.decider = new ApprovalDecider(
+      {
+        approve: (approvalId, onProgress, options) => daemon.approve(approvalId, onProgress, options),
+        deny: (approvalId, options) => daemon.deny(approvalId, options),
+        approvalRisk: (approvalId) => (typeof daemon.approvalRisk === 'function' ? daemon.approvalRisk(approvalId) : undefined),
+      },
+      { chatDestructiveApproval: deps.chatDestructiveApproval === true },
+    );
     if (this.socket !== undefined) this.attach(this.socket);
+  }
+
+  /** Commands go to this listener (the registry's dispatch) instead of straight to the daemon. */
+  setCommandListener(listener: CommandListener): void {
+    this.listener = listener;
+  }
+
+  /** Use the registry's decider, so Slack and the other chats read one switch. */
+  useDecider(decider: ApprovalDecider): void {
+    this.decider = decider;
+  }
+
+  /** A result for a Target this interface made (Channel.sendResult). Others go to notify_channel_id. */
+  async deliverTo(target: Target, result: Result): Promise<void> {
+    const context = slackContextOf(target);
+    if (context === undefined) {
+      const text = result.status === 'notice' ? result.text : renderSlackResult(result, target.userId).text;
+      await this.notify(text);
+      return;
+    }
+    await context.presenter.close();
+    if (result.status === 'notice') {
+      await context.presenter.finish({ text: result.text, blocks: [section(inlineText(result.text))] });
+      return;
+    }
+    await this.deliver(result, context.presenter, context.route);
+  }
+
+  /** An approval prompt for a Target this interface made (Channel.requestApproval), drawn as the registry assessed it. */
+  async deliverApprovalTo(target: Target, request: ApprovalRequest): Promise<boolean> {
+    const context = slackContextOf(target);
+    if (context === undefined) return false;
+    await context.presenter.close();
+    const { risk: _risk, chatMayApprove, ...result } = request;
+    return this.deliver(result, context.presenter, context.route, chatMayApprove);
   }
 
   /** Is this Slack user on the operator's allow-list? */
@@ -1004,6 +1109,20 @@ export class SlackInterface {
     const presenter = this.newPresenter(web, channel, threadTs);
     await presenter.open(':hourglass_flowing_sand: Working on it...');
     try {
+      const listener = this.listener;
+      if (listener !== undefined) {
+        // Through the registry; the answer comes back through deliverTo / deliverApprovalTo.
+        const context: SlackTargetContext = { presenter, route: { channel, threadTs, userId, ownerKey } };
+        await listener({
+          channel: 'slack',
+          owner: ownerKey,
+          kind: 'run',
+          text: command,
+          target: { conversationId: channel, userId, context },
+          onProgress: (line) => presenter.push(line),
+        });
+        return;
+      }
       const result = await this.daemon.handleCommand(command, (line) => presenter.push(line), {
         owner: ownerKey,
       });
@@ -1050,23 +1169,28 @@ export class SlackInterface {
     return presenter;
   }
 
+  /** Show a result; for an approval, the prompt (Deny only when this chat may not approve it). True when it was posted. */
   private async deliver(
     result: CommandResult,
     presenter: SlackProgress,
-    context: { channel: string; threadTs: string; userId: string; ownerKey: string },
-  ): Promise<void> {
+    context: SlackRoute,
+    chatMayApprove?: boolean,
+  ): Promise<boolean> {
     if (result.status !== 'approval_required') {
       await presenter.finish(renderSlackResult(result, context.userId));
-      return;
+      return true;
     }
 
     const web = this.web;
-    if (web === undefined) return;
-    const rendered = renderApprovalRequest(result, context.userId, this.now());
+    if (web === undefined) return false;
+    const mayApprove = chatMayApprove ?? this.decider.assess(result.approvalId, SLACK_CAPABILITIES).allowed;
+    const rendered = renderApprovalRequest(result, context.userId, this.now(), mayApprove);
     let messageTs: string | undefined;
+    let posted = false;
     try {
       const sent = await web.chat.postMessage({ channel: context.channel, thread_ts: context.threadTs, ...rendered });
       messageTs = sent.ts;
+      posted = true;
     } catch (err) {
       logger.error('Could not post a Slack approval request', { reason: describeError(err) });
     }
@@ -1083,8 +1207,15 @@ export class SlackInterface {
     });
     await presenter.finish({
       text: 'Vigyl: waiting for approval',
-      blocks: [section(`:warning: Waiting for approval from ${mention(context.userId)}.`)],
+      blocks: [
+        section(
+          mayApprove
+            ? `:warning: Waiting for approval from ${mention(context.userId)}.`
+            : `:warning: Waiting for approval in the Vigyl app. ${mention(context.userId)} can deny it here.`,
+        ),
+      ],
     });
+    return posted;
   }
 
   /** Drop tracking for approvals well past their expiry. The daemon is the authority either way. */
@@ -1179,16 +1310,57 @@ export class SlackInterface {
       return;
     }
 
+    // The channel rule: a destructive (or unknown) request is not approved from
+    // a chat. Nothing changes: the prompt and the approval stay, for Deny here
+    // or Approve in the app.
+    const refuse = async (): Promise<void> => {
+      logger.warn('Slack approval of a destructive request refused', { userId, channelId: channel, approvalId });
+      await web.chat
+        .postEphemeral({
+          channel,
+          user: userId,
+          text: ':lock: ' + DESTRUCTIVE_CHAT_REFUSAL,
+          ...(threadTs === undefined ? {} : { thread_ts: threadTs }),
+        })
+        .catch(() => undefined);
+    };
+    const verdict = this.decider.assess(approvalId, SLACK_CAPABILITIES);
+    if (!verdict.allowed) {
+      if (!verdict.pending) {
+        // Expired or used: nothing to approve here or in the app.
+        this.approvals.delete(approvalId);
+        await updateApproval(':warning: ' + NOT_PENDING_CHAT_REFUSAL);
+        return;
+      }
+      await refuse();
+      return;
+    }
+
     if (tracked !== undefined) tracked.deciding = true;
     // Buttons go first, so a second press has nothing to press.
     await updateApproval(`:white_check_mark: Approved by ${mention(userId)}. Running now.`);
 
     const presenter = this.newPresenter(web, channel, threadTs ?? targetTs ?? '');
     try {
-      const result = await this.daemon.approve(approvalId, (line) => presenter.push(line), {
+      const decision = await this.decider.decide({
+        approvalId,
         owner: clickerKey,
+        approve: true,
+        capabilities: SLACK_CAPABILITIES,
+        channel: 'slack',
+        onProgress: (line) => presenter.push(line),
       });
       await presenter.close();
+      if (decision.kind !== 'ran') {
+        // Its risk changed since the check above: refused, still pending, buttons back.
+        if (tracked !== undefined) {
+          tracked.deciding = false;
+          if (targetTs !== undefined) await web.chat.update({ channel, ts: targetTs, ...tracked.rendered }).catch(() => undefined);
+        }
+        await refuse();
+        return;
+      }
+      const result = decision.result;
 
       if (result.status === 'busy') {
         // The daemon refused before claiming, so the approval still stands:

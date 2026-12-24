@@ -497,7 +497,7 @@ Both are off by default and are routes on the webhook listener, so
 
 ```jsonc
 "channels": {
-  "chat_destructive_approval": false   // chat channels approve writes only; destructive goes to the app
+  "chat_destructive_approval": false   // every chat (Telegram, Slack, Discord, Teams, WhatsApp) approves writes only; destructive goes to the app
 },
 "whatsapp": {
   "enabled": false,
@@ -946,8 +946,9 @@ off by default; setup is in [DISCORD.md](DISCORD.md) and [TEAMS.md](TEAMS.md).
 ```jsonc
 {
   "channels": {
-    // Enterprise policy. Off: a chat channel may approve only write-risk
-    // requests, and a destructive one must be approved in the Vigyl app.
+    // Off (the default): every chat channel, Telegram and Slack included,
+    // may approve only write-risk requests; a destructive one is approved in
+    // the Vigyl app. true: chats approve destructive requests too.
     "chat_destructive_approval": false
   },
   "discord": {
@@ -972,21 +973,28 @@ off by default; setup is in [DISCORD.md](DISCORD.md) and [TEAMS.md](TEAMS.md).
   Approve or Deny, and the daemon's approval store checks that owner again,
   with the expiry and single use. Neither channel approves anything itself:
   every press goes to the daemon's approve or deny.
-- **The chat approval rule.** Chat apps have no biometric check, so Discord,
-  Teams (and, once ported onto the channel interface, Slack) may approve only
-  `write`-risk requests. A destructive request shows Deny only, and a forged
-  Approve press is refused with "approve it in the Vigyl app". The risk is read
-  from the pending approval itself: a tool by its annotations, whether it is a
-  known tool, whether it is an untrusted plugin and its name; a command by the
-  model's `isDestructive`, its action and its text. Anything unclear counts as
-  destructive.
-- **`channels.chat_destructive_approval`** lifts that rule for chat channels. It
-  is meant for an Enterprise that has decided chat identity is enough; leave it
-  off otherwise.
+- **The chat approval rule.** Chat apps have no biometric check, so Telegram,
+  Slack, Discord and Teams (and WhatsApp) may approve only `write`-risk
+  requests. A destructive request shows Deny only, and a forged Approve press
+  is refused with "approve it in the Vigyl app" and left pending. The request
+  is sent to the owner's paired app devices, which may approve it. The risk is
+  read from the pending approval itself, in every approval store: a tool call,
+  a CI heal or a Kubernetes playbook step by the tool's annotations, whether
+  it is a known tool, whether it is an untrusted plugin and its name; a command
+  by the model's `isDestructive`, its action and its text; a runbook or
+  workflow step by its own action and tag; a schedule by the request it will
+  send; a grant by its scope. Anything unclear counts as destructive. See
+  [APPROVALS.md](APPROVALS.md#approvals-by-channel).
+- **`channels.chat_destructive_approval`** lifts that rule for every chat at
+  once. It is the way back to how Telegram and Slack worked before 2026-12-25:
+  set it to `true` and restart. Leave it off unless you have decided chat
+  identity is enough.
 - **Teams needs `webhooks.enabled`**: its endpoint is `POST /teams/messages` on
   the webhook listener, behind a public HTTPS URL (the relay or a tunnel).
   Discord needs no inbound port: it connects out to Discord's Gateway.
-- Telegram is unchanged: it can still approve destructive requests.
+- Telegram and Slack follow the same rule (from 2026-12-25): their commands,
+  messages and buttons are unchanged, except that a destructive request shows
+  Deny only there.
 
 ## Cloud MCP servers
 

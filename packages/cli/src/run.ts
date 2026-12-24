@@ -18,8 +18,10 @@ import {
   TeamsChannel,
   OnCallStore,
   RelayClient,
+  SlackChannel,
   SlackInterface,
   TeamManager,
+  TelegramChannel,
   TelegramInterface,
   VigylDaemon,
   VigylWebSocketServer,
@@ -71,12 +73,27 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   });
 
   await daemon.start();
-  await bot.start();
+  // Month 14: Telegram is a channel in the daemon's registry, which starts it
+  // now (and stops it first on shutdown). Every request it receives goes
+  // through the registry's dispatch.
+  await daemon.channels.register(new TelegramChannel(bot, daemon.channels.decider));
+  // Approvals made for something with no chat of its own (CI webhooks, API
+  // keys, proposals) go to the owner's private chats, and to the owner's paired
+  // app devices: both are delegates. A chat may approve only `write` requests,
+  // so a destructive one is also pushed to the app, which approves it.
+  const ownerApprovers = (): Array<{ owner: number | string; stillAllowed?: () => boolean }> => [
+    ...bot.approverChatIds().map((owner) => ({ owner })),
+    ...daemon.appApprovers(),
+  ];
+  const askOwner = (result: Parameters<TelegramInterface['requestApproval']>[0], requestedBy: string) => {
+    if (!bot.mayApprove(result.approvalId)) daemon.offerToApp(result, requestedBy);
+    return bot.requestApproval(result, requestedBy);
+  };
   // Month 11: a deploy regression's rollback or a Kubernetes incident's playbook
   // goes to the owner's private chats as an approval with buttons. Nothing runs
-  // until one of them presses Approve.
+  // until one of them presses Approve (or, for a destructive one, the app).
   daemon.onProposal((proposal) => {
-    if (proposal.approval !== undefined) void bot.requestApproval(proposal.approval, proposal.title).catch(() => undefined);
+    if (proposal.approval !== undefined) void askOwner(proposal.approval, proposal.title).catch(() => undefined);
   });
   // bot.start() resolved, so Telegram is polling; if it stops, this process exits.
   const telegramRunning = true;
@@ -122,6 +139,12 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     });
     try {
       await ws.start();
+      // Approvals a chat may only deny are approved in the app (channels/policy.ts).
+      const server = ws;
+      daemon.setAppApprovalRoute({
+        approvers: () => server.appApprovers(),
+        push: (result, requestedBy) => server.pushApproval(result, requestedBy),
+      });
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       logger.error('WebSocket server could not start', { reason });
@@ -224,6 +247,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     const candidate = new SlackInterface(slackOptionsFromConfig(config.slack), daemon);
     try {
       await candidate.start();
+      // Month 14: in the registry, so its commands go through dispatch (start() again is a no-op).
+      await daemon.channels.register(new SlackChannel(candidate, daemon.channels.decider));
       slack = candidate;
       if (config.slack.notify_channel_id !== '') {
         daemon.onSelfHeal((event) => {
@@ -276,8 +301,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   // history apply; a failure to bind is logged and survived.
   let webhooks: WebhookServer | undefined;
   daemon.setCiApprovalRoute({
-    approvers: () => bot.approverChatIds().map((owner) => ({ owner })),
-    requestApproval: (result, requestedBy) => bot.requestApproval(result, requestedBy),
+    approvers: ownerApprovers,
+    requestApproval: askOwner,
   });
   // Month 14: WhatsApp and email intake are routes on the webhook listener;
   // each verifies its own sender. A bad setting is logged and survived.
@@ -355,8 +380,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         };
       },
       metrics: () => daemon.metrics(),
-      approvers: () => bot.approverChatIds().map((owner) => ({ owner })),
-      requestApproval: (result, requestedBy) => bot.requestApproval(result, requestedBy),
+      approvers: ownerApprovers,
+      requestApproval: askOwner,
     });
     if (api === undefined) {
       console.error(chalk.yellow(`⚠ API server did not start on ${config.api.host}:${config.api.port} (see the log).`));
@@ -383,11 +408,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
 
     void (async () => {
       try {
-        await bot.stop();
+        // Telegram and Slack are channels now: daemon.stop() stops them first.
         if (relay) await relay.stop();
         if (ws) await ws.stop();
         if (dashboard) await dashboard.stop();
-        if (slack) await slack.stop();
         if (webhooks) await webhooks.stop();
         if (whatsapp) await whatsapp.stop();
         if (api) await api.stop();

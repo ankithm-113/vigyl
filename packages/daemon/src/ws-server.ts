@@ -44,7 +44,7 @@ import type { TeamManager } from './team';
 import type { ApprovalDelegate } from './hitl';
 import type { OnCallStore } from './oncall';
 import { METRICS_MESSAGES, type MetricsOutcome } from './metrics';
-import type { AnalysisOutcome, BillingStatus } from './daemon';
+import type { AnalysisOutcome, ApprovalRequiredResult, BillingStatus } from './daemon';
 import type { InvestigationOutcome } from './investigate-command';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
 import { DeviceAlertLimiter, type AlertEvent, type AlertFeedLike, type AlertRecord } from './alerts';
@@ -510,6 +510,8 @@ export interface WsDaemonLike {
     options?: { owner?: string },
   ): Promise<unknown>;
   deny(approvalId: string, options?: { owner?: string }): boolean;
+  /** Optional: undefined once an approval is no longer pending, so a pushed one is not shown again. */
+  approvalRisk?(approvalId: string): unknown;
   /** Optional: a daemon that reports agent activity for the pipeline screen. */
   readonly agentState?: AgentStateSource;
   /** Model, start time and connected MCP server names for /server; absent means not offered. */
@@ -626,6 +628,8 @@ export class VigylWebSocketServer {
   private serverId?: string;
   /** Fallback start time when the daemon does not report its own. */
   private readonly createdAt = Date.now();
+  /** Approvals pushed from a chat (pushApproval), shown again to an owner device that connects later. */
+  private readonly pushedApprovals = new Map<string, { event: ServerEvent; expiresAt: number }>();
 
   constructor(
     private readonly daemon: WsDaemonLike,
@@ -988,6 +992,74 @@ export class VigylWebSocketServer {
     }
   }
 
+  /**
+   * Is this one of the machine owner's own devices: on file, and not a
+   * teammate's? run.ts syncs the devices the owner added into the team as
+   * admins; a teammate who redeemed an invite is a `member`, and is not one.
+   * Read again from the file each time (unless a test supplied the map), so
+   * a device revoked while the daemon runs stops counting at once.
+   */
+  private isOwnerDevice(deviceId: string): boolean {
+    if (!this.devices.has(deviceId)) return false;
+    if (this.options.devices === undefined && !loadDevices(this.options.workspaceRoot).has(deviceId)) return false;
+    const team = this.options.team;
+    if (team === undefined) return true;
+    try {
+      return !team.isMember(deviceId) || team.isAdmin(deviceId);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * The owner's devices as approval delegates (daemon.setAppApprovalRoute).
+   * Each is checked again when it acts: a device revoked or put on the team
+   * after the request cannot claim it.
+   */
+  appApprovers(): ApprovalDelegate[] {
+    return [...this.devices.keys()]
+      .filter((deviceId) => this.isOwnerDevice(deviceId))
+      .map((deviceId) => ({ owner: deviceId, stillAllowed: () => this.isOwnerDevice(deviceId) }));
+  }
+
+  /**
+   * Show an approval a chat could only deny on the owner's devices: the same
+   * hitl_request frame an on-call copy uses (onCall plus requestedBy, which
+   * the app already draws as a request from someone else). The app answers
+   * with its ordinary approve frame, so the device's HMAC session and the
+   * approval store's owner check (the device must be a delegate) decide, as
+   * for any other approval. Kept until it expires, and sent again to an owner
+   * device that connects while it is still pending.
+   */
+  pushApproval(result: ApprovalRequiredResult, requestedBy: string): void {
+    const now = Date.now();
+    for (const [id, entry] of this.pushedApprovals) if (entry.expiresAt <= now) this.pushedApprovals.delete(id);
+    const base = toEvent('approval:' + result.approvalId, result);
+    const event: ServerEvent = { ...base, payload: { ...base.payload, onCall: true, requestedBy: requesterLabel(requestedBy) } };
+    this.pushedApprovals.set(result.approvalId, { event, expiresAt: result.expiresAt });
+    let delivered = 0;
+    for (const client of this.clients.values()) {
+      if (!this.isOwnerDevice(client.deviceId)) continue;
+      this.send(client.socket, event);
+      delivered++;
+    }
+    logger.info('Approval sent to the app', { approvalId: result.approvalId, requestedBy: requesterLabel(requestedBy), connected: delivered });
+  }
+
+  /** Pushed approvals still pending, for an owner device that has just connected. */
+  private replayPushedApprovals(client: Connected): void {
+    if (this.pushedApprovals.size === 0 || !this.isOwnerDevice(client.deviceId)) return;
+    const now = Date.now();
+    for (const [id, entry] of this.pushedApprovals) {
+      const pending = this.daemon.approvalRisk === undefined || this.daemon.approvalRisk(id) !== undefined;
+      if (entry.expiresAt <= now || !pending) {
+        this.pushedApprovals.delete(id);
+        continue;
+      }
+      this.send(client.socket, entry.event);
+    }
+  }
+
   /** The requester's hitl_request, copied to the on-call device's open connections only. */
   private forwardToOnCall(event: ServerEvent, routing: { deviceId: string; requestedBy: string }): void {
     const copy: ServerEvent = { ...event, payload: { ...event.payload, onCall: true, requestedBy: routing.requestedBy } };
@@ -1163,6 +1235,7 @@ export class VigylWebSocketServer {
     // that connects mid-command sees what is running now.
     const agents = this.daemon.agentState;
     if (agents) this.send(socket, agentStateEvent(agents.state));
+    this.replayPushedApprovals(client);
 
     socket.on('pong', () => {
       client.alive = true;
@@ -1373,6 +1446,21 @@ export class VigylWebSocketServer {
       logger.warn('WebSocket send failed', { error: (error as Error).message });
     }
   }
+}
+
+/**
+ * The app accepts requestedBy only as a short printable name (isOnCallName in
+ * the app): control and format characters are dropped and it is capped.
+ */
+function requesterLabel(value: string): string {
+  let out = '';
+  for (const char of value) {
+    const code = char.charCodeAt(0);
+    if (code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029) continue;
+    out += char;
+  }
+  const trimmed = [...out.trim()].slice(0, 64).join('').trim();
+  return trimmed === '' ? 'a chat' : trimmed;
 }
 
 function agentStateEvent(state: Readonly<AgentState>): AgentStateEvent {

@@ -1,8 +1,8 @@
 /**
  * The Channel adapter interface (Month 14, expansion guide Phase D).
  *
- * A channel is a chat surface (Slack, Discord, Teams, later Telegram and
- * WhatsApp) that turns messages into commands and shows results. It decides
+ * A channel is a chat surface (Telegram, Slack, Discord, Teams; WhatsApp has
+ * its own path) that turns messages into commands and shows results. It decides
  * who may talk to the daemon and renders what comes back. It never decides
  * whether something runs: commands go through daemon.handleCommand, and every
  * approval decision goes through daemon.approve()/deny() with the person who
@@ -12,8 +12,12 @@
  * capabilities.biometric says whether the surface proves a person with a
  * biometric check before an approval (the Vigyl app does; chat apps do not).
  * Channels without it may approve only `write`-risk requests: see policy.ts.
+ * A destructive request asked for in a chat is pushed to the owner's paired
+ * app devices instead, which are delegates of every approval a channel's
+ * command creates (ChannelRegistry.dispatch).
  */
 import type { ApprovalRequiredResult, CommandResult, DaemonStatus, HandleOptions } from '../daemon';
+import type { ApprovalDelegate, ApprovalOwner } from '../hitl';
 import type { ProgressReporter } from '../self-heal';
 
 /** How much harm an approved request can do. `read` never reaches approval. */
@@ -43,13 +47,24 @@ export interface Target {
 export interface IncomingCommand {
   /** The channel's id ('discord', 'teams', 'slack'). */
   channel: string;
-  /** The approval owner key: 'discord:<user id>', 'teams:<aad object id>'. */
-  owner: string;
+  /**
+   * The approval owner key: 'discord:<user id>', 'teams:<aad object id>',
+   * 'slack:<team>:<user>', or a Telegram chat id (a number, as it always was).
+   */
+  owner: ApprovalOwner;
   kind: 'run' | 'status';
   /** The request text, for kind 'run'. */
   text: string;
   target: Target;
+  /** Progress lines while the command runs (Telegram and Slack edit a message). */
+  onProgress?: ProgressReporter;
 }
+
+/**
+ * What a channel calls with each command. Returns the registry's dispatch, so
+ * a channel that handles one message at a time (Telegram) can wait for it.
+ */
+export type CommandListener = (cmd: IncomingCommand) => void | Promise<void>;
 
 /** A line of text that is not a command result (status, refusals, notices). */
 export interface ChannelNotice {
@@ -70,7 +85,7 @@ export interface Channel {
   readonly id: string;
   start(): Promise<void>;
   stop(): Promise<void>;
-  onCommand(cb: (cmd: IncomingCommand) => void): void;
+  onCommand(cb: CommandListener): void;
   sendResult(target: Target, result: Result): Promise<void>;
   /**
    * Show an approval prompt to the requester. Resolves true when it was
@@ -92,4 +107,8 @@ export interface ChannelDaemon {
   /** The risk of a pending approval, or undefined when it is not pending. */
   approvalRisk(approvalId: string): ApprovalRisk | undefined;
   readonly status?: Pick<DaemonStatus, 'busy' | 'version' | 'pendingApprovals'>;
+  /** The owner's paired app devices, added as delegates to what a channel's command creates. */
+  appApprovers?(): readonly ApprovalDelegate[];
+  /** Push a pending approval to those devices. True when there is an app route. */
+  offerToApp?(result: ApprovalRequiredResult, requestedBy: string): boolean;
 }

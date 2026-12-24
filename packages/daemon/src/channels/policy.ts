@@ -3,10 +3,14 @@
  * Approve / Deny takes.
  *
  * The guide's security rule, kept exactly: a channel without biometric
- * (Discord, Teams, Slack) may approve only `write`-risk requests. A
- * destructive request is refused there with "approve it in the Vigyl app".
- * The only exception is channels.chat_destructive_approval, an explicit
- * Enterprise policy switch, off by default.
+ * (Telegram, Slack, Discord, Teams, and WhatsApp on its own path) may approve
+ * only `write`-risk requests. A destructive request is refused there with
+ * "approve it in the Vigyl app", and the owner's paired app devices can
+ * approve it (they are its delegates; ChannelRegistry pushes it to them).
+ * Telegram and Slack followed this rule from 2026-12-25 (Ankith); before, they
+ * approved destructive requests too. The only way back, for every chat at
+ * once, is channels.chat_destructive_approval: true, an explicit policy
+ * switch, off by default.
  *
  * Risk comes from the pending approval's own subject, never from the chat
  * message or from what the channel remembers:
@@ -24,10 +28,14 @@ import type { McpTool, McpToolCall } from '../mcp-guy';
 import type { ProgressReporter } from '../self-heal';
 import type { ParsedCommand } from '../supervisor';
 import type { CommandResult } from '../daemon';
+import type { ApprovalOwner } from '../hitl';
 import type { ApprovalRisk, ChannelCapabilities, ChannelDaemon } from './types';
 
 export const DESTRUCTIVE_CHAT_REFUSAL =
   'This request is destructive, and this chat cannot approve destructive requests: approve it in the Vigyl app.';
+
+/** What a chat says when the approval is not pending at all (its risk is unknown, so it is refused too). */
+export const NOT_PENDING_CHAT_REFUSAL = 'That approval is no longer pending: it expired or was already handled.';
 
 /** Command words that delete, kill or overwrite. Compared as whole words. */
 const DESTRUCTIVE_COMMAND_WORDS: ReadonlySet<string> = new Set([
@@ -116,8 +124,8 @@ export type Decision =
 
 export interface DecisionInput {
   approvalId: string;
-  /** The person who pressed the button, as an owner key. */
-  owner: string;
+  /** The person who pressed the button, as an owner key (a Telegram chat id is a number). */
+  owner: ApprovalOwner;
   approve: boolean;
   capabilities: ChannelCapabilities;
   channel: string;
@@ -140,11 +148,15 @@ export class ApprovalDecider {
     return this.options.chatDestructiveApproval;
   }
 
-  /** The risk and whether this channel may approve it, for drawing the prompt. */
-  assess(approvalId: string, capabilities: ChannelCapabilities): { risk: ApprovalRisk; allowed: boolean } {
+  /**
+   * The risk and whether this channel may approve it, for drawing the prompt.
+   * `pending` is false when no store holds it: still refused (unknown counts
+   * as destructive), but a chat can say "no longer pending" instead.
+   */
+  assess(approvalId: string, capabilities: ChannelCapabilities): { risk: ApprovalRisk; allowed: boolean; pending: boolean } {
     const found = this.daemon.approvalRisk(approvalId);
     const risk: ApprovalRisk = found ?? 'destructive';
-    return { risk, allowed: chatMayApprove(capabilities, found, this.options.chatDestructiveApproval) };
+    return { risk, allowed: chatMayApprove(capabilities, found, this.options.chatDestructiveApproval), pending: found !== undefined };
   }
 
   async decide(input: DecisionInput): Promise<Decision> {

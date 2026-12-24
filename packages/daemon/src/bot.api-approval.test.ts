@@ -1,7 +1,8 @@
 import * as assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { CALLBACK_APPROVE, CALLBACK_DENY, TelegramInterface } from './bot';
+import { CALLBACK_APPROVE, CALLBACK_DENY, TELEGRAM_APPROVE_IN_APP, TelegramInterface } from './bot';
+import { DESTRUCTIVE_CHAT_REFUSAL } from './channels/policy';
 import type { VigylConfig } from './config';
 import type { ApprovalRequiredResult, CommandResult, VigylDaemon } from './daemon';
 
@@ -20,7 +21,7 @@ const approval: ApprovalRequiredResult = {
   reasons: ['the action is destructive'],
 };
 
-function setup(allowed: number[]): {
+function setup(allowed: number[], risk?: 'write' | 'destructive'): {
   bot: TelegramInterface;
   calls: ApiCall[];
   approvals: Array<{ id: string; owner: unknown }>;
@@ -38,6 +39,8 @@ function setup(allowed: number[]): {
       approvals.push({ id: 'deny:' + id, owner: options.owner });
       return true;
     },
+    // Absent (undefined) unless the test sets one: an unknown risk counts as destructive.
+    ...(risk === undefined ? {} : { approvalRisk: () => risk }),
   } as unknown as VigylDaemon;
   const config = { telegram: { bot_token: '1:x', allowed_chat_ids: allowed } } as unknown as VigylConfig;
   const bot = new TelegramInterface(config, daemon);
@@ -64,8 +67,31 @@ function setup(allowed: number[]): {
 }
 
 describe('TelegramInterface.requestApproval (REST API approvals)', () => {
-  it('sends the buttons to private allowed chats only, and resolves with the result when one approves', async () => {
-    const { bot, calls, approvals, press } = setup([7, 8, -100]);
+  // Changed 2026-12-25 (Ankith: chats no longer approve destructive requests).
+  // The approval here is `rm -r build`: Deny only, and an Approve press is refused and left pending.
+  it('sends a destructive one to private allowed chats with Deny only, and refuses Approve', async () => {
+    const { bot, calls, approvals, press } = setup([7, 8, -100], 'destructive');
+    assert.deepEqual(bot.approverChatIds(), [7, 8]);
+    void bot.requestApproval(approval, 'API key "ci" (key_AAAAAAAAAAAA)');
+    const sent = calls.filter((c) => c.method === 'sendMessage');
+    assert.deepEqual(sent.map((c) => c.payload['chat_id']), [7, 8], 'never the group chat');
+    assert.match(String(sent[0]?.payload['text']), /Requested by API key/);
+    assert.ok(String(sent[0]?.payload['text']).includes(DESTRUCTIVE_CHAT_REFUSAL));
+    const markup = JSON.stringify(sent[0]?.payload['reply_markup']);
+    assert.match(markup, new RegExp(CALLBACK_DENY + ':' + approval.approvalId));
+    assert.doesNotMatch(markup, new RegExp(CALLBACK_APPROVE + ':'));
+
+    // A forged Approve (the callback data is easy to guess) is refused; nothing reaches the daemon.
+    await press(8, CALLBACK_APPROVE + ':' + approval.approvalId);
+    assert.deepEqual(approvals, []);
+    const answer = calls.find((c) => c.method === 'answerCallbackQuery');
+    assert.equal(answer?.payload['text'], TELEGRAM_APPROVE_IN_APP);
+    assert.ok(calls.some((c) => c.method === 'sendMessage' && String(c.payload['text']).includes(DESTRUCTIVE_CHAT_REFUSAL)));
+    assert.ok(!calls.some((c) => c.method === 'editMessageReplyMarkup'), 'the Deny button stays');
+  });
+
+  it('sends a write one with both buttons, and resolves with the result when one approves', async () => {
+    const { bot, calls, approvals, press } = setup([7, 8, -100], 'write');
     assert.deepEqual(bot.approverChatIds(), [7, 8]);
     const outcome = bot.requestApproval(approval, 'API key "ci" (key_AAAAAAAAAAAA)');
     const sent = calls.filter((c) => c.method === 'sendMessage');
