@@ -262,6 +262,36 @@ jobs:
           npx turbo run build --filter=@vigylx/daemon --filter=@vigylx/cli --filter=@vigylx/slm --filter=@vigylx/mcp-servers
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      # Diagnostics for the Windows executor tests, which hung for 120 s on the first runs: a bare ConPTY probe
+      # (20 s cap) and the executor file alone with the spec reporter, so the log names the test that hangs.
+      - name: ConPTY probe (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 2
+        working-directory: packages/daemon
+        run: |
+          $probe = @'
+          const pty = require('node-pty');
+          const started = Date.now();
+          const shell = process.env.ComSpec || 'cmd.exe';
+          console.log('spawning', shell);
+          const p = pty.spawn(shell, ['/d', '/s', '/c', 'echo vigyl-pty-ok'], { cols: 80, rows: 24, cwd: process.cwd(), env: process.env });
+          let out = '';
+          p.onData((d) => { out += d; });
+          p.onExit((e) => { console.log('exit', JSON.stringify(e), 'after', Date.now() - started, 'ms; marker seen:', out.includes('vigyl-pty-ok')); process.exit(0); });
+          setTimeout(() => { console.log('NO EXIT after 20 s; output so far:', JSON.stringify(out.slice(0, 300))); process.exit(3); }, 20000);
+          '@
+          Set-Content -Path probe.js -Value $probe
+          node probe.js
+          Remove-Item probe.js
+
+      - name: Executor tests alone (diagnostic)
+        continue-on-error: true
+        timeout-minutes: 6
+        working-directory: packages/daemon
+        run: |
+          npx tsc -p tsconfig.test.json
+          node --test --test-force-exit --test-reporter=spec --test-timeout=30000 (Join-Path 'test-dist' 'src' 'executor.test.js')
+
       # One package at a time with each count printed: the runner can drop a file's output and still report 0
       # failures, so the numbers are what to compare with a local run.
       - name: Test

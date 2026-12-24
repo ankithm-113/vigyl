@@ -62,7 +62,8 @@ describe('vigyl webhook', () => {
     assert.ok(text.includes('tunnel'));
     assert.ok(text.includes('Code by Zapier'));
     assert.ok(text.includes('allow-destructive ' + record.id + ' on'));
-    assert.equal(fs.statSync(webhooksPath(workspace)).mode & 0o777, 0o600);
+    // Windows has no POSIX modes (a fresh file reads as 0o666); the store's own tests skip this there too.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(webhooksPath(workspace)).mode & 0o777, 0o600);
   });
 
   it('create uses the configured host and port and drops the reminder when enabled', (t) => {
