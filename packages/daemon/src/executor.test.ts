@@ -2,7 +2,7 @@ import * as assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { after, afterEach, beforeEach, describe, it } from 'node:test';
+import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import {
   EXIT_TIMEOUT,
@@ -23,10 +23,15 @@ import { SecurityError } from './security';
 // On a Windows host with no console (GitHub's runners; a detached daemon) node-pty's kill() forks a console-list
 // helper that dies with "AttachConsole failed" and leaves the pty pipes open. The commands themselves are gone
 // (killProcessTree also runs taskkill /T /F), but the open pipes keep this file's process alive after its last test,
-// so the runner times the whole file out. End it once every test has reported. The timer is unref'd: it fires only if
-// something is still holding the process open.
-after(() => {
-  if (process.platform === 'win32') setTimeout(() => process.exit(), 2_000).unref();
+// and a top-level after() only runs once the process would exit anyway. So every test cancels a pending exit and arms
+// a new one when it ends: it fires 10 s after the last test, only on Windows, and never during a test.
+let windowsExit: NodeJS.Timeout | undefined;
+beforeEach(() => {
+  if (windowsExit !== undefined) clearTimeout(windowsExit);
+  windowsExit = undefined;
+});
+afterEach(() => {
+  if (process.platform === 'win32') windowsExit = setTimeout(() => process.exit(), 10_000).unref();
 });
 
 let root: string;
