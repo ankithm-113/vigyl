@@ -56,6 +56,14 @@ export function killProcessTree(
   }
 }
 
+/**
+ * Windows only: use node-pty's bundled conpty.dll and OpenConsole.exe instead of the system ConPTY. With the system
+ * one, kill() forks a console-list helper that dies with "AttachConsole failed" on some hosts (GitHub's
+ * windows-latest runners), leaving the pty's pipes half open so the process never exits. The bundled one ends the
+ * session by closing the input pipe. Ignored on macOS and Linux.
+ */
+export const WINDOWS_PTY_OPTIONS: { useConptyDll?: boolean } = process.platform === 'win32' ? { useConptyDll: true } : {};
+
 /** Grace period between SIGTERM and SIGKILL on POSIX. */
 const KILL_GRACE_MS = 3_000;
 
@@ -608,6 +616,7 @@ export async function ptySelfTest(options: PtySelfTestOptions = {}): Promise<Pty
         rows: 24,
         cwd: os.tmpdir(),
         env: { ...(process.env as Record<string, string>), TERM: 'dumb', NO_COLOR: '1' },
+        ...WINDOWS_PTY_OPTIONS,
       });
     } catch (err) {
       cleanup();
@@ -759,6 +768,7 @@ export class Executor extends EventEmitter {
             NO_COLOR: '1',
             FORCE_COLOR: '0',
           },
+          ...WINDOWS_PTY_OPTIONS,
         });
       } catch (err) {
         cleanupScript();
