@@ -973,3 +973,46 @@ export {
   runInvestigation,
   type InvestigationOutcome,
 } from './investigate-command';
+
+// Month 13: incidents, timeline, postmortems, incident memory, status updates, status page.
+export {
+  INCIDENT_SEVERITIES,
+  INCIDENT_STATUSES,
+  IncidentError,
+  IncidentStore,
+  cleanIncidentText,
+  formatIncident,
+  formatIncidentLine,
+  isIncidentId,
+  isIncidentSeverity,
+  isIncidentStatus,
+  isServiceName,
+  writeFileAtomic,
+  type Incident,
+  type IncidentEvent,
+  type IncidentSeverity,
+  type IncidentStatus,
+} from './incidents';
+export { buildTimeline, formatTimeline, loadCapturedSlackMessages, type TimelineEntry } from './incident-timeline';
+export { DRAFT_MARK, LESSONS_HEADING, draftPostmortem, renderPostmortem, type PostmortemResult } from './incident-postmortem';
+export { IncidentMemory, bm25, formatMatches, tokenize, type SimilarMatch } from './incident-memory';
+export {
+  STATUS_UPDATE_TARGETS,
+  StatusUpdateSender,
+  allTemplateUpdates,
+  draftStatusUpdate,
+  templateUpdate,
+  type StatusUpdateDraft,
+  type StatusUpdatePoster,
+  type StatusUpdateTarget,
+} from './status-updates';
+export {
+  buildStatusPageData,
+  exportStatusPageForHosting,
+  privateStringsFromConfig,
+  renderStatusPage,
+  writeStatusPage,
+  type StatusPageData,
+} from './status-page';
+export { INCIDENT_HELP, IncidentService, isIncidentCommand, runIncidentCommand, type IncidentServiceOptions } from './incident-service';
+export { IncidentsConfigSchema, StatusPageConfigSchema, type IncidentsConfig, type StatusPageConfig } from './config';

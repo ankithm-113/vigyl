@@ -56,6 +56,10 @@ export const AUDIT_EVENT_TYPES = [
   'runbook_step',
   // Month 13: an investigation asked for a tool or command that is not read-only.
   'investigation_refused',
+  // Month 13: incidents and the stakeholder updates sent for them.
+  'incident_opened',
+  'incident_status_changed',
+  'status_update_sent',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

@@ -47,7 +47,7 @@ import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopRea
 import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
-import { CiHealConfigSchema, DeployWatchConfigSchema, InvestigateConfigSchema, KubernetesConfigSchema, MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
+import { CiHealConfigSchema, DeployWatchConfigSchema, IncidentsConfigSchema, InvestigateConfigSchema, KubernetesConfigSchema, MetricsConfigSchema, StatusPageConfigSchema, resolveLlm, type VigylConfig } from './config';
 import { CiHealer, execResult, healKey, outcomeResult, parseCiCommand, parseGithubEvent, parseGitlabEvent, type CiFailureEvent } from './ci-heal';
 import { InvestigationError } from './investigate';
 import { buildInvestigateDeps, parseInvestigateArgument, runInvestigation, type InvestigationOutcome } from './investigate-command';
@@ -84,6 +84,7 @@ import { probeServices } from './health';
 import { parseRunbookCommand, type RunbookRequest } from './runbooks';
 import { RunbookService, alertTriageText, type AlertAssessment, type RunbookSuggestion } from './runbook-service';
 import { formatTriage } from './triage';
+import { IncidentService, isIncidentCommand, runIncidentCommand } from './incident-service';
 
 export const DAEMON_VERSION = '1.1.0';
 
@@ -381,6 +382,8 @@ export class VigylDaemon {
   private readonly deployWatch: DeployWatch;
   private k8sTimer: NodeJS.Timeout | undefined;
   private readonly proposalListeners: Array<(proposal: DaemonProposal) => void> = [];
+  /** Incidents, timelines, postmortems, memory, updates and the status page (Month 13). */
+  readonly incidents: IncidentService;
 
   private running = false;
   private startedAt: number | undefined;
@@ -487,6 +490,21 @@ export class VigylDaemon {
         : { hours: { start: config.triage.work_hours_start, end: config.triage.work_hours_end, weekendsOff: config.triage.weekends_off } }),
     });
     this.llm = parts.llm ?? createProvider(resolveLlm(config));
+    // Month 13. A config built by hand (tests, embedders) may lack the sections.
+    this.incidents = new IncidentService({
+      workspaceRoot: config.workspace_root,
+      incidents: config.incidents ?? IncidentsConfigSchema.parse({}),
+      statusPage: config.status_page ?? StatusPageConfigSchema.parse({}),
+      privateSource: { monitor: config.monitor, mcp_servers: config.mcp_servers ?? [] },
+      llm: this.llm,
+      historyFile: path.join(stateDir, 'history.json'),
+      liveAlerts: () => this.alerts.recent(),
+      approvalTimeoutSeconds: config.hitl.timeout_seconds,
+    });
+    // An alert while an incident is open is kept on its timeline; the feed itself is a ring in memory.
+    this.alerts.on((alert) => {
+      this.incidents.recordAlert(alert);
+    });
     // Only the config file and .env turn this on; no remote request reaches it.
     const pagerduty = config.escalation?.pagerduty;
     let serverId: string | undefined;
@@ -719,6 +737,9 @@ export class VigylDaemon {
     options: HandleOptions = {},
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
+
+    // Month 13: incident commands run nothing, call no router and are not billed.
+    if (isIncidentCommand(userMessage)) return this.incidentCommand(userMessage, options.owner);
 
     const allowance = this.billing.checkCommandAllowed();
     if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
@@ -1342,6 +1363,15 @@ export class VigylDaemon {
         logger.warn('Self-heal listener failed', { reason: err instanceof Error ? err.message : String(err) });
       }
     }
+  }
+
+  /**
+   * `/incident ...` and `/seen-before ...` from any channel. The owner scopes
+   * status-update approvals; nothing here reaches the shell or the session.
+   */
+  async incidentCommand(text: string, owner?: ChatKey): Promise<ToolCallResult> {
+    const outcome = await runIncidentCommand(this.incidents, text, owner);
+    return { status: 'tool_result', tool: 'incident', description: outcome.title, text: outcome.text, isError: !outcome.ok };
   }
 
   /**

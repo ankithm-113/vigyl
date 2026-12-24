@@ -455,6 +455,82 @@ export const TriageConfigSchema = z
     path: ['work_hours_end'],
   });
 
+/**
+ * Incidents (Month 13): <workspace>/.vigyl/incidents. The two status-update
+ * URLs let anyone who holds them post to that channel, so, like the PagerDuty
+ * routing key, they come only from .env (VIGYL_STATUS_SLACK_WEBHOOK_URL,
+ * VIGYL_STATUS_WEBHOOK_URL); a copy in the config file is refused.
+ */
+export const IncidentsConfigSchema = z
+  .object({
+    default_severity: z.enum(['SEV1', 'SEV2', 'SEV3', 'SEV4']).default('SEV3'),
+    /** How far before an incident's start the timeline looks for commands, alerts and messages. */
+    timeline_lead_minutes: z.number().int().min(0).max(1440).default(30),
+    memory: z
+      .object({
+        /** Off by default: with it off, search is BM25 on this machine and nothing is sent anywhere. */
+        embeddings: z.boolean().default(false),
+      })
+      .strict()
+      .prefault({}),
+    status_updates: z
+      .object({
+        slack_webhook_url: z
+          .string()
+          .default('')
+          .refine((url) => url === '' || url.startsWith('https://hooks.slack.com/'), {
+            error: 'must be a Slack incoming webhook (https://hooks.slack.com/...)',
+          }),
+        webhook_url: z
+          .string()
+          .default('')
+          .refine((url) => url === '' || url.startsWith('https://'), { error: 'must be an https:// URL' }),
+        /** The "next update within" promise in the Investigating and Identified drafts. */
+        next_update_minutes: z.number().int().min(5).max(1440).default(30),
+      })
+      .strict()
+      .prefault({}),
+  })
+  .strict();
+
+export type IncidentsConfig = z.infer<typeof IncidentsConfigSchema>;
+
+/**
+ * The generated status page (Month 13): `vigyl status-page build`. Only the
+ * services listed here appear on it, under their public names; an incident
+ * whose service is not listed is left off. Hosting at status.vigyl.dev comes
+ * with the billing server.
+ */
+export const StatusPageConfigSchema = z
+  .object({
+    title: z
+      .string()
+      .min(1)
+      .max(80)
+      .refine((value) => isPrintableText(value), { error: 'must be printable text' })
+      .default('Service status'),
+    history_days: z.number().int().min(7).max(365).default(90),
+    services: z
+      .array(
+        z
+          .object({
+            /** The public name shown on the page. */
+            name: z
+              .string()
+              .min(1)
+              .max(64)
+              .refine((value) => isPrintableText(value), { error: 'must be printable text' }),
+            /** Incident service names that count for it (never shown). Empty: the public name itself. */
+            incident_services: z.array(z.string().min(1).max(64)).default([]),
+          })
+          .strict(),
+      )
+      .default([]),
+  })
+  .strict();
+
+export type StatusPageConfig = z.infer<typeof StatusPageConfigSchema>;
+
 /** Printable text only: no control characters, line separators or lone surrogates. */
 function isPrintableText(value: string): boolean {
   for (const char of value) {
@@ -932,6 +1008,9 @@ export const VigylConfigSchema = z
 
     deploy_watch: DeployWatchConfigSchema.optional(),
 
+    incidents: IncidentsConfigSchema.prefault({}),
+    status_page: StatusPageConfigSchema.prefault({}),
+
     daemon: z
       .object({
         log_level: z.enum(LOG_LEVELS).default('info'),
@@ -992,6 +1071,8 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'slack.allowed_channel_ids': 'VIGYL_SLACK_ALLOWED_CHANNEL_IDS',
   'slack.team_id': 'VIGYL_SLACK_TEAM_ID',
   'escalation.pagerduty.routing_key': 'PAGERDUTY_ROUTING_KEY',
+  'incidents.status_updates.slack_webhook_url': 'VIGYL_STATUS_SLACK_WEBHOOK_URL',
+  'incidents.status_updates.webhook_url': 'VIGYL_STATUS_WEBHOOK_URL',
 };
 
 /**
@@ -1119,6 +1200,27 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
       'escalation.pagerduty.routing_key must not be in ' + CONFIG_FILENAME + '. ' +
         'Remove it and put the key in .env as PAGERDUTY_ROUTING_KEY.',
     );
+  }
+
+  // Status-update URLs post to a channel for whoever holds them: .env only.
+  const incidents = isRecord(base['incidents']) ? { ...base['incidents'] } : {};
+  const statusUpdates = isRecord(incidents['status_updates']) ? { ...incidents['status_updates'] } : {};
+  for (const [key, envName] of [
+    ['slack_webhook_url', 'VIGYL_STATUS_SLACK_WEBHOOK_URL'],
+    ['webhook_url', 'VIGYL_STATUS_WEBHOOK_URL'],
+  ] as const) {
+    if (key in statusUpdates) {
+      throw new ConfigError(
+        'incidents.status_updates.' + key + ' must not be in ' + CONFIG_FILENAME + '. ' +
+          'Remove it and put the URL in .env as ' + envName + '.',
+      );
+    }
+    const value = process.env[envName];
+    if (value !== undefined && value.trim() !== '') statusUpdates[key] = value.trim();
+  }
+  if (Object.keys(statusUpdates).length > 0) {
+    incidents['status_updates'] = statusUpdates;
+    merged['incidents'] = incidents;
   }
 
   const workspace = process.env['VIGYL_WORKSPACE'];

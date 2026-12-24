@@ -681,6 +681,7 @@ export class TelegramInterface {
     this.installK8sCommand();
     this.installCiCommand();
     this.installRunbookCommand();
+    this.installIncidentCommands();
     this.installApprovalButtons();
     this.installNaturalLanguage();
     this.installErrorHandler();
@@ -996,6 +997,24 @@ export class TelegramInterface {
       await this.reportUnexpected(ctx, err);
     } finally {
       presenter.dispose();
+    }
+  }
+
+  /**
+   * /incident ... and /seen_before (Month 13; Telegram commands cannot hold a
+   * dash). Handed to handleCommand, which answers them without the shell path,
+   * as it does for the app and Slack.
+   */
+  private installIncidentCommands(): void {
+    for (const name of ['incident', 'seen_before'] as const) {
+      this.bot.command(name, async (ctx) => {
+        try {
+          const result = await this.daemon.handleCommand(`/${name} ${ctx.match.trim()}`, () => undefined, { owner: ctx.chat.id });
+          await this.send(ctx, result);
+        } catch (err) {
+          await this.reportUnexpected(ctx, err);
+        }
+      });
     }
   }
 
@@ -1317,6 +1336,8 @@ const HELP = `<b>Vigyl command reference</b>
 /k8s heal &lt;namespace&gt; [deployment] — run a Kubernetes playbook (changes ask first)
 /ci heal &lt;github|gitlab&gt; &lt;run or job id&gt; — read a failed CI job and propose a fix (asks first)
 /runbook run &lt;id&gt; [--dry-run] — walk a runbook; write steps ask first (/runbook list)
+/incident help — open, update and list incidents
+/seen_before &lt;what you see&gt; — similar past incidents
 
 Anything destructive shows Approve / Deny buttons.
 If a build fails, I will try to fix it and run it again.`;

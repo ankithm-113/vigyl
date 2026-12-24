@@ -77,6 +77,24 @@ variables always beat `.env`.
     "retention_days": 365             // audit month files older than this are deleted at start
   },
 
+  "incidents": {
+    "default_severity": "SEV3",       // what /incident open uses without a SEV word
+    "timeline_lead_minutes": 30,      // how far before the start the timeline looks
+    "memory": { "embeddings": false }, // off: incident search is local BM25, nothing is sent
+    "status_updates": {
+      "next_update_minutes": 30       // the "next update within" promise in the drafts
+      // slack_webhook_url and webhook_url come only from .env (see below)
+    }
+  },
+
+  "status_page": {
+    "title": "Service status",
+    "history_days": 90,
+    "services": [                     // the ONLY services the page shows, by public name
+      { "name": "API", "incident_services": ["api", "api-worker"] }
+    ]
+  },
+
   "billing": {
     "url": "https://billing.vigyl.dev",
     "free_command_limit": 100
@@ -359,6 +377,18 @@ it changes nothing else. `triage` only sets working hours: outside them a SEV3
 alert is marked as able to wait. SEV1 and SEV2 are always "act now". Every write
 or destructive runbook step asks a person whatever is set here.
 
+## Incidents and the status page
+
+See [INCIDENTS.md](INCIDENTS.md) for `/incident`, `/seen-before`, timelines,
+postmortems, incident memory and stakeholder updates, and
+[STATUS-PAGE.md](STATUS-PAGE.md) for `vigyl status-page build`.
+`incidents.memory.embeddings` is off by default and stays local even when on
+unless the configured provider offers embeddings (neither built-in one does
+yet). The two status-update URLs post to a channel for whoever holds them, so
+they are read only from `.env`; a copy in the config file is refused.
+`status_page.services` is the whole list of what the page may show: an
+incident whose service is not listed there is left off.
+
 ## Environment variables
 
 | Variable | Overrides |
@@ -383,6 +413,8 @@ or destructive runbook step asks a person whatever is set here.
 | `VIGYL_WEBHOOKS_ENABLED` | `webhooks.enabled` (`true`/`1` or `false`/`0`; anything else is a config error) |
 | `VIGYL_WEBHOOKS_PORT` | `webhooks.port` |
 | `PAGERDUTY_ROUTING_KEY` | `escalation.pagerduty.routing_key` (only from `.env`; a key in the config file is refused) |
+| `VIGYL_STATUS_SLACK_WEBHOOK_URL` | `incidents.status_updates.slack_webhook_url` (only from `.env`; a Slack incoming webhook, `https://hooks.slack.com/...`) |
+| `VIGYL_STATUS_WEBHOOK_URL` | `incidents.status_updates.webhook_url` (only from `.env`; any `https://` URL that takes a JSON POST) |
 | `VIGYL_CONFIG` | path to the config file itself |
 | `VIGYL_SHELL` | shell used to run commands |
 
@@ -929,6 +961,10 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── relay-state.json        relay connection state for `vigyl relay status`, no secrets (under workspace_root)
 ├── baselines.json          anomaly baselines, when monitor.anomaly is on (0600, under workspace_root)
 ├── audit/                  the audit log: audit-YYYY-MM.jsonl, head.json (0600, under workspace_root)
+├── incidents/<id>.json     one file per incident (0600, under workspace_root)
+├── incident-index.json     incident memory: resolved incidents and their terms (0600, under workspace_root)
+├── postmortems/<id>.md     postmortem drafts (0600, under workspace_root)
+├── status-page/            index.html and status.json from vigyl status-page build (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process
