@@ -179,11 +179,16 @@ describe('helm server', () => {
   });
 
   it('reports a helm failure fenced, a timeout and a missing helm', { skip: SKIP_POSIX_ONLY }, async () => {
-    const { fake, call } = setup({ read: 300 });
-    fake.setRules([{ when: 'history', stderr: 'Error: release: not found', code: 1 }, { when: 'list', sleepMs: 5000 }]);
-    const failed = errorText(await call('helm_history', { release: 'web' }));
+    // The failure case gets the normal limit: a 300 ms one made a slow start of
+    // the fake helm (a loaded machine) look like a timeout. Only the deliberate
+    // timeout below uses the short limit.
+    const slow = setup();
+    slow.fake.setRules([{ when: 'history', stderr: 'Error: release: not found', code: 1 }]);
+    const failed = errorText(await slow.call('helm_history', { release: 'web' }));
     assert.match(failed, /helm failed [(]exit 1[)]/);
     assert.ok(failed.includes('<<<VIGYL_DATA'));
+    const { fake, call } = setup({ read: 300 });
+    fake.setRules([{ when: 'list', sleepMs: 5000 }]);
     assert.match(errorText(await call('helm_list', {})), /did not finish within/);
     fs.rmSync(path.join(fake.bin, 'helm'));
     assert.match(errorText(await call('helm_list', {})), /not installed/);
