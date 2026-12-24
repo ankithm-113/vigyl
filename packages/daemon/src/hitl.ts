@@ -56,6 +56,15 @@ export interface ApprovalDelegate {
 }
 
 /**
+ * Who may claim an approval when the operator restricted it (Month 15: a
+ * policy rule's approvers, policy.ts; a grant request, grants.ts). When set,
+ * every claimer must pass it, the requester and delegates included, and
+ * anyone who passes may claim, so an admin can approve a member's request.
+ * Throwing counts as no.
+ */
+export type ApproverCheck = (claimer: ApprovalOwner | undefined) => boolean;
+
+/**
  * What is waiting for a yes.
  *
  * Generic because Month 2 added a second thing that needs approval: an MCP
@@ -72,6 +81,8 @@ export interface PendingApproval<TSubject = ParsedCommand> {
   owner?: ApprovalOwner;
   /** Others who may claim it; only meaningful when there is an owner. */
   delegates?: readonly ApprovalDelegate[];
+  /** Month 15: when set, only a claimer who passes it may approve (see ApproverCheck). */
+  approvers?: ApproverCheck;
 }
 
 export type ClaimFailure = 'unknown' | 'expired' | 'wrong_owner';
@@ -131,6 +142,7 @@ export class ApprovalStore<TSubject = ParsedCommand> {
     reasons: string[],
     owner?: ApprovalOwner,
     delegates: readonly ApprovalDelegate[] = [],
+    approvers?: ApproverCheck,
   ): PendingApproval<TSubject> {
     this.expire();
 
@@ -146,6 +158,7 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       expiresAt: now + this.timeoutMs,
       ...(owner === undefined ? {} : { owner }),
       ...(others.length === 0 ? {} : { delegates: others.map((d) => ({ ...d })) }),
+      ...(approvers === undefined ? {} : { approvers }),
     };
 
     this.pending.set(approval.id, approval);
@@ -216,7 +229,9 @@ export class ApprovalStore<TSubject = ParsedCommand> {
 
     const approval = this.pending.get(id);
     if (approval === undefined) return false;
-    const who = this.whoMayAct(approval, owner);
+    // Discarding is safe, so the requester and delegates may always deny,
+    // as may anyone the approver check would let approve.
+    const who = this.whoMayActUnrestricted(approval, owner) !== 'nobody' ? 'owner' : this.whoMayAct(approval, owner);
     if (who === 'nobody') return false;
 
     this.pending.delete(id);
@@ -234,6 +249,22 @@ export class ApprovalStore<TSubject = ParsedCommand> {
    * old rule: anyone.
    */
   private whoMayAct(approval: PendingApproval<TSubject>, owner: ApprovalOwner | undefined): 'owner' | 'delegate' | 'nobody' {
+    if (approval.approvers !== undefined) {
+      // Replaces the requester-or-delegate rule: passing the check is what
+      // lets anyone claim, and failing it stops even the requester.
+      let passes = false;
+      try {
+        passes = approval.approvers(owner) === true;
+      } catch {
+        passes = false;
+      }
+      if (!passes) return 'nobody';
+      return approval.owner !== undefined && owner === approval.owner ? 'owner' : 'delegate';
+    }
+    return this.whoMayActUnrestricted(approval, owner);
+  }
+
+  private whoMayActUnrestricted(approval: PendingApproval<TSubject>, owner: ApprovalOwner | undefined): 'owner' | 'delegate' | 'nobody' {
     if (approval.owner === undefined || owner === undefined || approval.owner === owner) return 'owner';
     for (const delegate of approval.delegates ?? []) {
       if (delegate.owner !== owner) continue;

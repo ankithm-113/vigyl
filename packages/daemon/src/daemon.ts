@@ -23,7 +23,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { ApprovalStore, approvalReasons, type ApprovalDelegate, type ApprovalOwner } from './hitl';
+import { ApprovalStore, approvalReasons, isApiOwner, type ApprovalDelegate, type ApprovalOwner, type ApproverCheck, type PendingApproval } from './hitl';
 import {
   McpHub,
   type McpClientFactory,
@@ -91,6 +91,24 @@ import { IncidentService, isIncidentCommand, runIncidentCommand } from './incide
 import { SECRETS_GATE_TOOLS, SecretsGate, SecretsGateConfigSchema, blockReason, findingsMessage, type GateVerdict } from './secrets-gate';
 import { CertWatchConfigSchema, CertWatcher, RENEW_COMMAND, certWatchPath, type ExpiryAlert } from './cert-watch';
 import { BackupVerifier, BackupVerifyConfigSchema, backupVerifyPath, formatBackupRun, type BackupRun } from './backup-verify';
+import {
+  EMPTY_POLICY,
+  PolicyCache,
+  approverCheck,
+  commandRequest,
+  evaluate,
+  invalidPolicyDecision,
+  resolveRole,
+  roleAtLeast,
+  toolRequest,
+  type PolicyDecision,
+  type PolicyRequest,
+  type RequestContext,
+  type RequesterRole,
+  type TeamRoles,
+} from './policy';
+import { GrantError, GrantStore, parseGrantCommand, type GrantCommand, type GrantRequest } from './grants';
+import { TeamManager } from './team';
 
 export const DAEMON_VERSION = '1.3.0';
 
@@ -340,6 +358,12 @@ export class VigylDaemon {
    * both invites exactly that mistake.
    */
   private readonly toolApprovals: ApprovalStore<McpToolCall>;
+  /** Month 15: policy.json (re-read when it changes), JIT grants and the grant requests awaiting an admin. */
+  private readonly policyCache: PolicyCache;
+  private readonly grants: GrantStore;
+  private readonly grantApprovals: ApprovalStore<GrantRequest>;
+  private readonly teamRoles: TeamRoles;
+  private grantTimer: NodeJS.Timeout | undefined;
   /** Month 13: runbooks (their own approval store), catalog and triage. */
   private readonly runbooks: RunbookService;
   private onRunbookSuggestion: ((chatIds: readonly number[], suggestions: readonly RunbookSuggestion[]) => void) | undefined;
@@ -450,6 +474,15 @@ export class VigylDaemon {
       config.hitl.timeout_seconds,
       (call) => `${call.tool} ${JSON.stringify(call.args)}`,
     );
+    this.policyCache = new PolicyCache(config.workspace_root);
+    this.grants = new GrantStore({ stateDir: path.join(config.workspace_root, '.vigyl') });
+    this.grantApprovals = new ApprovalStore<GrantRequest>(
+      config.hitl.timeout_seconds,
+      (request) => 'grant ' + request.scope + ' for ' + request.minutes + ' min to ' + request.user,
+    );
+    // Read-only use of the team file: a device's role for policy matching and approvers.
+    const team = new TeamManager({ stateDir: path.join(config.workspace_root, '.vigyl'), seatLimit: () => null });
+    this.teamRoles = { roleOf: (deviceId) => team.members().find((member) => member.deviceId === deviceId)?.role };
     // Each tool call's outcome goes to .vigyl/integrations.json for `vigyl integrations` (Month 11).
     const health = createIntegrationHealthStore(config.workspace_root, config.mcp_servers ?? []);
     this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory, health } : { health });
@@ -631,6 +664,15 @@ export class VigylDaemon {
     await this.channels.startAll();
     this.certWatcher.start();
     this.backupVerifier.start();
+    // Only logs expiries: GrantStore.active() checks the clock on every use.
+    this.grantTimer = setInterval(() => {
+      try {
+        this.grants.sweep();
+      } catch (err) {
+        logger.warn('Grant sweep failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
+    }, 60_000);
+    this.grantTimer.unref?.();
     logger.info('Vigyl daemon started', {
       version: DAEMON_VERSION,
       workspace: this.security.workspaceRoot,
@@ -658,8 +700,10 @@ export class VigylDaemon {
     this.backupVerifier.stop();
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
     this.k8sTimer = undefined;
+    if (this.grantTimer !== undefined) clearInterval(this.grantTimer);
+    this.grantTimer = undefined;
     this.playbooks.clear();
-    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear();
+    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear();
     await this.mcp.close();
     this.sessions.clearAll();
     // Nothing is running any more; the done flash timer must not outlive stop.
@@ -677,7 +721,7 @@ export class VigylDaemon {
       version: DAEMON_VERSION,
       workspaceRoot: this.security.workspaceRoot,
       model: resolveLlm(this.config).model,
-      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size,
+      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size + this.grantApprovals.size,
       mcpServers: this.mcp.connectedServers,
       mcpTools: this.mcp.getToolManifest().map((tool) => tool.name),
       ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
@@ -787,6 +831,10 @@ export class VigylDaemon {
     // Month 13: incident commands run nothing, call no router and are not billed.
     if (isIncidentCommand(userMessage)) return this.incidentCommand(userMessage, options.owner);
 
+    // Month 15: "/grant ..." and "/grants". Not charged and never a model call.
+    const grantCommand = parseGrantCommand(userMessage);
+    if (grantCommand !== undefined) return this.handleGrantCommand(grantCommand, options);
+
     const allowance = this.billing.checkCommandAllowed();
     if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
 
@@ -871,9 +919,22 @@ export class VigylDaemon {
       return refusal;
     }
 
-    const reasons = approvalReasons(parsed, this.config.hitl.require_for, this.security);
+    // Month 15: the operator's policy, before the HITL classification. It can
+    // only add: a deny refuses here, require_approval adds its reasons and
+    // approvers, and whatever it says approvalReasons still runs in full.
+    const policy = this.checkPolicy(options.owner, (context) => commandRequest(parsed, context));
+    if (policy.action === 'deny') {
+      this.billing.refundCommand?.();
+      const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason: policy.message };
+      this.remember(options.owner, userMessage, refusal);
+      return refusal;
+    }
+    const reasons = [
+      ...(policy.action === 'require_approval' ? policy.reasons : []),
+      ...approvalReasons(parsed, this.config.hitl.require_for, this.security),
+    ];
     if (reasons.length > 0) {
-      return this.requestApproval(parsed, reasons, options.owner, options.delegates);
+      return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy));
     }
 
     this.counts.commandsRun += 1;
@@ -917,13 +978,23 @@ export class VigylDaemon {
       return undefined;
     }
 
+    // Month 15: policy before the gate; it can only refuse or add reasons.
+    const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
+    if (policy.action === 'deny') {
+      this.billing.refundCommand?.();
+      const refusal: CommandResult = { status: 'rejected', command: call.tool, reason: policy.message };
+      this.remember(options.owner, userMessage, refusal);
+      return refusal;
+    }
+
     // The gate reads the tool's own annotations and the operator's keywords.
     // Nothing the model said about its request is consulted here.
     const gate = toolGate(this.mcp.findTool(call.tool), call, this.config.hitl.require_for);
-    if (gate.needsApproval) {
+    const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons];
+    if (gate.needsApproval || reasons.length > 0) {
       this.counts.approvalsRequested += 1;
-      const approval = this.toolApprovals.create(call, gate.reasons, options.owner, options.delegates);
-      auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons: gate.reasons });
+      const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates, this.approversFor(policy));
+      auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons });
       return {
         status: 'approval_required',
         approvalId: approval.id,
@@ -931,7 +1002,7 @@ export class VigylDaemon {
         description: call.description,
         isDestructive: this.mcp.findTool(call.tool)?.destructive === true,
         expiresAt: approval.expiresAt,
-        reasons: gate.reasons,
+        reasons,
       };
     }
 
@@ -959,10 +1030,22 @@ export class VigylDaemon {
       tools: this.mcp.getToolManifest(),
       triggers: this.config.hitl.require_for,
       charge: () => this.billing.recordCommand(),
-      callTool: (call) => this.runTool(call),
-      onApprovalNeeded: async (call, reasons) => {
+      // Month 15: the gate let this call through; the policy still may not.
+      // An agent cannot stop to ask, so a policy approval refuses the call.
+      callTool: async (call) => {
+        const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
+        if (policy.action === 'deny') return { text: 'Refused by policy: ' + policy.message, isError: true };
+        if (policy.action === 'require_approval') {
+          return { text: 'Refused: ' + policy.reasons.join('; ') + '. Ask for this tool on its own, so it can be approved.', isError: true };
+        }
+        return this.runTool(call);
+      },
+      onApprovalNeeded: async (call, gateReasons) => {
+        const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
+        if (policy.action === 'deny') return { status: 'rejected', command: call.tool, reason: policy.message };
+        const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gateReasons];
         this.counts.approvalsRequested += 1;
-        const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates);
+        const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates, this.approversFor(policy));
         auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, agent: agentRequest.name });
         return {
           status: 'approval_required',
@@ -1245,9 +1328,10 @@ export class VigylDaemon {
     reasons: string[],
     owner: ApprovalOwner | undefined,
     delegates: readonly ApprovalDelegate[] = [],
+    approvers?: ApproverCheck,
   ): ApprovalRequiredResult {
     this.counts.approvalsRequested += 1;
-    const approval = this.approvals.create(parsed, reasons, owner, delegates);
+    const approval = this.approvals.create(parsed, reasons, owner, delegates, approvers);
     auditApproval(this.auditState, 'approval_requested', owner, parsed.command, 'pending', { reasons });
     return {
       status: 'approval_required',
@@ -1288,8 +1372,14 @@ export class VigylDaemon {
     // production" can never be claimed as a tool call or the reverse.
     const toolClaim = this.toolApprovals.claim(approvalId, options.owner);
     if (toolClaim.ok) {
-      this.counts.approvalsGranted += 1;
       const call = toolClaim.approval.subject;
+      // Month 15: a deny added to the policy since the request still wins.
+      const recheck = this.checkPolicy(toolClaim.approval.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
+      if (recheck.action === 'deny') {
+        auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'denied', { policy: recheck.ruleId });
+        return { status: 'rejected', command: call.tool, reason: recheck.message };
+      }
+      this.counts.approvalsGranted += 1;
       auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success');
       // A playbook start or step (Month 11): the runner runs the approved call and carries on.
       const fromPlaybook = await this.playbooks.approved(approvalId, {
@@ -1317,15 +1407,27 @@ export class VigylDaemon {
       return result;
     }
 
+    // Month 15: a grant request, which only an admin who is not the requester may claim.
+    const grantClaim = this.grantApprovals.claim(approvalId, options.owner);
+    if (grantClaim.ok) return this.finishGrant(grantClaim.approval, options.owner);
+
     const claim = this.approvals.claim(approvalId, options.owner);
     if (!claim.ok) {
       // Report the command store's failure: the tool store returning 'unknown'
       // for a command id is noise, but a genuinely expired tool token must
       // still say "expired", so a non-unknown tool failure wins.
-      const other = toolClaim.failure !== 'unknown' ? toolClaim.failure : runbookClaim.failure;
+      const others = [toolClaim.failure, runbookClaim.failure, grantClaim.failure];
+      const other = others.find((failure) => failure !== 'unknown') ?? 'unknown';
       const failure = other === 'unknown' ? claim.failure : other;
       auditApproval(this.auditState, 'approval_granted', options.owner, approvalId, 'denied', { failure });
       return { status: 'rejected', reason: explainClaimFailure(failure) };
+    }
+
+    // Month 15: a deny added to the policy since the request still wins.
+    const recheck = this.checkPolicy(claim.approval.owner, (context) => commandRequest(claim.approval.subject, context));
+    if (recheck.action === 'deny') {
+      auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'denied', { policy: recheck.ruleId });
+      return { status: 'rejected', command: claim.approval.subject.command, reason: recheck.message };
     }
 
     this.counts.approvalsGranted += 1;
@@ -1346,9 +1448,151 @@ export class VigylDaemon {
     if (deniedTool) this.playbooks.denied(approvalId);
     const deniedCommand = this.approvals.deny(approvalId, options.owner);
     const deniedRunbook = this.runbooks.deny(approvalId, options.owner);
-    if (deniedTool || deniedCommand || deniedRunbook) this.counts.approvalsDenied += 1;
-    if (deniedTool || deniedCommand || deniedRunbook) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
-    return deniedTool || deniedCommand || deniedRunbook;
+    const deniedGrant = this.denyGrant(approvalId, options.owner);
+    const denied = deniedTool || deniedCommand || deniedRunbook || deniedGrant;
+    if (denied) this.counts.approvalsDenied += 1;
+    if (denied) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
+    return denied;
+  }
+
+  // -------------------------------------------------------------------------
+  // Month 15: policy and just-in-time grants
+  // -------------------------------------------------------------------------
+
+  /** The requester's role under the current policy file (policy.ts resolveRole). */
+  private roleOf(owner: ApprovalOwner | undefined): RequesterRole {
+    const load = this.policyCache.get();
+    return resolveRole(owner, load.status === 'invalid' ? EMPTY_POLICY : load.policy, this.teamRoles);
+  }
+
+  /**
+   * Evaluate the policy for one request. An invalid policy.json denies
+   * everything until it is fixed. Grants are looked up at this moment
+   * (GrantStore.active checks expiry) and every one that lifted a rule is
+   * audit-logged.
+   */
+  private checkPolicy(owner: ApprovalOwner | undefined, build: (context: RequestContext) => PolicyRequest): PolicyDecision {
+    const load = this.policyCache.get();
+    let decision: PolicyDecision;
+    let subject = '';
+    let kind = '';
+    if (load.status === 'invalid') {
+      decision = invalidPolicyDecision(load.errors);
+    } else {
+      const policy = load.policy;
+      if (policy.rules.length === 0) return { action: 'default', grantsUsed: [] };
+      const user = owner === undefined ? undefined : String(owner);
+      const context: RequestContext = {
+        role: resolveRole(owner, policy, this.teamRoles),
+        ...(owner === undefined ? {} : { owner }),
+        ...(policy.environment === undefined ? {} : { environment: policy.environment }),
+        ...(user === undefined ? {} : { hasGrant: (scope: string) => this.grants.active(user, scope)?.id }),
+      };
+      const request = build(context);
+      subject = request.subject;
+      kind = request.kind;
+      decision = evaluate(policy, request);
+      if (decision.action !== 'deny' && user !== undefined) {
+        for (const use of decision.grantsUsed) this.grants.recordUse(use.grantId, user, use.scope, use.ruleId, request.subject);
+      }
+    }
+    if (decision.action === 'deny' || decision.action === 'require_approval') {
+      audit(this.auditState, {
+        type: 'policy_decision',
+        actor: owner === undefined ? 'system' : String(owner),
+        target: subject.slice(0, 200),
+        outcome: decision.action === 'deny' ? 'denied' : 'pending',
+        detail: { action: decision.action, rule: decision.ruleId, ...(kind === '' ? {} : { kind }) },
+      });
+    }
+    return decision;
+  }
+
+  /** Who may claim what a policy decision sent for approval; undefined leaves the store's usual rule. */
+  private approversFor(decision: PolicyDecision): ApproverCheck | undefined {
+    if (decision.action !== 'require_approval') return undefined;
+    return approverCheck(decision.approvers, (claimer) => this.roleOf(claimer));
+  }
+
+  private async handleGrantCommand(command: GrantCommand, options: HandleOptions): Promise<CommandResult> {
+    const owner = options.owner;
+    const user = owner === undefined ? undefined : String(owner);
+    const role = this.roleOf(owner);
+    const isAdmin = roleAtLeast(role, 'admin');
+    const text = (lines: string[]): CommandResult => ({ status: 'tool_result', tool: 'grant', description: 'Grants', text: lines.join(String.fromCharCode(10)), isError: false });
+
+    if (command.action === 'usage') return { status: 'rejected', reason: command.message };
+    if (command.action === 'list') {
+      const grants = this.grants.list(isAdmin ? undefined : user ?? '');
+      if (grants.length === 0) return text(['No grants.']);
+      return text(grants.slice(0, 50).map((grant) =>
+        grant.id + ' ' + grant.status + ' ' + grant.scope + ' for ' + grant.user + ' until ' + grant.expiresAt + ' (approved by ' + grant.approvedBy + '): ' + grant.reason));
+    }
+    if (command.action === 'revoke') {
+      if (user === undefined) return { status: 'rejected', reason: 'Revoking needs a named caller.' };
+      const result = this.grants.revoke(command.id, user, isAdmin);
+      return result.ok ? text(['Revoked ' + result.grant.id + ' (' + result.grant.scope + ' for ' + result.grant.user + ').']) : { status: 'rejected', reason: result.reason };
+    }
+    if (command.action === 'approve') {
+      const claim = this.grantApprovals.claim(command.id, owner);
+      if (!claim.ok) {
+        audit(this.auditState, { type: 'grant', actor: user ?? 'system', target: command.id, outcome: 'denied', detail: { step: 'approve_refused', failure: claim.failure } });
+        return { status: 'rejected', reason: claim.failure === 'wrong_owner' ? 'Only an admin who did not ask for this grant may approve it.' : explainClaimFailure(claim.failure) };
+      }
+      return this.finishGrant(claim.approval, owner);
+    }
+    if (command.action === 'deny') {
+      return this.denyGrant(command.id, owner) ? text(['Grant request denied.']) : { status: 'rejected', reason: 'That grant request is not waiting any more, or is not yours to deny.' };
+    }
+
+    // A request. A person must hold it: an API key or a webhook never does.
+    if (user === undefined || role === 'api' || role === 'system') {
+      return { status: 'rejected', reason: 'A grant must be asked for by a person (a chat, a device or a Slack user).' };
+    }
+    const request: GrantRequest = { user, scope: command.scope, minutes: command.minutes, reason: command.reason };
+    // Separation of duties: the requester can never approve their own grant.
+    const approvers: ApproverCheck = (claimer) =>
+      claimer !== undefined && !isApiOwner(claimer) && String(claimer) !== user && roleAtLeast(this.roleOf(claimer), 'admin');
+    const reasons = ['a grant of ' + command.scope + ' for ' + command.minutes + ' min needs an admin who is not the requester (/grant approve <id>)'];
+    const approval = this.grantApprovals.create(request, reasons, owner, options.delegates ?? [], approvers);
+    this.counts.approvalsRequested += 1;
+    audit(this.auditState, { type: 'grant', actor: user, target: approval.id, outcome: 'pending', detail: { step: 'requested', scope: command.scope, minutes: command.minutes, reason: command.reason } });
+    return {
+      status: 'approval_required',
+      approvalId: approval.id,
+      command: '/grant ' + command.scope + ' ' + command.minutes,
+      description: 'Grant ' + command.scope + ' to ' + user + ' for ' + command.minutes + ' minutes: ' + command.reason,
+      isDestructive: false,
+      expiresAt: approval.expiresAt,
+      reasons,
+    };
+  }
+
+  /** An admin said yes to a grant request: make the grant. */
+  private finishGrant(approval: PendingApproval<GrantRequest>, claimer: ApprovalOwner | undefined): CommandResult {
+    const by = claimer === undefined ? 'system' : String(claimer);
+    try {
+      const grant = this.grants.create(approval.subject, by);
+      this.counts.approvalsGranted += 1;
+      audit(this.auditState, { type: 'grant', actor: by, target: approval.id, outcome: 'success', detail: { step: 'approved', grant: grant.id, holder: grant.user } });
+      return {
+        status: 'tool_result',
+        tool: 'grant',
+        description: 'Grant approved',
+        text: 'Grant ' + grant.id + ': ' + grant.scope + ' for ' + grant.user + ' until ' + grant.expiresAt + '.',
+        isError: false,
+      };
+    } catch (err) {
+      const reason = err instanceof GrantError ? err.message : String(err);
+      audit(this.auditState, { type: 'grant', actor: by, target: approval.id, outcome: 'failure', detail: { step: 'approved', reason } });
+      return { status: 'rejected', reason };
+    }
+  }
+
+  private denyGrant(approvalId: string, owner: ApprovalOwner | undefined): boolean {
+    const denied = this.grantApprovals.deny(approvalId, owner);
+    if (denied) audit(this.auditState, { type: 'grant', actor: owner === undefined ? 'system' : String(owner), target: approvalId, outcome: 'denied', detail: { step: 'denied' } });
+    return denied;
   }
 
   /** Where heals started by a CI webhook ask for approval (run.ts: the Telegram bot's private chats). */

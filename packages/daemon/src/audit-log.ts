@@ -60,6 +60,12 @@ export const AUDIT_EVENT_TYPES = [
   'incident_opened',
   'incident_status_changed',
   'status_update_sent',
+  // Month 15: a policy rule denied a request or required an approval (policy.ts).
+  'policy_decision',
+  // Month 15: a just-in-time grant; detail.step is requested, approved, denied, created, used, revoked or expired.
+  'grant',
+  // Month 15: `vigyl compliance export` wrote an evidence folder.
+  'compliance_export',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
@@ -187,6 +193,17 @@ function makeScrubber(secrets: readonly string[]): (value: string) => string {
     for (const [pattern, replacement] of EXTRA_SECRET_PATTERNS) out = out.replace(pattern, replacement);
     return out;
   };
+}
+
+/**
+ * Month 15 (compliance-export.ts): the same scrubbing an entry gets on its
+ * way into the log, for anything written out of it: the registered
+ * secrets, these exact values, the logger's patterns and the ones above,
+ * applied to every string (and key) of a value.
+ */
+export function scrubForExport(value: unknown, secrets: readonly string[] = []): unknown {
+  const scrub = makeScrubber([...registeredSecrets, ...secrets]);
+  return scrubDeep(redactSecrets(value), scrub);
 }
 
 function scrubDeep(value: unknown, scrub: (value: string) => string, depth = 0): unknown {

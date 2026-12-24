@@ -445,6 +445,17 @@ Always on. See [AUDIT.md](AUDIT.md) for what is recorded, the entry format,
 `audit.retention_days` (default 365) deletes whole month files whose last day is
 older than that, when the daemon starts; the newest file is never deleted.
 
+## Policy, grants and compliance export
+
+Not in `vigyl.config.json`. The command policy is `<workspace>/.vigyl/policy.json`
+([POLICY.md](POLICY.md)): deny, require approval (optionally from a role) or allow
+only some risk levels, by command regex, tool, intent, environment, role, user,
+path and time window. It only adds restrictions; an invalid file refuses every
+command until `vigyl policy validate` passes. Time-boxed grants (`/grant`) are in
+`.vigyl/grants.json` ([JIT-ACCESS.md](JIT-ACCESS.md)) and only lift policy rules
+that name them. `vigyl compliance export` writes evidence for a date range
+([COMPLIANCE-EXPORT.md](COMPLIANCE-EXPORT.md)).
+
 ## Runbooks, catalog and triage
 
 Runbooks live in `<workspace>/.vigyl/runbooks/*.md` and the service catalog in
@@ -1178,6 +1189,9 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── status-page/            index.html and status.json from vigyl status-page build (0600, under workspace_root)
 ├── cert-watch.json         which certificate and domain alerts were sent (0600, under workspace_root)
 ├── backup-verify.json      the last 200 backup checks, pass/fail per step (0600, under workspace_root)
+├── policy.json             the command policy, written by you (POLICY.md; under workspace_root)
+├── grants.json             just-in-time grants (0600, under workspace_root)
+├── compliance/             `vigyl compliance export` output (0600 files, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process
