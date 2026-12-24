@@ -64,6 +64,7 @@ import {
 import { LogWatcher, type LogAlert } from './log-watcher';
 import { AlertFeed, escalationAlertInput, healthAlertInput, logAlertInput } from './alerts';
 import { MetricsService, type MetricsOutcome } from './metrics';
+import { handleAgentRequest, parseAgentCommand, type AgentRequest } from './custom-agents';
 
 export const DAEMON_VERSION = '0.7.0';
 
@@ -561,6 +562,10 @@ export class VigylDaemon {
       return { status: 'busy', reason: 'A command is already running. Wait for it to finish.' };
     }
 
+    // Month 9: a custom agent runs only when called by name, never on a keyword.
+    const agentRequest = parseAgentCommand(userMessage);
+    if (agentRequest !== undefined) return this.runCustomAgent(agentRequest, userMessage, onProgress, options);
+
     // Charge only accepted new requests, before either the tool router or
     // supervisor can call a model. Approval callbacks do not pass this gate.
     this.billing.recordCommand();
@@ -680,6 +685,44 @@ export class VigylDaemon {
     onProgress(`📋 ${call.description}`);
     const result = await this.runTool(call);
     this.remember(options.owner, userMessage, result);
+    return result;
+  }
+
+  /**
+   * "/agent <name> <request>" (Month 9; custom-agents.ts). Charged once per
+   * run. Its tool calls take the same gate and the same approval store as a
+   * routed tool call; nothing in the agent's file can skip either.
+   */
+  private async runCustomAgent(
+    agentRequest: AgentRequest,
+    userMessage: string,
+    onProgress: ProgressReporter,
+    options: HandleOptions,
+  ): Promise<CommandResult> {
+    const result = await handleAgentRequest(agentRequest, {
+      workspaceRoot: this.security.workspaceRoot,
+      configuredModel: resolveLlm(this.config).model,
+      llm: this.llm,
+      tools: this.mcp.getToolManifest(),
+      triggers: this.config.hitl.require_for,
+      charge: () => this.billing.recordCommand(),
+      callTool: (call) => this.runTool(call),
+      onApprovalNeeded: async (call, reasons) => {
+        this.counts.approvalsRequested += 1;
+        const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates);
+        return {
+          status: 'approval_required',
+          approvalId: approval.id,
+          command: `${call.tool} ${JSON.stringify(call.args)}`,
+          description: call.description,
+          isDestructive: this.mcp.findTool(call.tool)?.destructive === true,
+          expiresAt: approval.expiresAt,
+          reasons,
+        };
+      },
+      onProgress,
+    });
+    if (result.status !== 'approval_required') this.remember(options.owner, userMessage, result);
     return result;
   }
 
