@@ -16,6 +16,11 @@ import type { ConnectionState } from '../stores/connectionStore';
 import { approvalKey, requestKey, type Notify } from './notifyEvents';
 import { needsPlaintextConfirmation } from './lanAccess';
 import type { WorkspaceState } from '../stores/workspaceStore';
+import { FEATURE_LOGS, logsCommand, parseLogsReply, parseResultSummary, wantsLowBandwidth } from './lowBandwidth';
+import {
+  FEATURE_INCIDENTS, INCIDENT_LIST_COMMAND, incidentText, parseIncidentList, parseTimeline, timelineCommand,
+  type IncidentSummary, type TimelineItem,
+} from './incidentMode';
 
 /**
  * The one owner of the connection lifecycle.
@@ -66,8 +71,18 @@ export interface ControllerDeps {
 }
 
 export interface ConnectionController extends ServerInfoActions, OnCallActions, MetricsActions {
-  /** Send a command. Returns its request id. Throws if not connected. */
-  send(text: string): string;
+  /**
+   * Send a command. Returns its request id. Throws if not connected.
+   * `lowBandwidth` (part 2) asks for a summarized result when the server can.
+   */
+  send(text: string, options?: { lowBandwidth?: boolean }): string;
+  /** Part 2: what the current connection's hello said the server offers. */
+  features(): readonly string[];
+  /** Part 2: fetch the full output behind a summarized result. False when it could not. */
+  fullLogs(entryId: string): Promise<boolean>;
+  /** Part 2: incidents (`/incident list`); null when the server does not offer them. */
+  incidents(): Promise<IncidentSummary[] | null>;
+  incidentTimeline(id: string): Promise<TimelineItem[] | null>;
   approve(entryId: string, approvalId: string): string;
   deny(entryId: string, approvalId: string): string;
   /** Team state and admin actions (Days 17-18). Reject if not connected. */
@@ -101,6 +116,8 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
   let client: ClientLike | null = null;
   // Set once the current connection's hello says it has /alerts.
   let alertsRefresher: (() => void) | null = null;
+  // The current connection's hello features (part 2): what it may be asked.
+  let features: readonly string[] = [];
   // Panel requests share the authenticated connection but are not commands:
   // their replies must not reach the command log or notifications.
   const panelRequests = new Set<string>();
@@ -149,6 +166,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     const old = client;
     client = null;
     alertsRefresher = null;
+    features = [];
     metricsRequest = null;
     token = null;
     if (old) {
@@ -174,6 +192,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     c.on('hello', (event) => {
       const serverTime = event.payload.serverTime;
       if (mine() && typeof serverTime === 'number') connection().setServerTime(t, serverTime);
+      if (mine()) features = [...(event.payload.features ?? [])];
       // Only a server that says it has /alerts is asked: an older daemon
       // would treat the text as a command and count it.
       if (mine() && deps.alerts && event.payload.features?.includes('alerts')) {
@@ -204,6 +223,8 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       // final result, not in progress. Store both in a single update.
       commands().setStatus(event.id, 'success', event.payload.message,
         typeof data?.output === 'string' ? data.output : undefined);
+      const summary = parseResultSummary((data as { lowBandwidth?: unknown } | undefined)?.lowBandwidth);
+      if (summary) commands().markSummarized(event.id, summary);
       // Only a run that self-healed is worth interrupting the user for.
       const patches = Array.isArray(data?.patches) ? data.patches.length : 0;
       if (data?.status === 'completed' && patches > 0) {
@@ -215,6 +236,8 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       const data = event.payload.data as { status?: unknown; output?: unknown } | undefined;
       commands().setStatus(event.id, 'error', event.payload.message,
         typeof data?.output === 'string' ? data.output : undefined);
+      const summary = parseResultSummary((data as { lowBandwidth?: unknown } | undefined)?.lowBandwidth);
+      if (summary) commands().markSummarized(event.id, summary);
       // Errors for requests this app did not send (e.g. "Could not read that
       // message") have no command to name, and a busy refusal of an approval
       // puts the approval back on screen instead: neither notifies.
@@ -246,7 +269,17 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       });
       // Keyed by the daemon's approvalId: the same approval reached twice (a
       // busy refusal, a replay) is one notification.
-      if (p.approvalId) notify({ kind: 'approval', key: approvalKey(p.approvalId), ...(p.command !== undefined ? { command: p.command } : {}), message: p.message ?? '' });
+      // Part 2: the server's name and the reasons make the notification precise.
+      if (p.approvalId) {
+        notify({
+          kind: 'approval',
+          key: approvalKey(p.approvalId),
+          ...(p.command !== undefined ? { command: p.command } : {}),
+          message: p.message ?? '',
+          server: workspace.name,
+          reasons: [...(p.reasons ?? [])],
+        });
+      }
     });
     c.on('billing_limit', (event) => {
       if (mine()) deps.paywall?.getState().show(event.payload, workspace.id);
@@ -421,17 +454,52 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       typeof data === 'object' && data !== null && (data as { status?: unknown }).status === 'billing' ? parseBillingStatus(data) : null),
   };
 
+  async function incidentRequest(command: string): Promise<string | null> {
+    const event = await panelRequest(command);
+    if (event.type !== 'success') throw new Error(event.payload.message ?? 'The server refused.');
+    return incidentText(event.payload.data);
+  }
+
   const unsubscribe = deps.workspaces.subscribe(() => sync());
   sync();
 
   return {
-    send(text) {
+    send(text, options = {}) {
       const c = connectedClient();
+      const lowBandwidth = wantsLowBandwidth(options.lowBandwidth === true, features);
       const request = c.command(text, (id) => {
         remember(id, text);
         commands().addCommand(text, id);
-      });
+      }, lowBandwidth ? { lowBandwidth: true } : {});
       return watch(request, c);
+    },
+    features: () => features,
+    async fullLogs(entryId) {
+      const command = logsCommand(entryId);
+      if (command === null || !features.includes(FEATURE_LOGS)) return false;
+      let event: TerminalEvent;
+      try {
+        event = await panelRequest(command);
+      } catch {
+        return false;
+      }
+      const reply = event.type === 'success' ? parseLogsReply(event.payload.data, entryId) : null;
+      if (reply === null) return false;
+      commands().replaceOutput(entryId, reply.output, reply.truncated);
+      return true;
+    },
+    async incidents() {
+      connectedClient();
+      if (!features.includes(FEATURE_INCIDENTS)) return null;
+      const text = await incidentRequest(INCIDENT_LIST_COMMAND);
+      return text === null ? null : parseIncidentList(text);
+    },
+    async incidentTimeline(id) {
+      const command = timelineCommand(id);
+      connectedClient();
+      if (command === null || !features.includes(FEATURE_INCIDENTS)) return null;
+      const text = await incidentRequest(command);
+      return text === null ? null : parseTimeline(text);
     },
     approve: (entryId, approvalId) => decide('approve', entryId, approvalId),
     deny: (entryId, approvalId) => decide('deny', entryId, approvalId),

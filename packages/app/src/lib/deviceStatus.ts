@@ -223,9 +223,17 @@ export async function readWidgetSnapshot(storage: Pick<KeyValueStore, 'getItemAs
 export const STATUS_NOTIFICATION_ID = 'vigyl-status';
 export const STATUS_CHANNEL_ID = 'vigyl-status';
 const LOW_IMPORTANCE = 4; // AndroidImportance.LOW in SDK 58: no sound, no heads-up
+/**
+ * AndroidNotificationVisibility.PUBLIC: shown in full on the lock screen
+ * (part 2, feature 69). Safe because the status line holds only the server
+ * name, its health and deploy state (see the top of this file).
+ */
+export const LOCKSCREEN_PUBLIC = 1;
 
 export interface StatusNotificationApi {
-  setNotificationChannelAsync(id: string, channel: { name: string; importance: number; sound: null; showBadge: boolean }): Promise<unknown>;
+  setNotificationChannelAsync(id: string, channel: {
+    name: string; importance: number; sound: null; showBadge: boolean; lockscreenVisibility: number;
+  }): Promise<unknown>;
   scheduleNotificationAsync(request: {
     identifier: string;
     content: {
@@ -254,7 +262,7 @@ export function createStatusNotifier(api: StatusNotificationApi, options: { cate
         const body = statusLine(snapshot);
         if (shown === title + '|' + body) return;
         channel ??= api.setNotificationChannelAsync(STATUS_CHANNEL_ID, {
-          name: 'Vigyl status', importance: LOW_IMPORTANCE, sound: null, showBadge: false,
+          name: 'Vigyl status', importance: LOW_IMPORTANCE, sound: null, showBadge: false, lockscreenVisibility: LOCKSCREEN_PUBLIC,
         });
         try {
           await channel;

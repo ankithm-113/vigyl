@@ -10,8 +10,9 @@
  *   (hooks/useBiometric.ts). Deny goes through the app's deny path, which
  *   sends the typed deny frame over the device's authenticated connection
  *   (HMAC over the device secret); with no such connection nothing is sent.
- * - The ongoing "Vigyl status" notification with one safe, read-only action:
- *   refresh status.
+ * - The ongoing "Vigyl status" notification with up to three safe, read-only
+ *   actions (part 2, feature 69, in place of a Quick Settings tile): refresh
+ *   status, open the app, and run the allow-listed health check.
  *
  * A notification carries only what to act on (the daemon's approvalId),
  * never the device secret or anything that could authorize a decision.
@@ -24,6 +25,8 @@ export const STATUS_CATEGORY = 'vigyl.status';
 export const ACTION_APPROVE = 'vigyl.approve';
 export const ACTION_DENY = 'vigyl.deny';
 export const ACTION_REFRESH = 'vigyl.refresh';
+export const ACTION_OPEN = 'vigyl.open';
+export const ACTION_HEALTH = 'vigyl.health';
 /** expo-notifications' DEFAULT_ACTION_IDENTIFIER: the notification body was tapped. */
 export const DEFAULT_ACTION = 'expo.modules.notifications.actions.DEFAULT';
 
@@ -51,8 +54,12 @@ export const CATEGORIES: readonly { identifier: string; actions: NotificationAct
   },
   {
     identifier: STATUS_CATEGORY,
+    // Read-only, all three. Health runs only the allow-listed /health check
+    // (shortcuts.ts), so nothing on the lock screen can write or approve.
     actions: [
-      { identifier: ACTION_REFRESH, buttonTitle: 'Refresh status', options: { opensAppToForeground: true } },
+      { identifier: ACTION_REFRESH, buttonTitle: 'Refresh', options: { opensAppToForeground: true } },
+      { identifier: ACTION_OPEN, buttonTitle: 'Open', options: { opensAppToForeground: true } },
+      { identifier: ACTION_HEALTH, buttonTitle: 'Health', options: { opensAppToForeground: true } },
     ],
   },
 ];
@@ -84,7 +91,8 @@ export type ActionIntent =
   | { kind: 'deny'; approvalId: string }
   | { kind: 'open_approval'; approvalId: string }
   | { kind: 'refresh' }
-  | { kind: 'open' };
+  | { kind: 'open' }
+  | { kind: 'check'; check: 'health' };
 
 /** The parts of an expo-notifications response the router reads. */
 export interface ActionResponse {
@@ -112,7 +120,8 @@ export function parseResponse(response: unknown): ActionIntent | null {
   }
   if (record.vigyl === 'status') {
     if (actionIdentifier === ACTION_REFRESH) return { kind: 'refresh' };
-    if (actionIdentifier === DEFAULT_ACTION) return { kind: 'open' };
+    if (actionIdentifier === ACTION_OPEN || actionIdentifier === DEFAULT_ACTION) return { kind: 'open' };
+    if (actionIdentifier === ACTION_HEALTH) return { kind: 'check', check: 'health' };
   }
   return null;
 }
@@ -133,6 +142,8 @@ export interface ActionRouterDeps {
   focusApproval(approvalId: string, confirm: boolean): void;
   /** Read-only: ask the server for its alerts and redraw the status. */
   refresh(): void;
+  /** Part 2: run an allow-listed read-only check (the shortcut handler). */
+  runCheck?(check: 'health'): void;
   now?: () => number;
 }
 
@@ -143,7 +154,8 @@ export type ActionOutcome =
   | 'opened_for_confirmation'
   | 'denied'
   | 'deny_queued'
-  | 'refreshed';
+  | 'refreshed'
+  | 'checked';
 
 function responseKey(response: unknown): string | null {
   const r = response as Partial<ActionResponse> | null;
@@ -203,6 +215,9 @@ export function createActionRouter(deps: ActionRouterDeps) {
       case 'refresh':
         deps.refresh();
         return 'refreshed';
+      case 'check':
+        deps.runCheck?.(intent.check);
+        return 'checked';
       case 'open':
         return 'opened';
     }

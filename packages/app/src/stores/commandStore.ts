@@ -1,11 +1,19 @@
 import { create } from 'zustand';
 import type { OnCallApproval } from '../lib/wsClient';
 import type { ServerEvent } from '@vigylx/daemon';
+import type { ResultSummary } from '../lib/lowBandwidth';
 
 export const MAX_COMMANDS = 50;
 export const MAX_OUTPUT_LINES = 500;
 const MAX_OUTPUT_LINE_LENGTH = 2000;
 const ANSI_SEQUENCE = new RegExp(String.fromCharCode(27) + '[[][0-?]*[ -/]*[@-~]', 'g');
+
+function outputLines(output: string): string[] {
+  const lines = output.replaceAll(String.fromCharCode(13), '').replace(ANSI_SEQUENCE, '')
+    .split(String.fromCharCode(10));
+  while (lines.at(-1) === '') lines.pop();
+  return lines.slice(-MAX_OUTPUT_LINES).map(line => line.slice(0, MAX_OUTPUT_LINE_LENGTH));
+}
 
 function mergeResultOutput(previous: string[], output: string | undefined): string[] {
   if (output === undefined) return previous;
@@ -37,6 +45,10 @@ export interface CommandEntry {
   timestamp: Date;
   message?: string;
   approval?: ApprovalMetadata & { decision?: ApprovalDecision };
+  /** Part 2: the server sent the first and last lines only (low-bandwidth mode). */
+  summarized?: ResultSummary;
+  /** Part 2: the full output was fetched with /logs; `truncated` when only its tail fitted. */
+  fullLog?: { truncated: boolean };
 }
 
 export interface CommandState {
@@ -49,6 +61,10 @@ export interface CommandState {
   markAwaitingApproval(requestId: string, approval: ApprovalMetadata): void;
   recordApprovalDecision(requestId: string, decision: ApprovalDecision): void;
   setStatus(requestId: string, status: 'success' | 'error', message?: string, output?: string): void;
+  /** Part 2: mark a result as summarized by the server. */
+  markSummarized(requestId: string, summary: ResultSummary): void;
+  /** Part 2: put the full output (from /logs) in place of the summary. */
+  replaceOutput(requestId: string, output: string, truncated: boolean): void;
   clear(): void;
 }
 
@@ -122,6 +138,15 @@ export function createCommandStore() {
         status: command.status === 'denied' && status === 'success' ? 'denied' : status,
         message,
       })),
+
+      markSummarized: (requestId, summary) => update(requestId, command => ({
+        ...command, summarized: { totalLines: summary.totalLines, omittedLines: summary.omittedLines },
+      })),
+
+      replaceOutput: (requestId, output, truncated) => update(requestId, command => {
+        const { summarized: _summarized, ...rest } = command;
+        return { ...rest, output: outputLines(output), fullLog: { truncated: truncated === true } };
+      }),
 
       clear: () => {
         links.clear();

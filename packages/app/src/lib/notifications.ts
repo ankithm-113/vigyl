@@ -7,6 +7,8 @@ import type {
 } from 'expo-notifications';
 import type { NotifyEvent } from './notifyEvents';
 import { APPROVAL_CATEGORY, approvalData, isApprovalId } from './notificationActions';
+import { formatApprovalNotification } from './approvalText';
+import { redactText } from './redact';
 
 type Permission = Pick<NotificationPermissionsStatus, 'granted' | 'canAskAgain'>;
 
@@ -25,17 +27,23 @@ const MAX_BODY_LENGTH = 120;
 const CHANNEL_ID = 'expo_notifications_fallback_notification_channel';
 const HIGH_IMPORTANCE = 6; // AndroidImportance.HIGH in SDK 58
 
+// Part 2 (feature 70): redacted before it is cut, so a cut can never leave
+// the start of a secret that the full pattern would have caught.
 function shorten(body: string): string {
-  return body.length > MAX_BODY_LENGTH ? body.slice(0, MAX_BODY_LENGTH - 3) + '...' : body;
+  const safe = redactText(body);
+  return safe.length > MAX_BODY_LENGTH ? safe.slice(0, MAX_BODY_LENGTH - 3) + '...' : safe;
 }
 
 function format(event: NotifyEvent): { title: string; body: string } {
   switch (event.kind) {
     case 'approval':
-      return {
-        title: 'Vigyl: approval needed',
-        body: shorten(event.command === undefined ? event.message : 'Will run: ' + event.command),
-      };
+      // The exact command, the server and why it needs approval (approvalText.ts).
+      return formatApprovalNotification({
+        message: event.message,
+        ...(event.command !== undefined ? { command: event.command } : {}),
+        ...(event.reasons !== undefined ? { reasons: event.reasons } : {}),
+        ...(event.server !== undefined ? { server: event.server } : {}),
+      });
     case 'error':
       return {
         title: 'Vigyl: command failed',
