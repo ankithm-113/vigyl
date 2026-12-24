@@ -34,7 +34,12 @@
     "vigyl-mcp-circleci": "dist/circleci/index.js",
     "vigyl-mcp-azure-devops": "dist/azure-devops/index.js",
     "vigyl-mcp-gcp": "dist/gcp/index.js",
-    "vigyl-mcp-azure": "dist/azure/index.js"
+    "vigyl-mcp-azure": "dist/azure/index.js",
+    "vigyl-mcp-jira": "dist/jira/index.js",
+    "vigyl-mcp-linear": "dist/linear/index.js",
+    "vigyl-mcp-opsgenie": "dist/opsgenie/index.js",
+    "vigyl-mcp-incidentio": "dist/incidentio/index.js",
+    "vigyl-mcp-servicenow": "dist/servicenow/index.js"
   },
   "files": [
     "dist",
