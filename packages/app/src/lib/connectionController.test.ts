@@ -803,7 +803,8 @@ test('an approval notifies once per daemon approvalId, naming what will run', as
   const id = f.controller.send('clean up the build folder');
   const hitl = { id, type: 'hitl_request', payload: { message: 'Delete?', approvalId: 'a-1', reasons: [], command: 'rm -rf build' } };
   client.emit('hitl_request', hitl);
-  assert.deepEqual(f.events, [{ kind: 'approval', key: 'approval:a-1', command: 'rm -rf build', message: 'Delete?' }]);
+  // Part 2 (feature 70): the server's name and the reasons travel with it.
+  assert.deepEqual(f.events, [{ kind: 'approval', key: 'approval:a-1', command: 'rm -rf build', message: 'Delete?', server: 'Office', reasons: [] }]);
   // The same approval reached again (a busy refusal restores it, or a replay) carries the same key.
   client.emit('hitl_request', hitl);
   assert.equal(new Set(f.events.map((e) => e.key)).size, 1);
@@ -925,7 +926,7 @@ test('end to end with the real notifier: a repeated approval notifies once, an o
   first.emit('hitl_request', hitl);
   first.emit('hitl_request', hitl);
   await new Promise((resolve) => setImmediate(resolve));
-  assert.deepEqual(scheduled, [{ title: 'Vigyl: approval needed', body: 'Will run: rm -rf build' }]);
+  assert.deepEqual(scheduled, [{ title: 'Approve on Office?', body: ['Run: rm -rf build', 'Server: Office', 'Risk: needs your approval'].join(String.fromCharCode(10)) }]);
 
   // After the server changes, the old client's events notify nothing.
   first.removeAllListeners = (() => first) as typeof first.removeAllListeners;

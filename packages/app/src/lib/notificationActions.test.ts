@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  ACTION_APPROVE, ACTION_DENY, ACTION_REFRESH, APPROVAL_CATEGORY, CATEGORIES, DEFAULT_ACTION, PENDING_DENY_MS,
+  ACTION_APPROVE, ACTION_DENY, ACTION_HEALTH, ACTION_OPEN, ACTION_REFRESH, APPROVAL_CATEGORY, CATEGORIES, DEFAULT_ACTION, PENDING_DENY_MS,
   STATUS_CATEGORY, approvalData, createActionRouter, parseResponse, registerCategories, STATUS_DATA,
   type ActionRouterDeps,
 } from './notificationActions';
@@ -31,13 +31,14 @@ function deps(overrides: Partial<ActionRouterDeps> & { approvals?: Map<string, s
   };
 }
 
-test('categories: Deny and Approve on phone both open the app; status has one refresh action', async () => {
+test('categories: Deny and Approve on phone both open the app; status has three read-only actions', async () => {
   const approval = CATEGORIES.find(c => c.identifier === APPROVAL_CATEGORY)!;
   assert.deepEqual(approval.actions.map(a => a.identifier), [ACTION_DENY, ACTION_APPROVE]);
   assert.ok(approval.actions.every(a => a.options?.opensAppToForeground === true));
   assert.equal(approval.actions.find(a => a.identifier === ACTION_APPROVE)?.buttonTitle, 'Approve on phone');
   const status = CATEGORIES.find(c => c.identifier === STATUS_CATEGORY)!;
-  assert.deepEqual(status.actions.map(a => a.identifier), [ACTION_REFRESH]);
+  // Part 2 (feature 69): refresh, open and the allow-listed health check, no more than three.
+  assert.deepEqual(status.actions.map(a => a.identifier), [ACTION_REFRESH, ACTION_OPEN, ACTION_HEALTH]);
   assert.ok(CATEGORIES.every(c => c.actions.every(a => !('textInput' in a))));
 
   const registered: string[] = [];
@@ -57,6 +58,10 @@ test('parseResponse reads only our own, well-formed data', () => {
   assert.deepEqual(parseResponse(response(DEFAULT_ACTION, approvalData('ap-1'))), { kind: 'open_approval', approvalId: 'ap-1' });
   assert.deepEqual(parseResponse(response(ACTION_REFRESH, STATUS_DATA)), { kind: 'refresh' });
   assert.deepEqual(parseResponse(response(DEFAULT_ACTION, STATUS_DATA)), { kind: 'open' });
+  assert.deepEqual(parseResponse(response(ACTION_OPEN, STATUS_DATA)), { kind: 'open' });
+  assert.deepEqual(parseResponse(response(ACTION_HEALTH, STATUS_DATA)), { kind: 'check', check: 'health' });
+  // The health action on an approval notification is not ours.
+  assert.equal(parseResponse(response(ACTION_HEALTH, approvalData('ap-1'))), null);
   for (const bad of [
     response(ACTION_APPROVE, { vigyl: 'approval', approvalId: 'a b' }),
     response(ACTION_APPROVE, { vigyl: 'approval', approvalId: 'x'.repeat(200) }),
@@ -137,4 +142,14 @@ test('refresh is read-only; unknown responses do nothing', () => {
   assert.equal(router.handle(response(DEFAULT_ACTION, STATUS_DATA, 'n-2')), 'opened');
   assert.equal(router.handle(response('x', { vigyl: 'other' }, 'n-3')), 'ignored');
   assert.deepEqual(d.calls, ['refresh']);
+});
+
+test('the status notification health action runs only the allow-listed health check', () => {
+  const d = deps();
+  const checks: string[] = [];
+  const router = createActionRouter({ ...d.value, runCheck: (check) => { checks.push(check); } });
+  assert.equal(router.handle(response(ACTION_HEALTH, STATUS_DATA, 'n-4')), 'checked');
+  assert.equal(router.handle(response(ACTION_OPEN, STATUS_DATA, 'n-5')), 'opened');
+  assert.deepEqual(checks, ['health']);
+  assert.deepEqual(d.calls, []);
 });

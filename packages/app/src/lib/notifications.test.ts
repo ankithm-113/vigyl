@@ -145,8 +145,9 @@ describe('createNotifier handling', () => {
     ];
     for (const event of events) assert.equal(await notifier.handle(event), true);
     assert.deepEqual(fake.requests, [
-      { title: 'Vigyl: approval needed', body: 'Will run: npm run build' },
-      { title: 'Vigyl: approval needed', body: 'Please review' },
+      // Part 2 (feature 70): the command, then the risk (approvalText.ts).
+      { title: 'Vigyl: approval needed', body: 'Run: npm run build' + String.fromCharCode(10) + 'Risk: needs your approval' },
+      { title: 'Vigyl: approval needed', body: 'Request: Please review' + String.fromCharCode(10) + 'Risk: needs your approval' },
       { title: 'Vigyl: command failed', body: 'Build: Failed' },
       { title: 'Vigyl: self-heal succeeded', body: 'Build (fixed with 1 patch)' },
       { title: 'Vigyl: self-heal succeeded', body: 'Tests (fixed with 2 patches)' },
@@ -154,7 +155,7 @@ describe('createNotifier handling', () => {
     assert.deepEqual(fake.calls, ['handler', 'get', ...events.map(() => 'schedule')]);
   });
 
-  it('cuts long text to 120 characters', async () => {
+  it('cuts long text: approvals by approvalText.ts limits, the rest to 120 characters', async () => {
     const fake = fakeApi();
     const notifier = createNotifier(fake.api);
     await notifier.init();
@@ -166,9 +167,10 @@ describe('createNotifier handling', () => {
       { kind: 'healed', key: 'healed:1', request: long, patches: 2 },
     ];
     for (const event of events) assert.equal(await notifier.handle(event), true);
+    const risk = String.fromCharCode(10) + 'Risk: needs your approval';
     assert.deepEqual(fake.requests.map(request => request.content.body), [
-      'Will run: ' + long.slice(0, 107) + '...',
-      long.slice(0, 117) + '...',
+      'Run: ' + long.slice(0, 157) + '...' + risk,
+      'Request: ' + long.slice(0, 157) + '...' + risk,
       'Build: ' + long.slice(0, 110) + '...',
       long.slice(0, 117) + '...',
     ]);
@@ -220,7 +222,7 @@ describe('createNotifier approval actions (Month 14, Wear OS)', () => {
     await notifier.handle({ kind: 'error', key: 'error:1', request: 'Build', message: 'Failed' });
     assert.deepEqual(fake.requests[0], {
       content: {
-        title: 'Vigyl: approval needed', body: 'Will run: rm -rf build', sound: true,
+        title: 'Vigyl: approval needed', body: 'Run: rm -rf build' + String.fromCharCode(10) + 'Risk: needs your approval', sound: true,
         categoryIdentifier: 'vigyl.approval', data: { vigyl: 'approval', approvalId: 'ap-7' },
       },
       trigger: null,
@@ -233,6 +235,8 @@ describe('createNotifier approval actions (Month 14, Wear OS)', () => {
     const notifier = createNotifier(fake.api, { approvalActions: true });
     await notifier.init();
     await notifier.handle({ kind: 'approval', key: 'approval:bad id', message: 'Review' });
-    assert.deepEqual(fake.requests[0]?.content, { title: 'Vigyl: approval needed', body: 'Review', sound: true });
+    assert.deepEqual(fake.requests[0]?.content, {
+      title: 'Vigyl: approval needed', body: 'Request: Review' + String.fromCharCode(10) + 'Risk: needs your approval', sound: true,
+    });
   });
 });
