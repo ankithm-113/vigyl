@@ -466,6 +466,36 @@ they are read only from `.env`; a copy in the config file is refused.
 `status_page.services` is the whole list of what the page may show: an
 incident whose service is not listed there is left off.
 
+## WhatsApp and email intake
+
+Both are off by default and are routes on the webhook listener, so
+`webhooks.enabled` must be on, behind a public HTTPS URL.
+
+```jsonc
+"channels": {
+  "chat_destructive_approval": false   // chat channels approve writes only; destructive goes to the app
+},
+"whatsapp": {
+  "enabled": false,
+  "phone_number_id": "",               // Meta's numeric phone number id
+  "allowed_numbers": [],               // E.164, "+919800000000"; nobody else is answered
+  "alert_template": "",                // template for alerts outside the 24-hour window; "" sends none
+  "alert_template_language": "en",
+  "max_alerts_per_hour": 10
+},
+"email_intake": {
+  "enabled": false,
+  "provider": "generic",               // generic | mailgun | sendgrid
+  "allowed_senders": [],               // addresses, or "@domain"
+  "run_requests": false                // also run the subject as a read-only investigation
+}
+```
+
+`WHATSAPP_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`,
+`VIGYL_EMAIL_TOKEN` and `MAILGUN_SIGNING_KEY` are read only from `.env`; a
+copy in the config file is refused. Email never runs a write. Setup:
+[WHATSAPP.md](WHATSAPP.md), [EMAIL-INTAKE.md](EMAIL-INTAKE.md).
+
 ## Environment variables
 
 | Variable | Overrides |
@@ -490,6 +520,11 @@ incident whose service is not listed there is left off.
 | `VIGYL_WEBHOOKS_ENABLED` | `webhooks.enabled` (`true`/`1` or `false`/`0`; anything else is a config error) |
 | `VIGYL_WEBHOOKS_PORT` | `webhooks.port` |
 | `PAGERDUTY_ROUTING_KEY` | `escalation.pagerduty.routing_key` (only from `.env`; a key in the config file is refused) |
+| `WHATSAPP_TOKEN` | `whatsapp.token` (only from `.env`) |
+| `WHATSAPP_APP_SECRET` | `whatsapp.app_secret` (only from `.env`; checks X-Hub-Signature-256) |
+| `WHATSAPP_VERIFY_TOKEN` | `whatsapp.verify_token` (only from `.env`; the webhook handshake) |
+| `VIGYL_EMAIL_TOKEN` | `email_intake.token` (only from `.env`; the `ops+<token>@` part and the URL token) |
+| `MAILGUN_SIGNING_KEY` | `email_intake.mailgun_signing_key` (only from `.env`) |
 | `VIGYL_STATUS_SLACK_WEBHOOK_URL` | `incidents.status_updates.slack_webhook_url` (only from `.env`; a Slack incoming webhook, `https://hooks.slack.com/...`) |
 | `VIGYL_STATUS_WEBHOOK_URL` | `incidents.status_updates.webhook_url` (only from `.env`; any `https://` URL that takes a JSON POST) |
 | `DISCORD_BOT_TOKEN` | `discord.bot_token` (only from `.env`; a token in the config file is refused) |

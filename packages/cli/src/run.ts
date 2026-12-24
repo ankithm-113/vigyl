@@ -10,6 +10,8 @@ import chalk from 'chalk';
 import {
   type ApiServer,
   ConfigError,
+  EmailIntake,
+  EmailIntakeConfigSchema,
   type DashboardServer,
   DiscordChannel,
   TEAMS_MESSAGES_PATH,
@@ -21,10 +23,15 @@ import {
   TelegramInterface,
   VigylDaemon,
   VigylWebSocketServer,
+  WhatsappChannel,
+  WhatsappConfigSchema,
   WebhookStore,
   type WebhookServer,
+  type RawWebhookRoute,
   billingCredentialSource,
   discordOptionsFromConfig,
+  emailIntakeOptionsFromConfig,
+  investigationRequest,
   listDevices,
   loadOrCreateRelayKey,
   loadOrCreateServerId,
@@ -38,6 +45,7 @@ import {
   startDashboard,
   startWebhookServer,
   teamsOptionsFromConfig,
+  whatsappOptionsFromConfig,
 } from '@vigylx/daemon';
 import { removePidFile, writePidRecord } from './service';
 
@@ -267,6 +275,36 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     approvers: () => bot.approverChatIds().map((owner) => ({ owner })),
     requestApproval: (result, requestedBy) => bot.requestApproval(result, requestedBy),
   });
+  // Month 14: WhatsApp and email intake are routes on the webhook listener;
+  // each verifies its own sender. A bad setting is logged and survived.
+  const rawRoutes: RawWebhookRoute[] = [];
+  let whatsapp: WhatsappChannel | undefined;
+  const whatsappConfig = config.whatsapp ?? WhatsappConfigSchema.parse({});
+  const emailConfig = config.email_intake ?? EmailIntakeConfigSchema.parse({});
+  try {
+    if (whatsappConfig.enabled) {
+      // The daemon's own risk view (Month 14 channels) decides Deny-only for destructive requests.
+      const channel = new WhatsappChannel({
+        ...whatsappOptionsFromConfig(whatsappConfig, daemon, config.channels),
+        approvalRisk: (id) => daemon.approvalRisk(id),
+      });
+      await channel.start();
+      rawRoutes.push(channel.route());
+      daemon.alerts.on((alert) => {
+        void channel.sendAlert(alert.level + ': ' + alert.title + (alert.text === '' ? '' : ' - ' + alert.text));
+      });
+      whatsapp = channel;
+    }
+    if (emailConfig.enabled) {
+      const readOnly = emailConfig.run_requests ? investigationRequest(daemon) : undefined;
+      rawRoutes.push(new EmailIntake(emailIntakeOptionsFromConfig(emailConfig, daemon.incidents, readOnly)).route());
+    }
+  } catch (err) {
+    logger.error('WhatsApp or email intake could not start', { reason: err instanceof Error ? err.message : String(err) });
+  }
+  if (rawRoutes.length > 0 && !config.webhooks.enabled) {
+    console.error(chalk.yellow('⚠ WhatsApp and email intake need webhooks.enabled: they are routes on the webhook listener.'));
+  }
   if (config.webhooks.enabled) {
     webhooks = await startWebhookServer({
       host: config.webhooks.host,
@@ -280,6 +318,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       // Month 12: github/gitlab webhooks feed CI heal (ci_heal.enabled), which asks in the private chats.
       ci: (input) => daemon.handleCiWebhook(input),
       ...(teams === undefined ? {} : { routes: { [TEAMS_MESSAGES_PATH]: teams.handleHttp } }),
+      rawRoutes,
     });
     if (webhooks === undefined) {
       console.error(chalk.yellow(`⚠ Webhook server did not start on ${config.webhooks.host}:${config.webhooks.port} (see the log).`));
@@ -346,6 +385,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         if (dashboard) await dashboard.stop();
         if (slack) await slack.stop();
         if (webhooks) await webhooks.stop();
+        if (whatsapp) await whatsapp.stop();
         if (api) await api.stop();
         await daemon.stop();
       } catch (err) {

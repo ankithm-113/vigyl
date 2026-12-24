@@ -662,6 +662,104 @@ export const DeployWatchConfigSchema = z
 
 export type DeployWatchConfig = z.infer<typeof DeployWatchConfigSchema>;
 
+const E164_NUMBER = new RegExp('^[+][1-9][0-9]{7,14}$');
+
+/**
+ * WhatsApp (Month 14, whatsapp.ts). Off by default; a route on the webhook
+ * listener, so webhooks.enabled must be on too, behind a public HTTPS URL.
+ * WHATSAPP_TOKEN, WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN live in .env
+ * only; copies in the config file are refused. alert_template is an approved
+ * template with one body parameter, used for alerts outside Meta's 24-hour
+ * customer-service window ('' sends none there).
+ */
+export const WhatsappConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    phone_number_id: z.string().default(''),
+    allowed_numbers: z.array(z.string()).default([]),
+    alert_template: z.string().default(''),
+    alert_template_language: z.string().default('en'),
+    max_alerts_per_hour: z.number().int().min(0).max(100).default(10),
+    /** Filled from WHATSAPP_TOKEN; never from the file. */
+    token: z.string().default(''),
+    /** Filled from WHATSAPP_APP_SECRET; never from the file. */
+    app_secret: z.string().default(''),
+    /** Filled from WHATSAPP_VERIFY_TOKEN; never from the file. */
+    verify_token: z.string().default(''),
+  })
+  .strict()
+  .superRefine((whatsapp, ctx) => {
+    const problem = (field: string, message: string): void => {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+    };
+    if (whatsapp.alert_template !== '' && !new RegExp('^[a-z0-9_]{1,512}$').test(whatsapp.alert_template)) {
+      problem('alert_template', 'must be a template name: lower-case letters, digits and _');
+    }
+    if (!new RegExp('^[a-z]{2,3}([_-][A-Za-z0-9]{2,8})?$').test(whatsapp.alert_template_language)) {
+      problem('alert_template_language', 'must be a language code such as en or en_US');
+    }
+    if (!whatsapp.enabled) return;
+    if (!new RegExp('^[0-9]{5,32}$').test(whatsapp.phone_number_id)) {
+      problem('phone_number_id', 'required when whatsapp is enabled: the numeric phone number id from Meta (not the phone number)');
+    }
+    if (whatsapp.allowed_numbers.length === 0) {
+      problem('allowed_numbers', 'whatsapp is enabled but nobody is allowed to use it: add your number as +<country><number>, or set enabled to false');
+    }
+    for (const number of whatsapp.allowed_numbers) {
+      if (!E164_NUMBER.test(number)) problem('allowed_numbers', '"' + number + '" is not an E.164 number (+ and 8 to 15 digits, no spaces)');
+    }
+    if (whatsapp.token === '') problem('token', 'required when whatsapp is enabled: put WHATSAPP_TOKEN in .env');
+    if (whatsapp.app_secret === '') problem('app_secret', 'required when whatsapp is enabled: put WHATSAPP_APP_SECRET in .env');
+    if (whatsapp.verify_token.length < 16) {
+      problem('verify_token', 'required when whatsapp is enabled: put WHATSAPP_VERIFY_TOKEN (16 characters or more) in .env');
+    }
+  });
+
+export type WhatsappConfig = z.infer<typeof WhatsappConfigSchema>;
+
+/**
+ * Email-to-command (Month 14, email-intake.ts). Off by default; a route on
+ * the webhook listener. VIGYL_EMAIL_TOKEN (and MAILGUN_SIGNING_KEY for
+ * Mailgun) live in .env only. An allowed mail opens an incident; with
+ * run_requests on, its subject also runs as a read-only investigation. Email
+ * never runs a write.
+ */
+export const EmailIntakeConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    provider: z.enum(['generic', 'mailgun', 'sendgrid']).default('generic'),
+    /** Addresses, or "@example.com" for a whole domain. */
+    allowed_senders: z.array(z.string()).default([]),
+    run_requests: z.boolean().default(false),
+    /** Filled from VIGYL_EMAIL_TOKEN; never from the file. */
+    token: z.string().default(''),
+    /** Filled from MAILGUN_SIGNING_KEY; never from the file. */
+    mailgun_signing_key: z.string().default(''),
+  })
+  .strict()
+  .superRefine((email, ctx) => {
+    if (!email.enabled) return;
+    const problem = (field: string, message: string): void => {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+    };
+    if (email.allowed_senders.length === 0) {
+      problem('allowed_senders', 'email_intake is enabled but no sender is allowed: add an address or @domain, or set enabled to false');
+    }
+    for (const sender of email.allowed_senders) {
+      const value = sender.trim().toLowerCase();
+      const ok = value.startsWith('@') ? isEmailDomain(value.slice(1)) : isEmailAddress(value);
+      if (!ok) problem('allowed_senders', '"' + sender + '" is not an email address or @domain');
+    }
+    if (!new RegExp('^[A-Za-z0-9_-]{16,256}$').test(email.token)) {
+      problem('token', 'required when email_intake is enabled: put VIGYL_EMAIL_TOKEN in .env (16 or more letters, digits, - or _)');
+    }
+    if (email.provider === 'mailgun' && email.mailgun_signing_key === '') {
+      problem('mailgun_signing_key', 'provider mailgun needs MAILGUN_SIGNING_KEY in .env');
+    }
+  });
+
+export type EmailIntakeConfig = z.infer<typeof EmailIntakeConfigSchema>;
+
 /**
  * One Datadog metric for the app's metrics widget (Month 7). The name and
  * unit are shown on the phone as written here; the query goes to Datadog's
@@ -980,6 +1078,8 @@ export const VigylConfigSchema = z
 
     teams: TeamsConfigSchema.optional(),
 
+    /** Month 14. Optional: a config built by hand (tests, embedders) may lack these. */
+
     /**
      * Incoming webhooks (Month 6): POST /webhook/<id> lets Zapier, n8n or Make
      * run a request. Off by default, a listener of its own (the dashboard stays
@@ -1120,6 +1220,11 @@ export const VigylConfigSchema = z
 
     deploy_watch: DeployWatchConfigSchema.optional(),
 
+    /** Month 14: WhatsApp and email intake, routes on the webhook listener. Optional, read with defaults. */
+    whatsapp: WhatsappConfigSchema.optional(),
+
+    email_intake: EmailIntakeConfigSchema.optional(),
+
     incidents: IncidentsConfigSchema.prefault({}),
     status_page: StatusPageConfigSchema.prefault({}),
 
@@ -1191,6 +1296,11 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'teams.app_id': 'MICROSOFT_APP_ID',
   'teams.app_password': 'MICROSOFT_APP_PASSWORD',
   'escalation.pagerduty.routing_key': 'PAGERDUTY_ROUTING_KEY',
+  'whatsapp.token': 'WHATSAPP_TOKEN',
+  'whatsapp.app_secret': 'WHATSAPP_APP_SECRET',
+  'whatsapp.verify_token': 'WHATSAPP_VERIFY_TOKEN',
+  'email_intake.token': 'VIGYL_EMAIL_TOKEN',
+  'email_intake.mailgun_signing_key': 'MAILGUN_SIGNING_KEY',
   'incidents.status_updates.slack_webhook_url': 'VIGYL_STATUS_SLACK_WEBHOOK_URL',
   'incidents.status_updates.webhook_url': 'VIGYL_STATUS_WEBHOOK_URL',
 };
@@ -1463,6 +1573,27 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   if (routingKey !== undefined && routingKey.trim() !== '') pagerduty['routing_key'] = routingKey.trim();
   if (Object.keys(pagerduty).length > 0) escalation['pagerduty'] = pagerduty;
   if (Object.keys(escalation).length > 0) merged['escalation'] = escalation;
+
+  // WhatsApp and email-intake secrets (Month 14) are .env-only, like the PagerDuty key.
+  const whatsapp = isRecord(base['whatsapp']) ? { ...base['whatsapp'] } : {};
+  const emailIntake = isRecord(base['email_intake']) ? { ...base['email_intake'] } : {};
+  for (const [section, sectionName, field, envName] of [
+    [whatsapp, 'whatsapp', 'token', 'WHATSAPP_TOKEN'],
+    [whatsapp, 'whatsapp', 'app_secret', 'WHATSAPP_APP_SECRET'],
+    [whatsapp, 'whatsapp', 'verify_token', 'WHATSAPP_VERIFY_TOKEN'],
+    [emailIntake, 'email_intake', 'token', 'VIGYL_EMAIL_TOKEN'],
+    [emailIntake, 'email_intake', 'mailgun_signing_key', 'MAILGUN_SIGNING_KEY'],
+  ] as const) {
+    if (field in section) {
+      throw new ConfigError(
+        sectionName + '.' + field + ' must not be in ' + CONFIG_FILENAME + '. Remove it and put the value in .env as ' + envName + '.',
+      );
+    }
+    const value = process.env[envName];
+    if (value !== undefined && value.trim() !== '') section[field] = value.trim();
+  }
+  if (Object.keys(whatsapp).length > 0) merged['whatsapp'] = whatsapp;
+  if (Object.keys(emailIntake).length > 0) merged['email_intake'] = emailIntake;
 
   return merged;
 }

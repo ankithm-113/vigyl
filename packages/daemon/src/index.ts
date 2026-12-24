@@ -706,7 +706,39 @@ export {
   type CiWebhookHandler,
   type CiWebhookInput,
   MAX_CI_WEBHOOK_BODY_BYTES,
+  readWebhookBody,
+  type RawWebhookRoute,
 } from './webhook-server';
+
+export {
+  DESTRUCTIVE_WHATSAPP_NOTICE,
+  WHATSAPP_PATH,
+  WhatsappChannel,
+  formatWhatsappResult,
+  normalizeWhatsappNumber,
+  parseWhatsappWebhook,
+  verifyWhatsappSignature,
+  whatsappApprovalPrompt,
+  whatsappOptionsFromConfig,
+  whatsappOwner,
+  type WhatsappChannelOptions,
+  type WhatsappCommands,
+  type WhatsappIncomingCommand,
+} from './whatsapp';
+
+export {
+  EMAIL_PATH,
+  EmailIntake,
+  emailIntakeOptionsFromConfig,
+  emailOwner,
+  fenceEmail,
+  investigationRequest,
+  parseEmailRequest,
+  verifyMailgunSignature,
+  type EmailIncidentSink,
+  type EmailIntakeOptions,
+  type EmailProvider,
+} from './email-intake';
 
 export {
   CI_FIX_BRANCH_PREFIX,
@@ -1118,3 +1150,10 @@ export {
 } from './status-page';
 export { INCIDENT_HELP, IncidentService, isIncidentCommand, runIncidentCommand, type IncidentServiceOptions } from './incident-service';
 export { IncidentsConfigSchema, StatusPageConfigSchema, type IncidentsConfig, type StatusPageConfig } from './config';
+export {
+  ChannelsConfigSchema,
+  EmailIntakeConfigSchema,
+  WhatsappConfigSchema,
+  type EmailIntakeConfig,
+  type WhatsappConfig,
+} from './config';
