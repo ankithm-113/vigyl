@@ -38,6 +38,10 @@ What works today:
 - **Nine cloud integrations:** GitHub, Firebase, Postgres, Vercel, Railway,
   Supabase, AWS CloudWatch, Datadog and PagerDuty. Write actions need approval.
   Datadog and PagerDuty still need testing with real accounts.
+- **More clouds and observability (Month 12, not yet tested with real accounts):**
+  [Cloudflare](docs/integrations/CLOUDFLARE.md), [DigitalOcean](docs/integrations/DIGITALOCEAN.md),
+  [Hetzner](docs/integrations/HETZNER.md), [Sentry](docs/integrations/SENTRY.md),
+  [New Relic](docs/integrations/NEWRELIC.md) and [Better Stack](docs/integrations/BETTERSTACK.md).
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,

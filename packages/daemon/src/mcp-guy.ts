@@ -105,6 +105,11 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'pd_acknowledge_incident',
   'pd_resolve_incident',
   'pd_create_incident',
+  // Month 12: Cloudflare, DigitalOcean, Hetzner and Sentry writes and destructive tools.
+  'cf_create_dns', 'cf_update_dns', 'cf_purge_cache', 'cf_delete_dns', 'cf_purge_everything',
+  'do_snapshot', 'do_reboot', 'do_power_on', 'do_power_off', 'do_resize',
+  'hz_create_snapshot', 'hz_reboot', 'hz_poweron', 'hz_poweroff', 'hz_rebuild',
+  'sentry_resolve_issue', 'sentry_ignore_issue',
 ]);
 
 export interface ToolGateVerdict {
