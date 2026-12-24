@@ -29,9 +29,9 @@ import {
 import { realCliDeps, INSTALL_HINT } from './cli';
 import { Controller, type Status } from './controller';
 import { deepLinkFromArgv, describeRefusedLink, parseDeepLink, targetPath, type DeepLinkTarget } from './deep-link';
-import { allowedExternalUrl, dashboardOrigin, isAllowedNavigation, maskToken, RELEASES_URL } from './navigation';
+import { allowedExternalUrl, dashboardOrigin, isAllowedNavigation, maskToken, RELEASES_URL, samlIdpOrigin } from './navigation';
 import { loadSettings, saveSettings, settingsPath, type Settings } from './settings';
-import { daemonPidAlive, logsDir, readWorkspace } from './workspace';
+import { CONFIG_FILENAME, daemonPidAlive, logsDir, readWorkspace } from './workspace';
 
 const NL = String.fromCharCode(10);
 const POLL_MS = 10_000;
@@ -46,6 +46,8 @@ let tray: Tray | undefined;
 let win: BrowserWindow | undefined;
 /** The only port the window may visit; set from the workspace before any load. */
 let allowedPort: number | undefined;
+/** The IdP's https origin while the workspace has saml.enabled; the one other place the window may go. */
+let allowedIdpOrigin: string | undefined;
 /** A page to go to once the login redirect lands on /. */
 let pendingPath: string | undefined;
 let lastStatus: Status = { state: 'not-set-up', detail: 'Checking...' };
@@ -67,7 +69,17 @@ function logLine(message: string): void {
 }
 
 function navigationAllowed(url: string): boolean {
-  return allowedPort !== undefined && isAllowedNavigation(url, allowedPort);
+  return allowedPort !== undefined && isAllowedNavigation(url, allowedPort, allowedIdpOrigin);
+}
+
+/** saml.enabled and the IdP origin, read from the workspace's config each time the window opens. */
+function readIdpOrigin(configDir: string): string | undefined {
+  try {
+    const config: unknown = JSON.parse(fs.readFileSync(path.join(configDir, CONFIG_FILENAME), 'utf-8'));
+    return samlIdpOrigin(config, (file) => fs.readFileSync(file, 'utf-8'));
+  } catch {
+    return undefined;
+  }
 }
 
 function openExternal(url: string): void {
@@ -191,6 +203,8 @@ async function openDashboard(target: DeepLinkTarget): Promise<void> {
   }
   if (win === undefined || win.isDestroyed()) win = createWindow();
   allowedPort = login.target.port;
+  allowedIdpOrigin = readIdpOrigin(login.workspace.configDir);
+  if (allowedIdpOrigin !== undefined) logLine('SAML on: the window may also visit ' + allowedIdpOrigin);
   pendingPath = targetPath(target);
   logLine('Opening dashboard: ' + maskToken(login.target.url));
   try {

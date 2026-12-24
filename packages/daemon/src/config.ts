@@ -340,6 +340,103 @@ export const MetricsConfigSchema = z
 
 export type MetricsConfig = z.infer<typeof MetricsConfigSchema>;
 
+/**
+ * Where the dashboard sends someone to sign in with SAML. https, or plain
+ * http only to 127.0.0.1 (a test IdP on this machine). No credentials in it.
+ */
+export function isSamlEntryPoint(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.username !== '' || url.password !== '' || url.hash !== '') return false;
+  if (url.protocol === 'https:') return url.hostname !== '';
+  return url.protocol === 'http:' && url.hostname === '127.0.0.1';
+}
+
+const DOMAIN_LABEL = '[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?';
+const EMAIL_DOMAIN = new RegExp('^' + DOMAIN_LABEL + '([.]' + DOMAIN_LABEL + ')+$');
+
+/** A domain as it appears after the @ of an email address: two labels or more, lower case. */
+export function isEmailDomain(value: string): boolean {
+  return value.length <= 253 && EMAIL_DOMAIN.test(value);
+}
+
+const AbsoluteFileSchema = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((value) => path.isAbsolute(value), 'must be an absolute path (vigyl saml configure writes one)');
+
+/**
+ * SAML sign-in for the local dashboard (Month 8). Enterprise licences only,
+ * off by default. The IdP is described either by its metadata XML
+ * (metadata_file) or by entry_point + issuer + cert_file; the files are read
+ * when the daemon starts. Nothing here is a secret: the IdP certificate is
+ * public, and there is no SP private key (requests are unsigned).
+ */
+export const SamlConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    idp: z
+      .object({
+        entry_point: z
+          .string()
+          .refine(isSamlEntryPoint, 'must be an https URL (plain http only for a test IdP on 127.0.0.1)')
+          .optional(),
+        issuer: z.string().trim().min(1).max(1024).optional(),
+        cert_file: AbsoluteFileSchema.optional(),
+        metadata_file: AbsoluteFileSchema.optional(),
+      })
+      .strict()
+      .prefault({}),
+    allowed_email_domains: z
+      .array(z.string().trim().toLowerCase().refine(isEmailDomain, 'must be a domain such as example.com'))
+      .default([]),
+    /**
+     * true: a visit without a session goes straight to the IdP. The token
+     * login (`vigyl dashboard`, for whoever can read this machine's .vigyl
+     * directory) still works; see docs/SAML.md.
+     */
+    required: z.boolean().default(false),
+    session_hours: z.number().int().min(1).max(24).default(8),
+  })
+  .strict()
+  .superRefine((saml, ctx) => {
+    const idp = saml.idp;
+    const direct = idp.entry_point !== undefined || idp.issuer !== undefined || idp.cert_file !== undefined;
+    if (idp.metadata_file !== undefined && direct) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['idp'],
+        message: 'use either metadata_file or entry_point + issuer + cert_file, not both',
+      });
+    }
+    if (!saml.enabled) return;
+    if (idp.metadata_file === undefined) {
+      for (const key of ['entry_point', 'issuer', 'cert_file'] as const) {
+        if (idp[key] === undefined) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['idp', key],
+            message: 'required while saml is enabled (or give idp.metadata_file instead)',
+          });
+        }
+      }
+    }
+    if (saml.allowed_email_domains.length === 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['allowed_email_domains'],
+        message: 'name at least one email domain while saml is enabled',
+      });
+    }
+  });
+
+export type SamlConfig = z.infer<typeof SamlConfigSchema>;
+
 // Object prefaults are parsed so that omitted sections still receive every field default.
 export const VigylConfigSchema = z
   .object({
@@ -461,6 +558,8 @@ export const VigylConfigSchema = z
     escalation: EscalationConfigSchema.prefault({}),
 
     metrics: MetricsConfigSchema.prefault({}),
+
+    saml: SamlConfigSchema.prefault({}),
 
     mcp_servers: z
       .array(

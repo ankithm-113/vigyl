@@ -22,6 +22,7 @@ import {
   logger,
   redactSecrets,
   selfHealNotice,
+  setupDashboardSaml,
   slackOptionsFromConfig,
   startDashboard,
   startWebhookServer,
@@ -109,6 +110,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),
+        // A SAML user's own history (owner saml:<email>), newest first.
+        commandsFor: (owner, limit) => daemon.commandHistory(owner, limit).map((entry) => ({ owner, entry })),
         devices: () => listDevices(workspaceRoot),
         // The terminal page, only when dashboard.terminal is on: the same entry
         // points Telegram and Slack use, so billing, history and the approval
@@ -123,10 +126,19 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
             }
           : {}),
       },
+      // SAML (Month 8): built when saml.enabled and the IdP files read; the
+      // Enterprise plan is checked on every request, so a lapsed licence turns
+      // it off without a restart. setupDashboardSaml logs why it is off.
+      ...(() => {
+        const saml = setupDashboardSaml(config.saml, () => daemon.billingStatus().plan);
+        return saml === undefined ? {} : { saml };
+      })(),
     });
     if (dashboard === undefined) {
       console.error(chalk.yellow(`⚠ Dashboard did not start on port ${config.dashboard.port} (see the log).`));
     }
+  } else if (config.saml.enabled) {
+    logger.warn('SAML is enabled but the dashboard is off (dashboard.enabled); there is nothing to sign in to');
   }
 
   // Slack (Month 5), beside Telegram. Like the WebSocket, a failure to start

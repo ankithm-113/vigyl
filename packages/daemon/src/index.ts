@@ -54,7 +54,30 @@ export {
   MetricsConfigSchema,
   type MetricQuery,
   type MetricsConfig,
+  SamlConfigSchema,
+  isEmailDomain,
+  isSamlEntryPoint,
+  type SamlConfig,
 } from './config';
+
+export {
+  EMAIL_ATTRIBUTES,
+  EMAIL_NAMEID_FORMAT,
+  SAML_OWNER_PREFIX,
+  SamlConfigError,
+  SamlService,
+  emailFromProfile,
+  normalizeEmail,
+  parseIdpMetadata,
+  pemCertificates,
+  resolveIdp,
+  setupDashboardSaml,
+  spUrls,
+  type DashboardSaml,
+  type ResolvedIdp,
+  type SamlOutcome,
+  type SpUrls,
+} from './saml';
 
 export {
   AlertThrottle,
@@ -94,6 +117,7 @@ export {
   startDashboard,
   type DashboardCommand,
   type DashboardOptions,
+  type DashboardScope,
   type DashboardSource,
   type DashboardTokenFile,
 } from './dashboard';

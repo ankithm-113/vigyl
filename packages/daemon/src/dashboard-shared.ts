@@ -49,6 +49,45 @@ export const TERMINAL_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   ...COMMON_HEADERS,
 };
 
+/**
+ * The same headers for a page shown to a SAML-signed-in user, which carries
+ * one form: Sign out, a POST back to this origin with the session's CSRF
+ * token. The only change is form-action 'self' instead of 'none'; no script
+ * is allowed that was not allowed before. Token-file sessions keep the
+ * headers above byte for byte.
+ */
+export const SIGNED_IN_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  ...SECURITY_HEADERS,
+  'Content-Security-Policy': (SECURITY_HEADERS['Content-Security-Policy'] ?? '').replace(
+    "form-action 'none'",
+    "form-action 'self'",
+  ),
+};
+export const TERMINAL_SIGNED_IN_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  ...TERMINAL_SECURITY_HEADERS,
+  'Content-Security-Policy': (TERMINAL_SECURITY_HEADERS['Content-Security-Policy'] ?? '').replace(
+    "form-action 'none'",
+    "form-action 'self'",
+  ),
+};
+
+/** Who a dashboard page is for, when it is a SAML sign-in. */
+export interface SignedInViewer {
+  email: string;
+  csrfToken: string;
+}
+
+/** "Signed in as <email>" and the Sign out form. Everything in it is escaped. */
+export function signedInBar(viewer: SignedInViewer): string {
+  return (
+    '<form class="who" method="post" action="/logout">' +
+    '<span>Signed in as ' + escapeHtml(viewer.email) + '</span> ' +
+    '<input type="hidden" name="csrf" value="' + escapeHtml(viewer.csrfToken) + '">' +
+    '<button type="submit">Sign out</button>' +
+    '</form>'
+  );
+}
+
 /** Escape text for HTML element and attribute content. Everything dynamic goes through here. */
 export function escapeHtml(value: unknown): string {
   return String(value)

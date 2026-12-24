@@ -71,6 +71,7 @@ function makeConfig(overrides: Partial<VigylConfig> = {}): VigylConfig {
     analyze: { paths: [], watch: { enabled: false, files: [], max_alerts_per_minute: 3 } },
     escalation: { pagerduty: { enabled: false, max_per_hour: 10, routing_key: '' } },
     metrics: { datadog: { enabled: true, cache_seconds: 60, queries: [{ name: 'CPU', query: 'avg:system.cpu.user{*}', unit: '%', lower_is_worse: false }] } },
+    saml: { enabled: false, idp: {}, allowed_email_domains: [], required: false, session_hours: 8 },
     slack: { enabled: false, bot_token: '', app_token: '', allowed_user_ids: [], allowed_channel_ids: [], team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '' },
     hitl: { require_for: ['production', 'delete', 'push'], timeout_seconds: 300 },
     self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
