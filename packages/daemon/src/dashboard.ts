@@ -25,6 +25,10 @@
  * token-file login keeps the owner `dashboard:local` and sees every owner's
  * history, as before.
  *
+ * Team usage (Month 8, Enterprise only): /team shows per-sender counts from
+ * the history, to the token-file session and to SAML users in
+ * saml.admin_emails; everyone else gets 404. See team-usage.ts.
+ *
  * It reads the history and output the daemon already keeps; it stores nothing
  * of its own beyond the token file.
  */
@@ -47,6 +51,13 @@ import {
 } from './dashboard-shared';
 import { TerminalController, originAllowed, type TerminalCommands, type TerminalOptions } from './dashboard-terminal';
 import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
+import {
+  TEAM_USAGE_PATH,
+  TEAM_USAGE_SCAN_LIMIT,
+  renderTeamUsageBody,
+  teamUsageAllowed,
+  type TeamUsageOptions,
+} from './team-usage';
 
 export {
   DASHBOARD_OWNER,
@@ -116,6 +127,8 @@ export interface DashboardOptions {
   terminalOptions?: TerminalOptions;
   /** SAML sign-in (saml.ts setupDashboardSaml). Without it /saml/* answers 404. */
   saml?: DashboardSaml;
+  /** The Team usage page (team-usage.ts). Without it /team answers 404. */
+  teamUsage?: TeamUsageOptions;
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -185,6 +198,10 @@ const STYLE = [
   'pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}',
   '.who{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px;color:#aaa}',
   'button{background:#fff;color:#000;border:1px solid #fff;padding:4px 10px;font:inherit;cursor:pointer}',
+  'table{border-collapse:collapse;margin:0 0 16px;display:block;overflow-x:auto}',
+  'th,td{border-top:1px solid #444;padding:6px 12px 6px 0;text-align:left;vertical-align:top;overflow-wrap:anywhere}',
+  'tfoot th{border-top:2px solid #fff}',
+  'td.na{color:#aaa}',
 ].join('');
 
 function page(title: string, body: string, head = ''): string {
@@ -213,7 +230,12 @@ function visibleCommands(source: DashboardSource, scope: DashboardScope | undefi
   return own.filter((row) => row.owner === scope.owner);
 }
 
-export function renderHistoryPage(source: DashboardSource, terminalLink = false, scope?: DashboardScope): string {
+export function renderHistoryPage(
+  source: DashboardSource,
+  terminalLink = false,
+  scope?: DashboardScope,
+  teamLink = false,
+): string {
   const devices = source.devices?.() ?? [];
   const rows = visibleCommands(source, scope)
     .sort((a, b) => b.entry.at - a.entry.at)
@@ -244,6 +266,7 @@ export function renderHistoryPage(source: DashboardSource, terminalLink = false,
     '<p class="note">Read-only. Newest first, up to ' + HISTORY_LIMIT + '.' +
       (scope === undefined ? '' : ' Only your own requests.') + '</p>',
     terminalLink ? '<p><a href="/terminal">Open the terminal &rarr;</a></p>' : '',
+    teamLink ? '<p><a href="' + TEAM_USAGE_PATH + '">Team usage &rarr;</a></p>' : '',
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
@@ -266,6 +289,14 @@ export function renderCommandPage(source: DashboardSource, commandId: string, sc
     '<pre>' + escapeHtml(output.text) + '</pre>',
   ].join(NL);
   return page('Vigyl output ' + commandId, body);
+}
+
+/** The Team usage page. Only for a session teamUsageAllowed() accepts; the server checks that first. */
+export function renderTeamUsagePage(source: DashboardSource, options: TeamUsageOptions, scope?: DashboardScope): string {
+  const rows = source.recentCommands(TEAM_USAGE_SCAN_LIMIT);
+  const devices = source.devices?.() ?? [];
+  const body = [scope === undefined ? '' : signedInBar(scope.viewer), renderTeamUsageBody(rows, devices, options)].join(NL);
+  return page('Vigyl team usage', body);
 }
 
 function parseCookies(header: string | undefined): Map<string, string> {
@@ -775,6 +806,13 @@ export class DashboardServer {
         return;
       }
       const session = this.session(req);
+      const teamVisible = session !== undefined && teamUsageAllowed(this.options.teamUsage, session);
+      if (url.pathname === TEAM_USAGE_PATH && !teamVisible) {
+        // No session, not Enterprise, or not an admin: the same 404 as a page
+        // that does not exist, so the page's existence is not revealed.
+        this.send(res, 404, 'Not found.');
+        return;
+      }
       if (session === undefined) {
         this.unauthorized(req, res, url);
         return;
@@ -783,7 +821,11 @@ export class DashboardServer {
       const pageHeaders = scope === undefined ? SECURITY_HEADERS : SIGNED_IN_SECURITY_HEADERS;
 
       if (url.pathname === '/') {
-        this.send(res, 200, renderHistoryPage(this.options.source, this.terminal !== undefined, scope), {}, pageHeaders);
+        this.send(res, 200, renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible), {}, pageHeaders);
+        return;
+      }
+      if (url.pathname === TEAM_USAGE_PATH && this.options.teamUsage !== undefined) {
+        this.send(res, 200, renderTeamUsagePage(this.options.source, this.options.teamUsage, scope), {}, pageHeaders);
         return;
       }
       const prefix = '/command/';

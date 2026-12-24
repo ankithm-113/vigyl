@@ -155,6 +155,21 @@ activate`).
 - The machine owner's `vigyl dashboard` link still works, as the owner
   `dashboard:local`, and still sees everyone's history.
 
+### Team usage, for admins
+
+On Enterprise, the dashboard has a **Team usage** page at
+`http://127.0.0.1:8473/team`: for the last 30 days, each sender (this
+machine, each SSO user, team device, Telegram chat, Slack user and webhook)
+with how many requests it sent and how many ran a command, when it was last
+active (server local time), who is on call now and the seats in use. It is
+counted from the daemon's own history on this server, so it shows counts only,
+never a command or its output, and it calls nothing outside the machine.
+Approvals and denials are not in the history, so the page says "not recorded"
+for them rather than guessing. The machine owner's `vigyl dashboard` login
+always sees it; an SSO user sees it only when listed in `saml.admin_emails`
+(`vigyl saml configure ... --admin you@yourcompany.com`, repeatable). Anyone
+else gets the same 404 as a page that does not exist.
+
 ### What `required` does, precisely
 
 `required: false` (default): the sign-in page offers SSO; nothing else

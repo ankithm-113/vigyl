@@ -38,6 +38,8 @@ export interface SamlConfigureFlags {
   certFile?: string;
   /** Repeatable; replaces the allowed domains when given. */
   domain?: string[];
+  /** Repeatable; replaces saml.admin_emails (who may open the Team usage page) when given. */
+  admin?: string[];
   required?: boolean;
   sessionHours?: string;
 }
@@ -111,6 +113,10 @@ export async function samlStatus(options: SamlCommandOptions = {}): Promise<numb
     console.log('IdP: not configured. Run: vigyl saml configure --metadata-file <file> --domain <your-domain>');
   }
   console.log('Allowed email domains: ' + (saml.allowed_email_domains.length === 0 ? '(none)' : saml.allowed_email_domains.join(', ')));
+  console.log(
+    'Team usage admins: ' +
+      (saml.admin_emails.length === 0 ? "(none; only this machine's token login sees /team)" : saml.admin_emails.join(', ')),
+  );
   console.log('Required: ' + (saml.required ? 'yes (visits go straight to the IdP)' : 'no') + '; sessions last ' + saml.session_hours + ' h');
   printSpValues(config.dashboard.port);
   return 0;
@@ -151,6 +157,7 @@ export async function samlConfigure(flags: SamlConfigureFlags, options: SamlComm
     enabled: true,
     idp,
     ...(flags.domain !== undefined && flags.domain.length > 0 ? { allowed_email_domains: flags.domain } : {}),
+    ...(flags.admin !== undefined && flags.admin.length > 0 ? { admin_emails: flags.admin } : {}),
     ...(flags.required === undefined ? {} : { required: flags.required }),
     ...(flags.sessionHours === undefined ? {} : { session_hours: Number(flags.sessionHours) }),
   };
@@ -163,6 +170,9 @@ export async function samlConfigure(flags: SamlConfigureFlags, options: SamlComm
     }
     if (parsed.error.issues.some((issue) => issue.path[0] === 'allowed_email_domains')) {
       console.error(chalk.gray('  Name the domain(s) your team signs in with: --domain example.com'));
+    }
+    if (parsed.error.issues.some((issue) => issue.path[0] === 'admin_emails')) {
+      console.error(chalk.gray('  An admin is the email they sign in with, in an allowed domain: --admin alice@example.com'));
     }
     return 1;
   }
@@ -178,7 +188,14 @@ export async function samlConfigure(flags: SamlConfigureFlags, options: SamlComm
   }
 
   try {
-    writeConfig(configPath, { ...fileConfig, saml: { ...candidate, allowed_email_domains: saml.allowed_email_domains } });
+    writeConfig(configPath, {
+      ...fileConfig,
+      saml: {
+        ...candidate,
+        allowed_email_domains: saml.allowed_email_domains,
+        ...('admin_emails' in candidate ? { admin_emails: saml.admin_emails } : {}),
+      },
+    });
   } catch (err) {
     console.error(chalk.red('Could not write ' + configPath + ': ' + (err instanceof Error ? err.message : String(err))));
     return 1;
@@ -186,6 +203,7 @@ export async function samlConfigure(flags: SamlConfigureFlags, options: SamlComm
   console.log(chalk.green('SAML enabled in ' + configPath + '.'));
   console.log('  IdP: ' + summary);
   console.log('  Allowed email domains: ' + saml.allowed_email_domains.join(', '));
+  if (saml.admin_emails.length > 0) console.log('  Team usage admins: ' + saml.admin_emails.join(', '));
   printSpValues(dashboardPortOf(fileConfig));
   console.log(chalk.gray('  SAML works only with an Enterprise licence (check: vigyl license status).'));
   console.log('Restart the daemon to apply: vigyl stop && vigyl start');

@@ -159,6 +159,28 @@ describe('vigyl saml configure', () => {
     assert.match(printed(), /private key/);
   });
 
+  it('--admin: lower-cased, validated, kept when not given again', async (t) => {
+    const printed = output(t);
+    const cert = path.join(workspace, 'idp.pem');
+    const direct = { entryPoint: 'https://idp.example/sso', issuer: 'x', certFile: cert, domain: ['example.com'] };
+    assert.equal(await samlConfigure({ ...direct, admin: ['Alice@Example.com', 'bob@example.com'] }, { configPath }), 0, printed());
+    assert.deepEqual((read()['saml'] as Record<string, unknown>)['admin_emails'], ['alice@example.com', 'bob@example.com']);
+    assert.match(printed(), /Team usage admins: alice@example[.]com, bob@example[.]com/);
+
+    // Not given: the list stays as it is.
+    assert.equal(await samlConfigure(direct, { configPath }), 0);
+    assert.deepEqual((read()['saml'] as Record<string, unknown>)['admin_emails'], ['alice@example.com', 'bob@example.com']);
+
+    const before = fs.readFileSync(configPath, 'utf-8');
+    for (const admin of [['alice'], ['@example.com'], ['a@b@example.com'], ['alice@other.com']]) {
+      assert.equal(await samlConfigure({ ...direct, admin }, { configPath }), 1, JSON.stringify(admin));
+      assert.equal(fs.readFileSync(configPath, 'utf-8'), before, JSON.stringify(admin));
+    }
+    assert.match(printed(), /saml[.]admin_emails[.]0: .*email address/);
+    assert.match(printed(), /not in allowed_email_domains/);
+    assert.match(printed(), /--admin alice@example[.]com/);
+  });
+
   it('keeps the existing domains when none are given', async (t) => {
     output(t);
     write({ ...BASE(), saml: { allowed_email_domains: ['example.com'], session_hours: 4 } });
@@ -194,11 +216,19 @@ describe('vigyl saml disable and status', () => {
       },
     });
     assert.equal(await samlStatus({ loadConfig: () => config, fetch }), 0);
+    const withAdmins = VigylConfigSchema.parse({
+      ...BASE(),
+      openai: { api_key: 'sk-test' },
+      saml: { allowed_email_domains: ['example.com'], admin_emails: ['admin@example.com'] },
+    });
+    assert.equal(await samlStatus({ loadConfig: () => withAdmins, fetch }), 0);
+    assert.match(printed(), /Team usage admins: admin@example[.]com/);
     const text = printed();
     assert.match(text, /SAML: .*enabled/);
     assert.match(text, /Licence: ENTERPRISE/);
     assert.match(text, /IdP: dev-1[.]okta[.]com/);
     assert.match(text, /Allowed email domains: example[.]com/);
+    assert.match(text, /Team usage admins: [(]none; only this machine/);
     assert.ok(text.includes('http://127.0.0.1:9100/saml/acs'));
     assert.ok(!text.includes(KEY), 'the licence key is never printed');
   });

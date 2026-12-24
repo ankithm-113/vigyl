@@ -362,6 +362,7 @@ saml
   .option('--issuer <id>', "the IdP's entity id (issuer)")
   .option('--cert-file <file>', "the IdP's signing certificate (PEM)")
   .option('--domain <domain>', 'an email domain allowed to sign in (repeat for more)', (value: string, all: string[]) => [...all, value], [] as string[])
+  .option('--admin <email>', 'a SAML user who may open the Team usage page, /team (repeat for more; replaces the list)', (value: string, all: string[]) => [...all, value], [] as string[])
   .option('--required', 'send visits without a session straight to the IdP')
   .option('--no-required', 'offer SSO without forcing it (the default)')
   .option('--session-hours <n>', 'how long a SAML session lasts, 1-24 (default 8)')
@@ -371,6 +372,7 @@ saml
     issuer?: string;
     certFile?: string;
     domain?: string[];
+    admin?: string[];
     required?: boolean;
     sessionHours?: string;
   }) => {
