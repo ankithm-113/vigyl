@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import Stripe from 'stripe';
 import { parseCreditPacks, parseDomains, parseExperts } from './business-config';
 import { loadConfig, type Config } from './config';
-import { creditKey } from './credits';
+import { creditKey, creditTotal } from './credits';
 import { openDatabase } from './db';
 import { createServer } from './index';
 import { deriveKey, deriveOrgKey, hashKey } from './keys';
@@ -587,4 +587,17 @@ test('every part 2 feature is off without its settings', async t => {
     assert.equal((await fetch(h.base + path, { redirect: 'manual' })).status, 404, path);
   }
   assert.equal((await h.json('/checkout/credits', { pack: '500', email: 'a@example.test' })).status, 404);
+});
+
+test('the credit total is never negative, even when refunds took back more than one purchase bought', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'vigyl-credits-total-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const db = openDatabase(join(dir, 'billing.db'));
+  const now = new Date().toISOString();
+  db.prepare('INSERT INTO credit_accounts (id, email, key_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run('acc1', 'buyer@example.test', 'h1', now, now);
+  // 500 bought, then a refund on a pack whose credits were already used took back 700.
+  db.prepare('INSERT INTO credit_purchases (session_id, account_id, pack, credits, amount, currency, applied, purchased_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+    .run('s1', 'acc1', '500', 500, 1000, 'usd', 700, now);
+  assert.equal(creditTotal(db, 'acc1'), 0);
+  db.close();
 });
