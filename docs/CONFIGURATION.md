@@ -415,6 +415,9 @@ incident whose service is not listed there is left off.
 | `PAGERDUTY_ROUTING_KEY` | `escalation.pagerduty.routing_key` (only from `.env`; a key in the config file is refused) |
 | `VIGYL_STATUS_SLACK_WEBHOOK_URL` | `incidents.status_updates.slack_webhook_url` (only from `.env`; a Slack incoming webhook, `https://hooks.slack.com/...`) |
 | `VIGYL_STATUS_WEBHOOK_URL` | `incidents.status_updates.webhook_url` (only from `.env`; any `https://` URL that takes a JSON POST) |
+| `DISCORD_BOT_TOKEN` | `discord.bot_token` (only from `.env`; a token in the config file is refused) |
+| `MICROSOFT_APP_ID` | `teams.app_id` (only from `.env`) |
+| `MICROSOFT_APP_PASSWORD` | `teams.app_password` (only from `.env`; a password in the config file is refused) |
 | `VIGYL_CONFIG` | path to the config file itself |
 | `VIGYL_SHELL` | shell used to run commands |
 
@@ -787,6 +790,56 @@ Datadog API call per refresh.
 **`hitl.require_for`** is matched against the command, the action and the target
 together. Keep it broad; a false approval prompt costs a button press, a missed
 one costs a production deploy.
+
+## Chat channels: Discord and Teams
+
+Month 14 adds Discord and Microsoft Teams beside Telegram and Slack. Both are
+off by default; setup is in [DISCORD.md](DISCORD.md) and [TEAMS.md](TEAMS.md).
+
+```jsonc
+{
+  "channels": {
+    // Enterprise policy. Off: a chat channel may approve only write-risk
+    // requests, and a destructive one must be approved in the Vigyl app.
+    "chat_destructive_approval": false
+  },
+  "discord": {
+    "enabled": false,
+    "application_id": "",          // the Discord application id (digits)
+    "guild_id": "",                // register /vigyl in one server only ('' = global)
+    "allowed_user_ids": [],        // Discord user ids; everyone else gets an ephemeral refusal
+    "allowed_channel_ids": []      // empty = any channel the bot can see
+    // bot_token comes from .env: DISCORD_BOT_TOKEN
+  },
+  "teams": {
+    "enabled": false,
+    "tenant_id": "",               // pin one Entra tenant ('' = any)
+    "allowed_aad_object_ids": []   // Entra object ids of the people who may command
+    // app_id and app_password come from .env: MICROSOFT_APP_ID, MICROSOFT_APP_PASSWORD
+  }
+}
+```
+
+- **Who approves.** Approvals from either channel are owned by the person who
+  asked (`discord:<user id>`, `teams:<aad object id>`); only they can press
+  Approve or Deny, and the daemon's approval store checks that owner again,
+  with the expiry and single use. Neither channel approves anything itself:
+  every press goes to the daemon's approve or deny.
+- **The chat approval rule.** Chat apps have no biometric check, so Discord,
+  Teams (and, once ported onto the channel interface, Slack) may approve only
+  `write`-risk requests. A destructive request shows Deny only, and a forged
+  Approve press is refused with "approve it in the Vigyl app". The risk is read
+  from the pending approval itself: a tool by its annotations, whether it is a
+  known tool, whether it is an untrusted plugin and its name; a command by the
+  model's `isDestructive`, its action and its text. Anything unclear counts as
+  destructive.
+- **`channels.chat_destructive_approval`** lifts that rule for chat channels. It
+  is meant for an Enterprise that has decided chat identity is enough; leave it
+  off otherwise.
+- **Teams needs `webhooks.enabled`**: its endpoint is `POST /teams/messages` on
+  the webhook listener, behind a public HTTPS URL (the relay or a tunnel).
+  Discord needs no inbound port: it connects out to Discord's Gateway.
+- Telegram is unchanged: it can still approve destructive requests.
 
 ## Cloud MCP servers
 

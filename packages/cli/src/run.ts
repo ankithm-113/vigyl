@@ -11,6 +11,9 @@ import {
   type ApiServer,
   ConfigError,
   type DashboardServer,
+  DiscordChannel,
+  TEAMS_MESSAGES_PATH,
+  TeamsChannel,
   OnCallStore,
   RelayClient,
   SlackInterface,
@@ -21,6 +24,7 @@ import {
   WebhookStore,
   type WebhookServer,
   billingCredentialSource,
+  discordOptionsFromConfig,
   listDevices,
   loadOrCreateRelayKey,
   loadOrCreateServerId,
@@ -33,6 +37,7 @@ import {
   startApiServer,
   startDashboard,
   startWebhookServer,
+  teamsOptionsFromConfig,
 } from '@vigylx/daemon';
 import { removePidFile, writePidRecord } from './service';
 
@@ -237,6 +242,23 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     }
   }
 
+  // Discord and Teams (Month 14), off unless enabled. The daemon's channel
+  // registry starts them (a failure is logged and survived) and stops them.
+  if (config.discord?.enabled === true) {
+    // Not awaited: the Gateway may take up to 30 s to be ready, and the rest of startup need not wait.
+    void daemon.channels
+      .register(new DiscordChannel(discordOptionsFromConfig(config.discord), daemon.channels.decider))
+      .catch((err: unknown) => logger.error('Discord could not be registered', { reason: redactSecrets(String(err)) }));
+  }
+  let teams: TeamsChannel | undefined;
+  if (config.teams?.enabled === true) {
+    teams = new TeamsChannel(teamsOptionsFromConfig(config.teams), daemon.channels.decider);
+    await daemon.channels.register(teams);
+    if (!config.webhooks.enabled) {
+      logger.warn('teams is enabled but webhooks.enabled is off: nothing receives POST ' + TEAMS_MESSAGES_PATH);
+    }
+  }
+
   // Incoming webhooks (Month 6): off unless webhooks.enabled. The same entry
   // points as the dashboard terminal, so the approval store, billing and
   // history apply; a failure to bind is logged and survived.
@@ -257,6 +279,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       },
       // Month 12: github/gitlab webhooks feed CI heal (ci_heal.enabled), which asks in the private chats.
       ci: (input) => daemon.handleCiWebhook(input),
+      ...(teams === undefined ? {} : { routes: { [TEAMS_MESSAGES_PATH]: teams.handleHttp } }),
     });
     if (webhooks === undefined) {
       console.error(chalk.yellow(`⚠ Webhook server did not start on ${config.webhooks.host}:${config.webhooks.port} (see the log).`));

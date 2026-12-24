@@ -36,6 +36,9 @@ import {
   type McpToolCall,
 } from './mcp-guy';
 import { Executor, resolveShell } from './executor';
+import { ChannelRegistry } from './channels/registry';
+import { commandRisk, toolRisk } from './channels/policy';
+import type { ApprovalRisk } from './channels/types';
 
 import { SecurityError, SecurityLayer } from './security';
 import { HealthMonitor, type HealthAlert, type HealthMetrics } from './health';
@@ -384,6 +387,11 @@ export class VigylDaemon {
   private readonly proposalListeners: Array<(proposal: DaemonProposal) => void> = [];
   /** Incidents, timelines, postmortems, memory, updates and the status page (Month 13). */
   readonly incidents: IncidentService;
+  /**
+   * Chat channels (Month 14: Discord, Teams): started by start(), stopped
+   * first by stop(). Their approvals go through daemon.approve/deny.
+   */
+  readonly channels: ChannelRegistry;
 
   private running = false;
   private startedAt: number | undefined;
@@ -426,6 +434,10 @@ export class VigylDaemon {
     this.executor = parts.executor ?? new Executor(config);
     this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config));
     this.selfHeal = new SelfHealingLoop(this.executor, this.supervisor, config);
+    // A config built by hand (tests, embedders) may lack the section.
+    this.channels = new ChannelRegistry(this, {
+      chatDestructiveApproval: config.channels?.chat_destructive_approval === true,
+    });
     this.approvals = new ApprovalStore(config.hitl.timeout_seconds);
     this.toolApprovals = new ApprovalStore<McpToolCall>(
       config.hitl.timeout_seconds,
@@ -589,6 +601,8 @@ export class VigylDaemon {
     await this.mcp.init();
     this.deployWatch.start();
     this.startK8sMonitor();
+    // Last: a channel may send a command as soon as it is up.
+    await this.channels.startAll();
     logger.info('Vigyl daemon started', {
       version: DAEMON_VERSION,
       workspace: this.security.workspaceRoot,
@@ -604,6 +618,8 @@ export class VigylDaemon {
 
   async stop(): Promise<void> {
     if (!this.running) return;
+    // First: no new commands or approvals may arrive while the rest stops.
+    await this.channels.stopAll();
     this.executor.kill();
     // Before anything else: an interval that outlives stop() keeps the libuv
     // loop alive and the process never exits.
@@ -1279,6 +1295,20 @@ export class VigylDaemon {
   /** A CI heal line for the app's alert list. */
   private reportCi(text: string): void {
     this.alerts.publish({ source: 'escalation', level: 'info', title: 'CI heal', text });
+  }
+
+  /**
+   * The risk of a pending approval, from its own subject, for the chat
+   * approval rule (channels/policy.ts): a tool call by its annotations and
+   * name, a command by the Supervisor's flags and its text. Undefined when
+   * nothing with this id is pending (callers treat that as destructive).
+   */
+  approvalRisk(approvalId: string): ApprovalRisk | undefined {
+    const tool = this.toolApprovals.peek(approvalId);
+    if (tool !== undefined) return toolRisk(this.mcp.findTool(tool.subject.tool), tool.subject);
+    const command = this.approvals.peek(approvalId);
+    if (command !== undefined) return commandRisk(command.subject);
+    return undefined;
   }
 
   /** Inspect a pending approval without consuming it. */

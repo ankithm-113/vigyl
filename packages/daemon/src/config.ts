@@ -230,6 +230,97 @@ export const SlackConfigSchema = z
 
 export type SlackConfig = z.infer<typeof SlackConfigSchema>;
 
+/** A Discord snowflake id (users, channels, servers, applications). */
+const DISCORD_SNOWFLAKE = new RegExp('^[0-9]{15,21}$');
+/** A Microsoft Entra (AAD) object id or tenant id: a GUID. */
+const AAD_GUID = new RegExp('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
+
+/**
+ * Chat channels (Month 14). A channel without a biometric check (Discord,
+ * Teams, Slack) may approve only write-risk requests; destructive ones go to
+ * the Vigyl app. chat_destructive_approval lifts that for chat, as an
+ * explicit Enterprise policy. Off by default.
+ */
+export const ChannelsConfigSchema = z
+  .object({
+    chat_destructive_approval: z.boolean().default(false),
+  })
+  .strict();
+
+/**
+ * Discord (Month 14). Off by default. The bot token is a secret and lives in
+ * .env as DISCORD_BOT_TOKEN only; a copy in the config file is refused.
+ */
+export const DiscordConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    /** Filled from DISCORD_BOT_TOKEN; never from the file. */
+    bot_token: z.string().default(''),
+    application_id: z.string().default(''),
+    /** Register /vigyl in this server only (instant). '' registers it globally. */
+    guild_id: z.string().default(''),
+    allowed_user_ids: z.array(z.string()).default([]),
+    /** When non-empty, commands are accepted only in these channels. */
+    allowed_channel_ids: z.array(z.string()).default([]),
+  })
+  .strict()
+  .superRefine((discord, ctx) => {
+    if (!discord.enabled) return;
+    const problem = (field: string, message: string): void => {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+    };
+    if (discord.bot_token === '') problem('bot_token', 'required when discord is enabled: put DISCORD_BOT_TOKEN in .env');
+    if (!DISCORD_SNOWFLAKE.test(discord.application_id)) problem('application_id', 'must be the Discord application id (digits)');
+    if (discord.guild_id !== '' && !DISCORD_SNOWFLAKE.test(discord.guild_id)) problem('guild_id', 'must be a Discord server id (digits)');
+    if (discord.allowed_user_ids.length === 0) {
+      problem('allowed_user_ids', 'discord is enabled but nobody is allowed to use it: add your Discord user id, or set enabled to false');
+    }
+    for (const id of discord.allowed_user_ids) {
+      if (!DISCORD_SNOWFLAKE.test(id)) problem('allowed_user_ids', '"' + id + '" is not a Discord user id (digits)');
+    }
+    for (const id of discord.allowed_channel_ids) {
+      if (!DISCORD_SNOWFLAKE.test(id)) problem('allowed_channel_ids', '"' + id + '" is not a Discord channel id (digits)');
+    }
+  });
+
+export type DiscordConfig = z.infer<typeof DiscordConfigSchema>;
+
+/**
+ * Microsoft Teams (Month 14). Off by default; a route on the webhook
+ * listener (POST /teams/messages), so webhooks.enabled must be on too, behind
+ * a public HTTPS URL. MICROSOFT_APP_ID and MICROSOFT_APP_PASSWORD live in
+ * .env only; copies in the config file are refused.
+ */
+export const TeamsConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    /** Filled from MICROSOFT_APP_ID; never from the file. */
+    app_id: z.string().default(''),
+    /** Filled from MICROSOFT_APP_PASSWORD; never from the file. */
+    app_password: z.string().default(''),
+    /** The Entra tenant to accept; '' accepts any (a multi-tenant bot). */
+    tenant_id: z.string().default(''),
+    allowed_aad_object_ids: z.array(z.string()).default([]),
+  })
+  .strict()
+  .superRefine((teams, ctx) => {
+    if (!teams.enabled) return;
+    const problem = (field: string, message: string): void => {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: [field], message });
+    };
+    if (teams.app_id === '') problem('app_id', 'required when teams is enabled: put MICROSOFT_APP_ID in .env');
+    if (teams.app_password === '') problem('app_password', 'required when teams is enabled: put MICROSOFT_APP_PASSWORD in .env');
+    if (teams.tenant_id !== '' && !AAD_GUID.test(teams.tenant_id)) problem('tenant_id', 'must be an Entra tenant id (a GUID)');
+    if (teams.allowed_aad_object_ids.length === 0) {
+      problem('allowed_aad_object_ids', 'teams is enabled but nobody is allowed to use it: add your Entra object id, or set enabled to false');
+    }
+    for (const id of teams.allowed_aad_object_ids) {
+      if (!AAD_GUID.test(id)) problem('allowed_aad_object_ids', '"' + id + '" is not an Entra object id (a GUID)');
+    }
+  });
+
+export type TeamsConfig = z.infer<typeof TeamsConfigSchema>;
+
 /** An absolute path, as the analyze section requires: relative ones would depend on the cwd. */
 const AbsolutePathSchema = z
   .string()
@@ -878,6 +969,13 @@ export const VigylConfigSchema = z
 
     slack: SlackConfigSchema.prefault({}),
 
+    /** Month 14. Optional: a config built by hand (tests, embedders) may lack these. */
+    channels: ChannelsConfigSchema.optional(),
+
+    discord: DiscordConfigSchema.optional(),
+
+    teams: TeamsConfigSchema.optional(),
+
     /**
      * Incoming webhooks (Month 6): POST /webhook/<id> lets Zapier, n8n or Make
      * run a request. Off by default, a listener of its own (the dashboard stays
@@ -1070,6 +1168,9 @@ const ENV_HINTS: Readonly<Record<string, string>> = {
   'slack.allowed_user_ids': 'VIGYL_SLACK_ALLOWED_USER_IDS',
   'slack.allowed_channel_ids': 'VIGYL_SLACK_ALLOWED_CHANNEL_IDS',
   'slack.team_id': 'VIGYL_SLACK_TEAM_ID',
+  'discord.bot_token': 'DISCORD_BOT_TOKEN',
+  'teams.app_id': 'MICROSOFT_APP_ID',
+  'teams.app_password': 'MICROSOFT_APP_PASSWORD',
   'escalation.pagerduty.routing_key': 'PAGERDUTY_ROUTING_KEY',
   'incidents.status_updates.slack_webhook_url': 'VIGYL_STATUS_SLACK_WEBHOOK_URL',
   'incidents.status_updates.webhook_url': 'VIGYL_STATUS_WEBHOOK_URL',
@@ -1190,6 +1291,24 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   const dashboard = isRecord(base['dashboard']) ? { ...base['dashboard'] } : {};
   const slack = isRecord(base['slack']) ? { ...base['slack'] } : {};
   const webhooks = isRecord(base['webhooks']) ? { ...base['webhooks'] } : {};
+  const discord = isRecord(base['discord']) ? { ...base['discord'] } : {};
+  const teams = isRecord(base['teams']) ? { ...base['teams'] } : {};
+
+  // Chat bot credentials (Month 14) are .env-only, like the PagerDuty key.
+  for (const [section, field, envName] of [
+    [discord, 'bot_token', 'DISCORD_BOT_TOKEN'],
+    [teams, 'app_id', 'MICROSOFT_APP_ID'],
+    [teams, 'app_password', 'MICROSOFT_APP_PASSWORD'],
+  ] as const) {
+    if (field in section) {
+      throw new ConfigError(
+        (section === discord ? 'discord.' : 'teams.') + field + ' must not be in ' + CONFIG_FILENAME + '. ' +
+          'Remove it and put the value in .env as ' + envName + '.',
+      );
+    }
+    const value = process.env[envName];
+    if (value !== undefined && value.trim() !== '') section[field] = value.trim();
+  }
   const escalation = isRecord(base['escalation']) ? { ...base['escalation'] } : {};
   const pagerduty = isRecord(escalation['pagerduty']) ? { ...escalation['pagerduty'] } : {};
 
@@ -1318,6 +1437,8 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   if (Object.keys(dashboard).length > 0) merged['dashboard'] = dashboard;
   if (Object.keys(slack).length > 0) merged['slack'] = slack;
   if (Object.keys(webhooks).length > 0) merged['webhooks'] = webhooks;
+  if (Object.keys(discord).length > 0) merged['discord'] = discord;
+  if (Object.keys(teams).length > 0) merged['teams'] = teams;
 
   const routingKey = process.env['PAGERDUTY_ROUTING_KEY'];
   if (routingKey !== undefined && routingKey.trim() !== '') pagerduty['routing_key'] = routingKey.trim();

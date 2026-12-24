@@ -299,6 +299,48 @@ export {
   type SlackWebClientLike,
 } from './slack';
 
+// Month 14: the Channel interface, Discord and Teams.
+export {
+  ApprovalDecider,
+  DESTRUCTIVE_CHAT_REFUSAL,
+  chatMayApprove,
+  commandRisk,
+  toolRisk,
+  type Decision,
+  type DecisionInput,
+} from './channels/policy';
+export { ChannelRegistry, type ChannelRegistryOptions } from './channels/registry';
+export { SlackChannel } from './channels/slack-adapter';
+export {
+  DISCORD_API_BASE,
+  DISCORD_GATEWAY_URL,
+  DiscordChannel,
+  discordOptionsFromConfig,
+  discordOwnerKey,
+  type DiscordChannelOptions,
+  type DiscordDeps,
+  type FetchLike,
+} from './channels/discord';
+export {
+  TEAMS_MESSAGES_PATH,
+  TeamsChannel,
+  teamsOptionsFromConfig,
+  teamsOwnerKey,
+  type TeamsChannelOptions,
+  type TeamsDeps,
+} from './channels/teams';
+export { BotFrameworkKeys, BotTokenClient, verifyBotFrameworkJwt, type JwtFailure } from './channels/teams-auth';
+export type {
+  ApprovalRequest,
+  ApprovalRisk,
+  Channel,
+  ChannelCapabilities,
+  ChannelDaemon,
+  IncomingCommand,
+  Result as ChannelResult,
+  Target as ChannelTarget,
+} from './channels/types';
+
 export {
   API_OWNER_PREFIX,
   ApprovalStore,

@@ -95,7 +95,28 @@ export interface WebhookServerOptions {
   now?: () => number;
   /** Takes verified github/gitlab events (Month 12). Without it they are acknowledged and ignored. */
   ci?: CiWebhookHandler;
+  /**
+   * Extra POST routes by exact path (Month 14: /teams/messages). Each does its
+   * own authentication; none is added unless its feature is enabled.
+   */
+  routes?: Readonly<Record<string, WebhookRoute>>;
 }
+
+/** What an extra route receives, and what it answers. */
+export interface WebhookRouteRequest {
+  headers: http.IncomingHttpHeaders;
+  body: Buffer;
+}
+
+export interface WebhookRouteResponse {
+  status: number;
+  body?: unknown;
+}
+
+export type WebhookRoute = (request: WebhookRouteRequest) => Promise<WebhookRouteResponse>;
+
+/** Body cap for extra routes: Bot Framework activities are larger than a webhook call. */
+export const MAX_ROUTE_BODY_BYTES = 256 * 1024;
 
 export const DEFAULT_WEBHOOK_PORT = 8474;
 export const WEBHOOK_PATH_PREFIX = '/webhook/';
@@ -330,6 +351,15 @@ export class WebhookServer {
       this.send(res, 400, { error: 'bad_request', message: 'Bad request.' });
       return;
     }
+    const routes = this.options.routes;
+    if (routes !== undefined && Object.prototype.hasOwnProperty.call(routes, pathname)) {
+      const route = routes[pathname] as WebhookRoute;
+      void this.extraRoute(req, res, route).catch((err: unknown) => {
+        logger.warn('Webhook route failed', { path: pathname, reason: err instanceof Error ? err.message : String(err) });
+        this.send(res, 500, { error: 'internal', message: 'Internal error.' });
+      });
+      return;
+    }
     const match = ID_SEGMENT.exec(pathname);
     if (match === null || match[1] === undefined) {
       req.resume();
@@ -346,6 +376,34 @@ export class WebhookServer {
       logger.warn('Webhook request failed', { reason: err instanceof Error ? err.message : String(err) });
       this.send(res, 500, { error: 'internal', message: 'Internal error.' });
     });
+  }
+
+  /** An extra route: POST, JSON, its own body cap; the route authenticates. */
+  private async extraRoute(req: http.IncomingMessage, res: http.ServerResponse, route: WebhookRoute): Promise<void> {
+    if (req.method !== 'POST') {
+      req.resume();
+      this.send(res, 405, { error: 'method', message: 'Method not allowed.' }, { Allow: 'POST' });
+      return;
+    }
+    if (!isJsonContentType(headerValue(req.headers['content-type']))) {
+      req.resume();
+      this.send(res, 415, { error: 'content_type', message: 'Send application/json.' });
+      return;
+    }
+    const body = await readBody(req, MAX_ROUTE_BODY_BYTES);
+    if (!body.ok) {
+      this.send(res, body.status, { error: 'body', message: body.message }, { Connection: 'close' });
+      return;
+    }
+    const answer = await route({ headers: req.headers, body: body.body });
+    if (answer.body === undefined) {
+      if (!res.headersSent) {
+        res.writeHead(answer.status, { 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        res.end();
+      }
+      return;
+    }
+    this.send(res, answer.status, answer.body);
   }
 
   /**
