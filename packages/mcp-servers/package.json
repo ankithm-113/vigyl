@@ -14,7 +14,13 @@
     "vigyl-mcp-supabase": "dist/supabase/index.js",
     "vigyl-mcp-aws": "dist/aws/index.js",
     "vigyl-mcp-datadog": "dist/datadog/index.js",
-    "vigyl-mcp-pagerduty": "dist/pagerduty/index.js"
+    "vigyl-mcp-pagerduty": "dist/pagerduty/index.js",
+    "vigyl-mcp-cloudflare": "dist/cloudflare/index.js",
+    "vigyl-mcp-digitalocean": "dist/digitalocean/index.js",
+    "vigyl-mcp-hetzner": "dist/hetzner/index.js",
+    "vigyl-mcp-sentry": "dist/sentry/index.js",
+    "vigyl-mcp-newrelic": "dist/newrelic/index.js",
+    "vigyl-mcp-betterstack": "dist/betterstack/index.js"
   },
   "files": [
     "dist",
