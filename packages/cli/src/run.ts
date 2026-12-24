@@ -59,6 +59,12 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
 
   await daemon.start();
   await bot.start();
+  // Month 11: a deploy regression's rollback or a Kubernetes incident's playbook
+  // goes to the owner's private chats as an approval with buttons. Nothing runs
+  // until one of them presses Approve.
+  daemon.onProposal((proposal) => {
+    if (proposal.approval !== undefined) void bot.requestApproval(proposal.approval, proposal.title).catch(() => undefined);
+  });
   // bot.start() resolved, so Telegram is polling; if it stops, this process exits.
   const telegramRunning = true;
 
@@ -215,6 +221,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         // PagerDuty escalations (Month 7, escalation.pagerduty): the same line, here too.
         daemon.onEscalation((summary) => {
           void candidate.notify(':rotating_light: ' + summary).catch(() => undefined);
+        });
+        // Month 11 proposals (deploy regressions, Kubernetes incidents): the text; approving is in Telegram.
+        daemon.onProposal((proposal) => {
+          void candidate.notify(':rotating_light: ' + proposal.title + ': ' + proposal.text).catch(() => undefined);
         });
       }
     } catch (err) {

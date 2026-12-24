@@ -47,7 +47,7 @@ import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopRea
 import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
-import { MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
+import { DeployWatchConfigSchema, KubernetesConfigSchema, MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
 import { BillingManager } from './billing';
 import { loadOrCreateServerId, type DaemonServerFacts } from './server-identity';
 import { PagerDutyEscalation, escalationSummary, type EscalationOutcome, type GiveUpEvent } from './pagerduty-escalation';
@@ -67,6 +67,17 @@ import { AlertFeed, escalationAlertInput, healthAlertInput, logAlertInput } from
 import { MetricsService, type MetricsOutcome } from './metrics';
 import { handleAgentRequest, parseAgentCommand, type AgentRequest } from './custom-agents';
 import { audit, auditApproval, auditCommandResult, auditDaemonStarted } from './audit-log';
+import { PlaybookRunner, parseK8sCommand, type K8sCommand } from './k8s-playbooks';
+import {
+  DEPLOY_TOOLS,
+  DeployWatch,
+  isDeployCommand,
+  mcpErrorRateSource,
+  planRollback,
+  type HealthSource,
+  type RegressionNotice,
+} from './deploy-watch';
+import { probeServices } from './health';
 
 export const DAEMON_VERSION = '1.0.0';
 
@@ -281,6 +292,18 @@ export interface SelfHealEvent {
   patchedFiles: string[];
 }
 
+/**
+ * Something the daemon noticed on its own and wants a person to decide
+ * (Month 11): a deploy regression with a rollback to approve, or a Kubernetes
+ * incident whose playbook may be started. `approval`, when present, is a
+ * pending tool approval: the usual approve/deny path decides it.
+ */
+export interface DaemonProposal {
+  title: string;
+  text: string;
+  approval?: ApprovalRequiredResult;
+}
+
 export class VigylDaemon {
   private readonly config: VigylConfig;
   private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
@@ -334,6 +357,12 @@ export class VigylDaemon {
   private readonly logWatcher: LogWatcher | undefined;
   /** The app's Datadog metrics widget (Month 7). */
   private readonly metricsService: MetricsService;
+  /** Kubernetes playbooks (Month 11): every write goes to toolApprovals. */
+  private readonly playbooks: PlaybookRunner;
+  /** Deploy watch (Month 11): proposes rollbacks, never runs one. */
+  private readonly deployWatch: DeployWatch;
+  private k8sTimer: NodeJS.Timeout | undefined;
+  private readonly proposalListeners: Array<(proposal: DaemonProposal) => void> = [];
 
   private running = false;
   private startedAt: number | undefined;
@@ -437,6 +466,42 @@ export class VigylDaemon {
             notify: (alerts) => this.deliverLogAlerts(alerts),
           })
         : undefined;
+
+    // Month 11. Both read only through the gate and ask through toolApprovals.
+    const kube = (config.kubernetes ?? KubernetesConfigSchema.parse({})).playbooks;
+    const hubForPlaybooks = {
+      findTool: (name: string) => this.mcp.findTool(name),
+      callTool: async (call: McpToolCall) => {
+        const result = await this.runTool(call);
+        return { text: result.text, isError: result.isError };
+      },
+    };
+    this.playbooks = new PlaybookRunner({
+      hub: hubForPlaybooks,
+      triggers: config.hitl.require_for,
+      memoryIncreasePercent: kube.memory_increase_percent,
+      requestApproval: (call, reasons, options) => this.requestToolApproval(call, reasons, options.owner, options.delegates),
+      onStopped: (report) => this.emitProposal({ title: 'Kubernetes playbook stopped', text: report }),
+    });
+    const deployWatch = config.deploy_watch ?? DeployWatchConfigSchema.parse({});
+    const sources: HealthSource[] = [];
+    if (config.monitor.services.length > 0) {
+      sources.push(async () => ({ probes: await probeServices(config.monitor.services) }));
+    }
+    if (deployWatch.error_rate !== undefined) {
+      const setting = deployWatch.error_rate;
+      // Resolved per reading: the MCP servers connect after construction.
+      sources.push(async () => (await mcpErrorRateSource(hubForPlaybooks, setting, config.hitl.require_for)?.()) ?? {});
+    }
+    this.deployWatch = new DeployWatch({
+      enabled: deployWatch.enabled,
+      minutes: deployWatch.minutes,
+      ratio: deployWatch.ratio,
+      intervalSeconds: deployWatch.interval_seconds,
+      sources,
+      planRollback: (deploy, lastGood) => planRollback(deploy, lastGood, hubForPlaybooks, config.hitl.require_for),
+      notify: (notice) => this.deliverRegression(notice),
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -461,6 +526,8 @@ export class VigylDaemon {
     // Connecting is best-effort: a missing Firebase key must not stop the
     // daemon, it just means those tools are not offered.
     await this.mcp.init();
+    this.deployWatch.start();
+    this.startK8sMonitor();
     logger.info('Vigyl daemon started', {
       version: DAEMON_VERSION,
       workspace: this.security.workspaceRoot,
@@ -481,6 +548,10 @@ export class VigylDaemon {
     // loop alive and the process never exits.
     this.monitor.stop();
     this.logWatcher?.stop();
+    this.deployWatch.stop();
+    if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
+    this.k8sTimer = undefined;
+    this.playbooks.clear();
     const dropped = this.approvals.clear() + this.toolApprovals.clear();
     await this.mcp.close();
     this.sessions.clearAll();
@@ -578,6 +649,10 @@ export class VigylDaemon {
     // Month 9: a custom agent runs only when called by name, never on a keyword.
     const agentRequest = parseAgentCommand(userMessage);
     if (agentRequest !== undefined) return this.runCustomAgent(agentRequest, userMessage, onProgress, options);
+
+    // Month 11: "/k8s heal <namespace> [deployment]" runs a playbook; its writes ask.
+    const k8s = parseK8sCommand(userMessage);
+    if (k8s !== undefined) return this.runK8sCommand(k8s, userMessage, onProgress, options);
 
     // Charge only accepted new requests, before either the tool router or
     // supervisor can call a model. Approval callbacks do not pass this gate.
@@ -741,6 +816,122 @@ export class VigylDaemon {
     return result;
   }
 
+  /** "/k8s heal" (Month 11). Charged once; a malformed one is refused and not charged. */
+  private async runK8sCommand(
+    command: K8sCommand,
+    userMessage: string,
+    onProgress: ProgressReporter,
+    options: HandleOptions,
+  ): Promise<CommandResult> {
+    if (command.action === 'usage') return { status: 'rejected', reason: command.message };
+    this.billing.recordCommand();
+    const result = await this.playbooks.heal(command.namespace, command.deployment, {
+      ...(options.owner === undefined ? {} : { owner: options.owner }),
+      ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
+      onProgress,
+    });
+    if (result.status !== 'approval_required') this.remember(options.owner, userMessage, result);
+    return result;
+  }
+
+  /** A tool approval in toolApprovals, counted and audited like a routed call's. */
+  private requestToolApproval(
+    call: McpToolCall,
+    reasons: string[],
+    owner: ApprovalOwner | undefined,
+    delegates: readonly ApprovalDelegate[] = [],
+  ): ApprovalRequiredResult {
+    this.counts.approvalsRequested += 1;
+    const approval = this.toolApprovals.create(call, reasons, owner, delegates);
+    auditApproval(this.auditState, 'approval_requested', owner, call.tool, 'pending', { reasons });
+    return {
+      status: 'approval_required',
+      approvalId: approval.id,
+      command: `${call.tool} ${JSON.stringify(call.args)}`,
+      description: call.description,
+      isDestructive: this.mcp.findTool(call.tool)?.destructive === true,
+      expiresAt: approval.expiresAt,
+      reasons,
+    };
+  }
+
+  /**
+   * Hear about proposals (Month 11): deploy regressions and Kubernetes
+   * incidents. Telegram sends the approval with buttons, Slack the text.
+   * Returns a function that stops it.
+   */
+  onProposal(listener: (proposal: DaemonProposal) => void): () => void {
+    this.proposalListeners.push(listener);
+    return () => {
+      const index = this.proposalListeners.indexOf(listener);
+      if (index !== -1) this.proposalListeners.splice(index, 1);
+    };
+  }
+
+  /**
+   * One proposal, sent once: an app alert, the listeners (Telegram sends an
+   * approval with buttons to the owner's chats, Slack the text), and, when
+   * there is nothing to approve, the chats that sent /monitor on.
+   */
+  private emitProposal(proposal: DaemonProposal): void {
+    const tail = proposal.approval === undefined ? '' : ' Approve or deny it in Telegram.';
+    this.alerts.publish({ source: 'health', level: 'critical', title: proposal.title, text: proposal.text + tail });
+    if (proposal.approval === undefined) {
+      const chatIds = this.monitor.subscribedChatIds;
+      if (chatIds.length > 0) this.onHealthAlert?.(chatIds, [{ metric: 'proposal', message: proposal.title + ': ' + proposal.text }]);
+    }
+    for (const listener of [...this.proposalListeners]) {
+      try {
+        listener(proposal);
+      } catch (err) {
+        logger.warn('Proposal listener failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+  }
+
+  /**
+   * A deploy regressed. The rollback, when there is one, becomes a pending
+   * tool approval with no owner (any authorized chat or paired device may
+   * decide; an API key never can). Never run here: correction X-9.
+   */
+  private deliverRegression(notice: RegressionNotice): void {
+    const rollback = notice.rollback.call;
+    let approval: ApprovalRequiredResult | undefined;
+    if (rollback !== undefined) {
+      const gate = toolGate(this.mcp.findTool(rollback.tool), rollback, this.config.hitl.require_for);
+      approval = this.requestToolApproval(rollback, ['a rollback is a deploy: Vigyl never rolls back on its own', ...gate.reasons], undefined);
+    }
+    this.emitProposal({ title: notice.title, text: notice.text, ...(approval === undefined ? {} : { approval }) });
+  }
+
+  /** kubernetes.playbooks.enabled: read pods on the health interval and ask before any playbook starts. */
+  private startK8sMonitor(): void {
+    const kube = (this.config.kubernetes ?? KubernetesConfigSchema.parse({})).playbooks;
+    if (!kube.enabled || kube.namespaces.length === 0 || this.k8sTimer !== undefined) return;
+    const ms = Math.max(1_000, this.config.monitor.interval_seconds * 1_000);
+    this.k8sTimer = setInterval(() => void this.checkKubernetes(), ms);
+    this.k8sTimer.unref?.();
+  }
+
+  /** One pass of the Kubernetes monitor hook. Public for tests and a manual check. */
+  async checkKubernetes(): Promise<number> {
+    const kube = (this.config.kubernetes ?? KubernetesConfigSchema.parse({})).playbooks;
+    if (!kube.enabled) return 0;
+    try {
+      const found = await this.playbooks.proposeIncidents(kube.namespaces);
+      for (const item of found) this.emitProposal({ title: 'Kubernetes incident', text: item.text, approval: item.approval });
+      return found.length;
+    } catch (err) {
+      logger.warn('Kubernetes playbook check failed', { reason: err instanceof Error ? err.message : String(err) });
+      return 0;
+    }
+  }
+
+  /** One deploy-watch reading now. For tests; the timer calls it otherwise. */
+  async checkDeployWatch(): Promise<void> {
+    await this.deployWatch.tick();
+  }
+
   /** Call a tool that has already been allowed. */
   private async runTool(call: McpToolCall): Promise<ToolCallResult> {
     this.counts.toolCalls += 1;
@@ -748,11 +939,15 @@ export class VigylDaemon {
     try {
       const raw = await this.mcp.callTool(call.tool, call.args);
       if (raw.isError === true) this.counts.toolErrors += 1;
+      const text = resultToText(raw);
+      if (raw.isError !== true && DEPLOY_TOOLS.has(call.tool)) {
+        this.deployWatch.deployed({ kind: 'tool', tool: call.tool, args: call.args, resultText: text });
+      }
       return {
         status: 'tool_result',
         tool: call.tool,
         description: call.description,
-        text: resultToText(raw),
+        text,
         isError: raw.isError === true,
       };
     } catch (err) {
@@ -830,6 +1025,16 @@ export class VigylDaemon {
       this.counts.approvalsGranted += 1;
       const call = toolClaim.approval.subject;
       auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success');
+      // A playbook start or step (Month 11): the runner runs the approved call and carries on.
+      const fromPlaybook = await this.playbooks.approved(approvalId, {
+        ...(options.owner === undefined ? {} : { owner: options.owner }),
+        ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
+        onProgress,
+      });
+      if (fromPlaybook !== undefined) {
+        if (fromPlaybook.status !== 'approval_required') this.remember(options.owner, call.description, fromPlaybook);
+        return fromPlaybook;
+      }
       onProgress(`📋 ${call.description}`);
       const toolResult = await this.runTool(call);
       this.remember(options.owner, call.description, toolResult);
@@ -857,6 +1062,7 @@ export class VigylDaemon {
   deny(approvalId: string, options: HandleOptions = {}): boolean {
     // Either store may hold it; denying is the same either way.
     const deniedTool = this.toolApprovals.deny(approvalId, options.owner);
+    if (deniedTool) this.playbooks.denied(approvalId);
     const deniedCommand = this.approvals.deny(approvalId, options.owner);
     if (deniedTool || deniedCommand) this.counts.approvalsDenied += 1;
     if (deniedTool || deniedCommand) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
@@ -1197,6 +1403,7 @@ export class VigylDaemon {
       });
 
       if (heal.success) {
+        if (isDeployCommand(parsed)) this.deployWatch.deployed({ kind: 'command', command: parsed.command });
         return {
           status: 'completed',
           ...(commandId === undefined ? {} : { commandId }),

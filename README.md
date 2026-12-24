@@ -67,6 +67,12 @@ What works today:
 - **Azure:** VMs, AKS, App Service, Monitor metrics and the activity log, with
   approved VM start, restart, stop and deallocate and web app restart
   ([docs/AZURE.md](docs/AZURE.md)). Neither is tested against a live account yet.
+- **Kubernetes playbooks and deploy watch:** `/k8s heal <namespace>` reads pods
+  and walks a playbook for OOMKilled, crash loops, image pulls, pending volumes
+  and failing readiness probes; every change asks first. After a deploy, Vigyl
+  can watch health and propose a rollback for you to approve, never run one
+  ([docs/KUBERNETES-SELF-HEAL.md](docs/KUBERNETES-SELF-HEAL.md),
+  [docs/DEPLOY-WATCH.md](docs/DEPLOY-WATCH.md)). Not yet tested on a live cluster.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,

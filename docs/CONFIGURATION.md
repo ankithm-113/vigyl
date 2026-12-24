@@ -221,6 +221,57 @@ Short spikes are kept out of the window, so they do not widen the spread they
 are judged by; a new level that lasts 10 readings is learned. Anomaly alerts go
 where health alerts go: the chats that sent `/monitor on`.
 
+## Kubernetes playbooks
+
+`/k8s heal <namespace> [deployment]` works whenever the Kubernetes MCP server is
+connected. The `kubernetes` section only turns on the monitor hook, which reads
+pods on the health interval and asks before starting any playbook. Off by
+default; see [KUBERNETES-SELF-HEAL.md](KUBERNETES-SELF-HEAL.md).
+
+```json
+{
+  "kubernetes": {
+    "playbooks": {
+      "enabled": false,
+      "namespaces": [],
+      "memory_increase_percent": 25
+    }
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `playbooks.enabled` | `false` | Check pods in `namespaces` every `monitor.interval_seconds` and ask about new incidents. |
+| `playbooks.namespaces` | `[]` | Namespace names (at most 20). Needs at least one when enabled. |
+| `playbooks.memory_increase_percent` | `25` | What the OOMKilled playbook proposes to add to a memory limit (1-100). |
+
+## Deploy watch
+
+After a successful deploy, watch health and propose (never run) a rollback on a
+regression. Off by default; see [DEPLOY-WATCH.md](DEPLOY-WATCH.md).
+
+```json
+{
+  "deploy_watch": {
+    "enabled": false,
+    "minutes": 5,
+    "ratio": 3,
+    "interval_seconds": 30
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Watch after each deploy. |
+| `minutes` | `5` | How long to watch (1-60). |
+| `ratio` | `3` | Error rate (or probe latency) this many times the pre-deploy baseline is a regression (1.5-100). |
+| `interval_seconds` | `30` | Seconds between readings (5-300). |
+| `error_rate` | none | Optional `{ "source": "prometheus" or "datadog", "query": "..." }`, read through that MCP server. Without it only `monitor.services` probes are watched. |
+
+There is no setting that rolls back, or starts a playbook, without a person.
+
 ## Audit log
 
 Always on. See [AUDIT.md](AUDIT.md) for what is recorded, the entry format,
