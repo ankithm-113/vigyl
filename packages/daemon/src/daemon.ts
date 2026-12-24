@@ -23,7 +23,20 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { ApprovalStore, approvalReasons, isApiOwner, type ApprovalDelegate, type ApprovalOwner, type ApproverCheck, type PendingApproval } from './hitl';
+import {
+  ApprovalStore,
+  approvalReasons,
+  isApiOwner,
+  type ApprovalDelegate,
+  type ApprovalOwner,
+  type ApprovalVote,
+  type ApproverCheck,
+  type ClaimFailure,
+  type ClaimResult,
+  type PendingApproval,
+  type TwoPersonRequirement,
+} from './hitl';
+import { matchTwoPerson, twoPersonReason, type TwoPersonRequest } from './two-person';
 import {
   McpHub,
   type McpClientFactory,
@@ -359,15 +372,27 @@ export class DaemonNotStartedError extends Error {
   }
 }
 
-function explainClaimFailure(failure: 'unknown' | 'expired' | 'wrong_owner'): string {
+function explainClaimFailure(failure: ClaimFailure): string {
   switch (failure) {
     case 'expired':
       return 'That approval expired. Send the command again if you still want it.';
     case 'wrong_owner':
       return 'That approval belongs to someone else.';
+    case 'requester':
+      return 'This needs two approvers other than the person who asked: you cannot approve your own request.';
+    case 'same_approver':
+      return 'You already approved this. It needs a second, different approver.';
+    case 'partial':
+      return 'Your approval is recorded. It needs a second, different approver.';
     default:
       return 'That approval is no longer valid — it expired or was already handled.';
   }
+}
+
+/** Feature 93: both approvers of a two-person approval, for its audit entry. */
+function votesDetail(votes: readonly ApprovalVote[] | undefined): Record<string, unknown> {
+  if (votes === undefined || votes.length === 0) return {};
+  return { twoPerson: 'complete', approvers: votes.map((vote) => ({ by: String(vote.by), at: new Date(vote.at).toISOString() })) };
 }
 
 /** A command that went through at least one patch-and-retry. */
@@ -1168,7 +1193,7 @@ export class VigylDaemon {
     const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons];
     if (gate.needsApproval || reasons.length > 0) {
       this.counts.approvalsRequested += 1;
-      const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates, this.approversFor(policy));
+      const approval = this.createToolApproval(call, reasons, options.owner, options.delegates, this.approversFor(policy));
       auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
       return {
         status: 'approval_required',
@@ -1220,7 +1245,7 @@ export class VigylDaemon {
         if (policy.action === 'deny') return { status: 'rejected', command: call.tool, reason: policy.message };
         const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gateReasons];
         this.counts.approvalsRequested += 1;
-        const approval = this.toolApprovals.create(call, reasons, options.owner, options.delegates, this.approversFor(policy));
+        const approval = this.createToolApproval(call, reasons, options.owner, options.delegates, this.approversFor(policy));
         auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, agent: agentRequest.name, approvalRef: approvalRef(approval.id) });
         return {
           status: 'approval_required',
@@ -1256,15 +1281,111 @@ export class VigylDaemon {
     return result;
   }
 
-  /** A tool approval in toolApprovals, counted and audited like a routed call's. */
-  private requestToolApproval(
+  /**
+   * Feature 93: the two-person requirement for a request, when a two_person
+   * rule matches it. Undefined keeps the single-approver rule.
+   */
+  private twoPersonFor(request: TwoPersonRequest): { requirement: TwoPersonRequirement; reason: string } | undefined {
+    const match = matchTwoPerson(this.config.two_person, request);
+    if (match === undefined) return undefined;
+    const role = match.rule.approver_role;
+    const requirement: TwoPersonRequirement = {
+      ruleId: match.ruleId,
+      timeoutMs: match.timeoutMs,
+      ...(role === undefined
+        ? {}
+        : { approverCheck: (claimer: ApprovalOwner | undefined) => claimer !== undefined && !isApiOwner(claimer) && roleAtLeast(this.roleOf(claimer), role) }),
+    };
+    return { requirement, reason: twoPersonReason(match) };
+  }
+
+  /**
+   * Every tool approval is made here, so a two-person rule sees all of them.
+   * A matching rule's reason is appended to `reasons`, which the callers
+   * return to the requester.
+   */
+  private createToolApproval(
     call: McpToolCall,
     reasons: string[],
     owner: ApprovalOwner | undefined,
     delegates: readonly ApprovalDelegate[] = [],
+    approvers?: ApproverCheck,
+  ): PendingApproval<McpToolCall> {
+    let detail = '';
+    try {
+      detail = JSON.stringify(call.args ?? {});
+    } catch {
+      detail = '';
+    }
+    const twoPerson = this.twoPersonFor({ kind: 'tool', subject: call.tool, detail, risk: toolRisk(this.mcp.findTool(call.tool), call) });
+    if (twoPerson !== undefined) reasons.push(twoPerson.reason);
+    return this.toolApprovals.create(call, reasons, owner, delegates, approvers, twoPerson?.requirement);
+  }
+
+  /**
+   * After a claim that a two-person approval refused or only half-approved:
+   * the result to return, already audited. Undefined for every other claim
+   * outcome, so the caller carries on exactly as before.
+   */
+  private twoPersonOutcome<T>(
+    claim: ClaimResult<T>,
+    approvalId: string,
+    claimer: ApprovalOwner | undefined,
+    store: ApprovalStore<T>,
+    what: (subject: T) => { target: string; command: string; description: string; isDestructive: boolean },
+  ): CommandResult | undefined {
+    if (claim.ok) return undefined;
+    if (claim.failure !== 'partial' && claim.failure !== 'requester' && claim.failure !== 'same_approver') {
+      // A wrong_owner on a two-person approval is audited here too: who tried matters.
+      const pending = store.peek(approvalId);
+      if (claim.failure !== 'wrong_owner' || pending?.twoPerson === undefined) return undefined;
+    }
+    const pending = store.peek(approvalId);
+    const facts = pending === undefined ? undefined : what(pending.subject);
+    const ref = approvalRef(approvalId);
+    const rule = pending?.twoPerson?.requirement.ruleId;
+    if (claim.failure === 'partial' && pending !== undefined && facts !== undefined && claim.first !== undefined) {
+      auditApproval(this.auditState, 'approval_granted', claimer, facts.target, 'pending', {
+        twoPerson: 'first',
+        rule,
+        at: new Date(claim.first.at).toISOString(),
+        approvalRef: ref,
+      });
+      return {
+        status: 'approval_required',
+        approvalId,
+        command: facts.command,
+        description: facts.description,
+        isDestructive: facts.isDestructive,
+        expiresAt: pending.expiresAt,
+        reasons: [
+          'first approval recorded (by ' + String(claim.first.by) + ' at ' + new Date(claim.first.at).toISOString() + ')',
+          'a second, different approver is needed; the requester cannot be one of them',
+          ...pending.reasons,
+        ],
+      };
+    }
+    auditApproval(this.auditState, 'approval_granted', claimer, facts?.target ?? approvalId, 'denied', {
+      twoPerson: 'refused',
+      failure: claim.failure,
+      ...(rule === undefined ? {} : { rule }),
+      ...(claim.first === undefined ? {} : { first: String(claim.first.by) }),
+      approvalRef: ref,
+    });
+    return { status: 'rejected', reason: explainClaimFailure(claim.failure) };
+  }
+
+  /** A tool approval in toolApprovals, counted and audited like a routed call's. */
+  private requestToolApproval(
+    call: McpToolCall,
+    given: readonly string[],
+    owner: ApprovalOwner | undefined,
+    delegates: readonly ApprovalDelegate[] = [],
   ): ApprovalRequiredResult {
+    // A copy: createToolApproval may add a two-person reason, and the caller's list is its own.
+    const reasons = [...given];
     this.counts.approvalsRequested += 1;
-    const approval = this.toolApprovals.create(call, reasons, owner, delegates);
+    const approval = this.createToolApproval(call, reasons, owner, delegates);
     auditApproval(this.auditState, 'approval_requested', owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
     return {
       status: 'approval_required',
@@ -1500,13 +1621,17 @@ export class VigylDaemon {
 
   private requestApproval(
     parsed: ParsedCommand,
-    reasons: string[],
+    given: readonly string[],
     owner: ApprovalOwner | undefined,
     delegates: readonly ApprovalDelegate[] = [],
     approvers?: ApproverCheck,
   ): ApprovalRequiredResult {
     this.counts.approvalsRequested += 1;
-    const approval = this.approvals.create(parsed, reasons, owner, delegates, approvers);
+    const reasons = [...given];
+    // Feature 93: a matching two-person rule adds its reason and its requirement.
+    const twoPerson = this.twoPersonFor({ kind: 'command', subject: parsed.command, risk: commandRisk(parsed) });
+    if (twoPerson !== undefined) reasons.push(twoPerson.reason);
+    const approval = this.approvals.create(parsed, reasons, owner, delegates, approvers, twoPerson?.requirement);
     auditApproval(this.auditState, 'approval_requested', owner, parsed.command, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
     return {
       status: 'approval_required',
@@ -1546,6 +1671,14 @@ export class VigylDaemon {
     // Tool approvals live in their own store, so a token for "deploy to
     // production" can never be claimed as a tool call or the reverse.
     const toolClaim = this.toolApprovals.claim(approvalId, options.owner);
+    // Feature 93: a two-person tool approval's first yes, or a refused one, ends here.
+    const toolTwoPerson = this.twoPersonOutcome(toolClaim, approvalId, options.owner, this.toolApprovals, (call) => ({
+      target: call.tool,
+      command: `${call.tool} ${JSON.stringify(call.args)}`,
+      description: call.description,
+      isDestructive: this.mcp.findTool(call.tool)?.destructive === true,
+    }));
+    if (toolTwoPerson !== undefined) return toolTwoPerson;
     if (toolClaim.ok) {
       const call = toolClaim.approval.subject;
       // Month 15: a deny added to the policy since the request still wins.
@@ -1555,7 +1688,7 @@ export class VigylDaemon {
         return { status: 'rejected', command: call.tool, reason: recheck.message };
       }
       this.counts.approvalsGranted += 1;
-      auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success', { approvalRef: approvalRef(approvalId) });
+      auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success', { approvalRef: approvalRef(approvalId), ...votesDetail(toolClaim.votes) });
       // A playbook start or step (Month 11): the runner runs the approved call and carries on.
       const fromPlaybook = await this.playbooks.approved(approvalId, {
         ...(options.owner === undefined ? {} : { owner: options.owner }),
@@ -1602,6 +1735,13 @@ export class VigylDaemon {
     if (grantClaim.ok) return this.finishGrant(grantClaim.approval, options.owner);
 
     const claim = this.approvals.claim(approvalId, options.owner);
+    const commandTwoPerson = this.twoPersonOutcome(claim, approvalId, options.owner, this.approvals, (parsed) => ({
+      target: parsed.command,
+      command: parsed.command,
+      description: parsed.description,
+      isDestructive: parsed.isDestructive,
+    }));
+    if (commandTwoPerson !== undefined) return commandTwoPerson;
     if (!claim.ok) {
       // Report the command store's failure: the tool store returning 'unknown'
       // for a command id is noise, but a genuinely expired tool token must
@@ -1621,7 +1761,7 @@ export class VigylDaemon {
     }
 
     this.counts.approvalsGranted += 1;
-    auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success', { approvalRef: approvalRef(approvalId) });
+    auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success', { approvalRef: approvalRef(approvalId), ...votesDetail(claim.votes) });
     const result = await this.execute(claim.approval.subject, onProgress, options.owner);
     this.remember(options.owner, claim.approval.subject.description, result);
     this.automationSettled(approvalId, 'approved', result);

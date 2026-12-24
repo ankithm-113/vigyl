@@ -19,6 +19,7 @@ import { SecretsGateConfigSchema } from './secrets-gate';
 import { CertWatchConfigSchema } from './cert-watch';
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { vaultRefError } from './vault-refs';
+import { TwoPersonConfigSchema } from './two-person';
 
 /**
  * Load .env into process.env.
@@ -1415,6 +1416,9 @@ export const VigylConfigSchema = z
     secrets_gate: SecretsGateConfigSchema.optional(),
     cert_watch: CertWatchConfigSchema.optional(),
     backup_verify: BackupVerifyConfigSchema.optional(),
+
+    /** Part 2 (91-96): optional, read with defaults. */
+    two_person: TwoPersonConfigSchema.optional(),
 
     daemon: z
       .object({
