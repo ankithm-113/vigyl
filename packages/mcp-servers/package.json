@@ -19,6 +19,7 @@
     "vigyl-mcp-grafana": "dist/grafana/index.js",
     "vigyl-mcp-docker": "dist/docker/index.js",
     "vigyl-mcp-helm": "dist/helm/index.js",
+    "vigyl-mcp-scanner": "dist/scanner/index.js",
     "vigyl-mcp-terraform": "dist/terraform/index.js",
     "vigyl-mcp-pulumi": "dist/pulumi/index.js",
     "vigyl-mcp-argocd": "dist/argocd/index.js",

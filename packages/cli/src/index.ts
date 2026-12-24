@@ -865,6 +865,30 @@ program
     else finish(code);
   });
 
+// `vigyl certs` and `vigyl backup verify` (Month 15): checks run now, from the config.
+program
+  .command('certs')
+  .description('Check each cert_watch host now: certificate expiry, issuer, name match, trust and domain expiry')
+  .option('--json', 'print the result as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { certs } = await import('./commands/security-checks');
+    finish(await certs(options));
+  });
+
+const backup = program
+  .command('backup')
+  .description('Backup checks (backup_verify block in vigyl.config.json)');
+
+backup
+  .command('verify')
+  .description('Verify the backup_verify jobs now (or one): exists, size, age, pg_restore --list, optional scratch restore')
+  .argument('[job]', 'only this job')
+  .option('--json', 'print the result as JSON')
+  .action(async (job: string | undefined, options: { json?: boolean }) => {
+    const { backupVerify } = await import('./commands/security-checks');
+    finish(await backupVerify(job, options));
+  });
+
 // `vigyl mcp scaffold <name>` — a new MCP server, from a Vigyl checkout (Month 11).
 const mcp = program
   .command('mcp')

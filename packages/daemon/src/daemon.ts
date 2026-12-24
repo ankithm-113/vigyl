@@ -88,6 +88,9 @@ import { parseRunbookCommand, type RunbookRequest } from './runbooks';
 import { RunbookService, alertTriageText, type AlertAssessment, type RunbookSuggestion } from './runbook-service';
 import { formatTriage } from './triage';
 import { IncidentService, isIncidentCommand, runIncidentCommand } from './incident-service';
+import { SECRETS_GATE_TOOLS, SecretsGate, SecretsGateConfigSchema, blockReason, findingsMessage, type GateVerdict } from './secrets-gate';
+import { CertWatchConfigSchema, CertWatcher, RENEW_COMMAND, certWatchPath, type ExpiryAlert } from './cert-watch';
+import { BackupVerifier, BackupVerifyConfigSchema, backupVerifyPath, formatBackupRun, type BackupRun } from './backup-verify';
 
 export const DAEMON_VERSION = '1.3.0';
 
@@ -384,6 +387,10 @@ export class VigylDaemon {
   /** Deploy watch (Month 11): proposes rollbacks, never runs one. */
   private readonly deployWatch: DeployWatch;
   private k8sTimer: NodeJS.Timeout | undefined;
+  /** Month 15: gitleaks before deploys, certificate + domain expiry, backup checks. All off unless configured. */
+  private readonly secretsGate: SecretsGate;
+  private readonly certWatcher: CertWatcher;
+  private readonly backupVerifier: BackupVerifier;
   private readonly proposalListeners: Array<(proposal: DaemonProposal) => void> = [];
   /** Incidents, timelines, postmortems, memory, updates and the status page (Month 13). */
   readonly incidents: IncidentService;
@@ -575,6 +582,25 @@ export class VigylDaemon {
       planRollback: (deploy, lastGood) => planRollback(deploy, lastGood, hubForPlaybooks, config.hitl.require_for),
       notify: (notice) => this.deliverRegression(notice),
     });
+    this.secretsGate = new SecretsGate({
+      config: config.secrets_gate ?? SecretsGateConfigSchema.parse({}),
+      workspace: this.security.workspaceRoot,
+      onMissing: () => {
+        logger.warn('secrets_gate is on but gitleaks is not installed; deploys go to their normal approval unscanned');
+        this.alerts.publish({ source: 'health', level: 'warning', title: 'Secrets gate: gitleaks not installed', text: 'secrets_gate is on, but gitleaks is not on the PATH, so deploys are not scanned. Install gitleaks (docs/SECURITY-SCANS.md). This is said once.' });
+      },
+    });
+    this.certWatcher = new CertWatcher({
+      config: config.cert_watch ?? CertWatchConfigSchema.parse({}),
+      stateFile: certWatchPath(config.workspace_root),
+      notify: (alerts) => this.deliverExpiry(alerts),
+    });
+    this.backupVerifier = new BackupVerifier({
+      config: config.backup_verify ?? BackupVerifyConfigSchema.parse({}),
+      workspace: this.security.workspaceRoot,
+      historyFile: backupVerifyPath(config.workspace_root),
+      onFail: (run) => this.deliverBackupFailure(run),
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -603,6 +629,8 @@ export class VigylDaemon {
     this.startK8sMonitor();
     // Last: a channel may send a command as soon as it is up.
     await this.channels.startAll();
+    this.certWatcher.start();
+    this.backupVerifier.start();
     logger.info('Vigyl daemon started', {
       version: DAEMON_VERSION,
       workspace: this.security.workspaceRoot,
@@ -626,6 +654,8 @@ export class VigylDaemon {
     this.monitor.stop();
     this.logWatcher?.stop();
     this.deployWatch.stop();
+    this.certWatcher.stop();
+    this.backupVerifier.stop();
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
     this.k8sTimer = undefined;
     this.playbooks.clear();
@@ -1083,8 +1113,86 @@ export class VigylDaemon {
     return result;
   }
 
+  /**
+   * secrets_gate (Month 15): scan the workspace before a deploy. Returns the
+   * reason when the deploy must not run; findings are alerted and audited
+   * either way. A missing gitleaks returns undefined: never blocks.
+   */
+  private async secretsGateBlock(target: string): Promise<string | undefined> {
+    if (!this.secretsGate.enabled) return undefined;
+    const verdict: GateVerdict = await this.secretsGate.check();
+    if (verdict.status === 'findings' || verdict.status === 'error') {
+      const findings = verdict.status === 'findings' ? verdict.findings : [];
+      this.alerts.publish({
+        source: 'health',
+        level: verdict.blocked ? 'error' : 'warning',
+        title: verdict.status === 'error' ? 'Secrets scan failed before a deploy' : verdict.blocked ? 'Deploy blocked: secrets found' : 'Secrets found before a deploy',
+        text: verdict.status === 'findings' ? findingsMessage(findings, verdict.blocked) : verdict.reason,
+      });
+      audit(this.auditState, {
+        type: 'command_run',
+        actor: 'system',
+        target,
+        outcome: verdict.blocked ? 'denied' : 'success',
+        detail: {
+          gate: 'secrets',
+          ...(verdict.status === 'error' ? { error: verdict.reason.slice(0, 200) } : {}),
+          findings: findings.length,
+          rules: [...new Set(findings.map((f) => f.rule))].slice(0, 10),
+        },
+      });
+    }
+    return blockReason(verdict);
+  }
+
+  /** Certificate and domain expiry alerts (Month 15); `certbot renew` is only ever proposed. */
+  private deliverExpiry(alerts: readonly ExpiryAlert[]): void {
+    const chatIds = this.monitor.subscribedChatIds;
+    for (const alert of alerts) {
+      const propose = alert.kind === 'cert' && (this.config.cert_watch?.propose_renew ?? false);
+      if (propose) {
+        const parsed: ParsedCommand = {
+          action: 'exec',
+          target: alert.host,
+          command: RENEW_COMMAND,
+          isDestructive: false,
+          description: 'Renew certificates due for renewal (certbot renew), for ' + alert.host + '.',
+          requiresApproval: true,
+        };
+        const approval = this.requestApproval(parsed, ['certbot renew changes certificates on this machine: Vigyl never renews on its own'], undefined);
+        this.emitProposal({ title: alert.title, text: alert.text, approval });
+        continue;
+      }
+      this.alerts.publish({ source: 'health', level: alert.kind === 'name' || alert.daysLeft <= 7 ? 'error' : 'warning', title: alert.title, text: alert.text });
+      if (chatIds.length > 0) this.onHealthAlert?.(chatIds, [{ metric: 'cert:' + alert.host, message: alert.title + ': ' + alert.text }]);
+    }
+  }
+
+  private deliverBackupFailure(run: BackupRun): void {
+    const text = formatBackupRun(run);
+    this.alerts.publish({ source: 'health', level: 'error', title: 'Backup check failed: ' + run.job, text });
+    const chatIds = this.monitor.subscribedChatIds;
+    if (chatIds.length > 0) this.onHealthAlert?.(chatIds, [{ metric: 'backup:' + run.job, message: text }]);
+  }
+
+  /** One certificate check now (the daily timer calls it otherwise). */
+  async checkCertificates(): Promise<ExpiryAlert[]> {
+    return (await this.certWatcher.check()).alerts;
+  }
+
+  /** Verify the backup jobs now, or one by name (the daily timer calls it otherwise). */
+  async verifyBackups(job?: string): Promise<BackupRun[]> {
+    return this.backupVerifier.verifyAll(job);
+  }
+
   /** Call a tool that has already been allowed. */
   private async runTool(call: McpToolCall): Promise<ToolCallResult> {
+    if (SECRETS_GATE_TOOLS.has(call.tool)) {
+      const blocked = await this.secretsGateBlock(call.tool);
+      if (blocked !== undefined) {
+        return { status: 'tool_result', tool: call.tool, description: call.description, text: blocked, isError: true };
+      }
+    }
     this.counts.toolCalls += 1;
     this.counts.toolsByServer[call.serverId] = (this.counts.toolsByServer[call.serverId] ?? 0) + 1;
     try {
@@ -1686,6 +1794,10 @@ export class VigylDaemon {
   }
 
   private async execute(parsed: ParsedCommand, onProgress: ProgressReporter): Promise<CommandResult> {
+    if (isDeployCommand(parsed)) {
+      const blocked = await this.secretsGateBlock(parsed.command);
+      if (blocked !== undefined) return { status: 'rejected', command: parsed.command, reason: blocked };
+    }
     try {
       const heal = await this.selfHeal.runWithHealing(parsed.command, onProgress);
 

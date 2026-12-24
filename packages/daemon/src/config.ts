@@ -14,6 +14,9 @@ import * as path from 'path';
 import * as dotenv from 'dotenv';
 import { z } from 'zod';
 import { LOG_LEVELS, logger, setLogLevel } from './logger';
+import { SecretsGateConfigSchema } from './secrets-gate';
+import { CertWatchConfigSchema } from './cert-watch';
+import { BackupVerifyConfigSchema } from './backup-verify';
 
 /**
  * Load .env into process.env.
@@ -1108,6 +1111,11 @@ export const VigylConfigSchema = z
 
     incidents: IncidentsConfigSchema.prefault({}),
     status_page: StatusPageConfigSchema.prefault({}),
+
+    /** Month 15: optional, read with defaults (all off). */
+    secrets_gate: SecretsGateConfigSchema.optional(),
+    cert_watch: CertWatchConfigSchema.optional(),
+    backup_verify: BackupVerifyConfigSchema.optional(),
 
     daemon: z
       .object({
