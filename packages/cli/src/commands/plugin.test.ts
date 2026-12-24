@@ -123,7 +123,8 @@ describe('vigyl plugin install', () => {
     assert.equal(entry?.['enabled'], false);
     assert.deepEqual(entry?.['env'], { DEMO_TOKEN: '${DEMO_TOKEN}' });
     assert.deepEqual(entry?.['trust_tools'], []);
-    assert.equal(fs.statSync(configPath).mode & 0o777, 0o600, 'the config keeps its permissions');
+    // Windows has no POSIX modes (it reports 0o666), as in the other CLI tests.
+    if (process.platform !== 'win32') assert.equal(fs.statSync(configPath).mode & 0o777, 0o600, 'the config keeps its permissions');
     // The written config still validates.
     const raw = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
     const parsed = VigylConfigSchema.parse({ ...raw, telegram: { bot_token: '1:t', allowed_chat_ids: [1] }, openai: { api_key: 'sk' } });

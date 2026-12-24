@@ -417,19 +417,24 @@ describe('Node runtime errors (the ReferenceError self-heal gap)', () => {
   });
 
   it('reads an ES module stack, turning the file:// URL into a path', () => {
+    // A Windows file URL always carries a drive letter; one without is not a
+    // Windows path at all, and fileURLToPath refuses it there (seen in CI).
+    const isWindows = process.platform === 'win32';
+    const base = isWindows ? 'file:///C:/app' : 'file:///app';
+    const expected = isWindows ? 'C:' + path.sep + ['app', 'lib', 'esm-cart.mjs'].join(path.sep) : '/app/lib/esm-cart.mjs';
     const result = classify([
-      'file:///app/lib/esm-cart.mjs:2',
+      base + '/lib/esm-cart.mjs:2',
       '  return missingHelper();',
       '  ^',
       '',
       'ReferenceError: missingHelper is not defined',
-      '    at total (file:///app/lib/esm-cart.mjs:2:3)',
-      '    at file:///app/app.mjs:2:13',
+      '    at total (' + base + '/lib/esm-cart.mjs:2:3)',
+      '    at ' + base + '/app.mjs:2:13',
       '    at #evaluateSync (node:internal/modules/esm/module_job:702:24)',
     ]);
 
     assert.equal(result.type, 'runtime_error');
-    assert.equal(result.file, '/app/lib/esm-cart.mjs');
+    assert.equal(result.file, expected);
     assert.equal(result.line, 2);
     assert.equal(result.column, 3);
   });
