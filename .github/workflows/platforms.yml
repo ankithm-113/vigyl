@@ -102,6 +102,8 @@ jobs:
             if ! npm test -w "packages/$pkg" > "test-$pkg.log" 2>&1; then FAILED=1; fi
             tail -n 60 "test-$pkg.log"
             echo "::endgroup::"
+            # The tail can scroll past a failure: print every failing test with the lines after it.
+            grep -n -A 30 -E '^ *not ok ' "test-$pkg.log" | sed "s|^|[FAILED @vigylx/$pkg] |" || true
           done
           {
             echo "## Tests on ${{ matrix.label }}"
@@ -274,6 +276,8 @@ jobs:
             Write-Host "::group::@vigylx/$pkg"
             Get-Content $log -Tail 60
             Write-Host '::endgroup::'
+            # The tail can scroll past a failure: print every failing test with the lines after it.
+            Select-String -Path $log -Pattern '^ *not ok ' -Context 0,30 | ForEach-Object { Write-Host "::group::FAILED in @vigylx/${pkg}: $($_.Line.Trim())"; $_.Line; $_.Context.PostContext; Write-Host '::endgroup::' }
             $counts = (Select-String -Path $log -Pattern '^(# |ℹ )(tests|pass|fail) [0-9]+' | ForEach-Object { $_.Line -replace '^(# |ℹ )', '' }) -join ' '
             $summary += "- @vigylx/${pkg}: $counts"
             Write-Host "@vigylx/${pkg}: $counts"
