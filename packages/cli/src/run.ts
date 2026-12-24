@@ -16,6 +16,7 @@ import {
   TelegramInterface,
   VigylDaemon,
   VigylWebSocketServer,
+  WebhookStore,
   type WebhookServer,
   listDevices,
   loadConfig,
@@ -132,6 +133,23 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       ...(() => {
         const saml = setupDashboardSaml(config.saml, () => daemon.billingStatus().plan);
         return saml === undefined ? {} : { saml };
+      })(),
+      // Team usage (Month 8): /team, Enterprise only, for the token login and
+      // saml.admin_emails. Read-only views of team.json, oncall.json and
+      // webhooks.json; the plan is checked on every request.
+      teamUsage: (() => {
+        const stateDir = path.join(workspaceRoot, '.vigyl');
+        const team = new TeamManager({ stateDir, seatLimit: () => daemon.seatLimit() });
+        const onCall = new OnCallStore({ stateDir, team });
+        const hooks = new WebhookStore(workspaceRoot);
+        return {
+          plan: () => daemon.billingStatus().plan,
+          adminEmails: config.saml.admin_emails,
+          team,
+          onCall,
+          webhooks: () => hooks.list(),
+          approvals: () => daemon.stats,
+        };
       })(),
     });
     if (dashboard === undefined) {
