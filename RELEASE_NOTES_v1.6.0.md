@@ -62,6 +62,30 @@ fakes.
 - A GitHub Action and a VS Code extension. Neither can approve anything.
   [Action](docs/GITHUB-ACTION.md), [VS Code](docs/VSCODE.md)
 
+### Also ready: the first part of the next list
+
+- **Smarter agents:** per-server memory you can see and delete, policy
+  suggestions learned from your approvals (applied only after you approve
+  them), a confidence score on every answer and fix (it can only add an
+  approval, never remove one), `/dryrun`, `/explain`, and a second, independent
+  check before any destructive action that can block it but never approve it.
+  [Memory](docs/MEMORY.md), [dry run and explain](docs/DRY-RUN.md),
+  [second opinion](docs/SECOND-OPINION.md)
+- **Built-in server health with no extra tools:** a health snapshot, uptime
+  history, plain-language log search, a port explorer, a service map and
+  capacity forecasts. [docs/BUILT-IN-HEALTH.md](docs/BUILT-IN-HEALTH.md)
+- **Data safety:** a safe SQL console (read-only by default, writes only after a
+  rolled-back preview), a slow-query detective, a migration guard, Redis,
+  ClickHouse, Elasticsearch/OpenSearch, MySQL and MongoDB, one-tap backups, and
+  masking of emails, cards and tokens before anything reaches the model.
+  [SQL console](docs/SQL-CONSOLE.md), [migrations](docs/MIGRATION-GUARD.md),
+  [databases](docs/DATABASES.md), [masking](docs/DATA-MASKING.md)
+- **Team process:** shift handovers, war rooms, two-person approvals for the
+  riskiest actions, blameless scorecards, customer-impact estimates and SLOs
+  with error budgets. [Two-person](docs/TWO-PERSON.md),
+  [handover](docs/HANDOVER.md), [war room](docs/WAR-ROOM.md),
+  [scorecards](docs/SCORECARDS.md), [impact](docs/IMPACT.md), [SLOs](docs/SLO.md)
+
 ## Install or upgrade
 
 ```bash
