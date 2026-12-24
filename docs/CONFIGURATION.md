@@ -737,22 +737,15 @@ their own pages with config examples and least-privilege setup:
 Cloud (`vigyl-mcp-gcp`, [GCP.md](GCP.md)) and Azure (`vigyl-mcp-azure`,
 [AZURE.md](AZURE.md)).
 
-The daemon always requires approval for `vercel_redeploy`, `railway_deploy`,
-`trigger_workflow`, `create_issue`, `datadog_post_event`, `datadog_mute_monitor`,
-`pd_acknowledge_incident`, `pd_resolve_incident`, `pd_create_incident`,
-`grafana_create_annotation` and `grafana_silence_alert`, even if a server claims
-they are read-only.
-`pd_acknowledge_incident`, `pd_resolve_incident` and `pd_create_incident`, even if
-a server claims they are read-only.
-The CI servers' write tools are on the same list: `gitlab_retry_pipeline`,
-`gitlab_retry_job`, `gitlab_create_mr_note`, `jenkins_trigger_build`,
-`circleci_rerun_failed`, `azdo_run_pipeline` and `azdo_create_work_item`. Their
-setup is in [MCP-GITLAB.md](MCP-GITLAB.md), [MCP-JENKINS.md](MCP-JENKINS.md),
-[MCP-CIRCLECI.md](MCP-CIRCLECI.md) and [MCP-AZURE-DEVOPS.md](MCP-AZURE-DEVOPS.md).
-`grafana_create_annotation`, `grafana_silence_alert`, `gcp_run_update_traffic`,
-`gcp_pubsub_publish`, `az_vm_start`, `az_vm_restart`, `az_webapp_restart`,
-`az_vm_stop` and `az_vm_deallocate`, even if a server claims they are
-read-only.
+Every MCP tool declares a risk: `read`, `write` or `destructive`. Only `read`
+tools run without asking; every `write` and `destructive` tool waits for a
+person. On top of that, the daemon keeps its own list of acting tools that
+always require approval even if a server claims they are read-only (deploys,
+retries and triggered builds, restarts, scale and apply, DNS and cache changes,
+VM power actions, silences and mutes, incident changes, notes and work items).
+The list is `ALWAYS_APPROVE` in
+[packages/daemon/src/mcp-guy.ts](../packages/daemon/src/mcp-guy.ts), and each
+server's page names its own acting tools.
 Other tools that declare themselves destructive or do not declare themselves
 read-only also require approval. These integrations do not take action merely
 by being configured.
