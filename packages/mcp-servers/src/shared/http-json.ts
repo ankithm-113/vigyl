@@ -48,7 +48,8 @@ export function parseServiceUrl(variable: string, raw: string): string {
   return url.origin + path;
 }
 
-export type Method = 'GET' | 'POST' | 'PATCH';
+/** PUT, DELETE and HEAD are for servers made by `vigyl mcp generate` (Month 16). */
+export type Method = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type Query = Record<string, string | number | boolean | undefined>;
 export type JsonApi = <T>(method: Method, path: string, query?: Query, body?: object) => Promise<T>;
 

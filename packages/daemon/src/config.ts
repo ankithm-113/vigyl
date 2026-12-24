@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as dotenv from 'dotenv';
 import { z } from 'zod';
+import { DEFAULT_GEMINI_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL, isLoopbackUrl, modelEndpointProblem } from './llm-endpoints';
 import { LOG_LEVELS, logger, setLogLevel } from './logger';
 import { SecretsGateConfigSchema } from './secrets-gate';
 import { CertWatchConfigSchema } from './cert-watch';
@@ -80,8 +81,73 @@ export const DEFAULT_MODEL = 'claude-haiku-4-5';
 /** Default OpenAI model — the default provider. */
 export const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini';
 
-export const PROVIDERS = ['openai', 'anthropic'] as const;
+export const PROVIDERS = ['openai', 'anthropic', 'ollama', 'lmstudio', 'gemini', 'openai_compatible'] as const;
 export type Provider = (typeof PROVIDERS)[number];
+
+/** Default Ollama model (any model pulled with `ollama pull` works). */
+export const DEFAULT_OLLAMA_MODEL = 'llama3.1';
+/** Default Gemini model. */
+export const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+
+/** The parts of Vigyl that call a model; each can have its own (llm.agents, Month 16). */
+export const LLM_AGENTS = ['supervisor', 'monitor', 'analyzer', 'investigate'] as const;
+export type LlmAgent = (typeof LLM_AGENTS)[number];
+
+/** The only providers llm.offline allows, and only when their URL is on this machine. */
+export const LOCAL_PROVIDERS: readonly Provider[] = ['ollama', 'lmstudio', 'openai_compatible'];
+
+const MAX_MODEL_NAME = 200;
+
+/**
+ * "provider:model" (llm.agents). The model may itself contain colons
+ * ("ollama:llama3.1:8b"), so only the first one splits. "provider" alone
+ * means that provider's configured model.
+ */
+export function parseModelSpec(spec: string): { provider: Provider; model?: string } | undefined {
+  const at = spec.indexOf(':');
+  const name = (at < 0 ? spec : spec.slice(0, at)).trim();
+  const model = at < 0 ? '' : spec.slice(at + 1).trim();
+  if (!(PROVIDERS as readonly string[]).includes(name)) return undefined;
+  if (at >= 0 && model === '') return undefined;
+  if (model.length > MAX_MODEL_NAME || !isPrintableText(model)) return undefined;
+  return model === '' ? { provider: name as Provider } : { provider: name as Provider, model };
+}
+
+/** An environment variable name: A-Z, 0-9 and _, starting with a letter. */
+function isEnvName(value: string): boolean {
+  if (value.length < 1 || value.length > 64) return false;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    const upper = c >= 65 && c <= 90;
+    if (i === 0 ? !upper : !upper && !(c >= 48 && c <= 57) && c !== 95) return false;
+  }
+  return true;
+}
+
+/**
+ * Variables openai_compatible.api_key_env may not name: each holds a secret
+ * for another service, and the key is sent to whatever base_url says.
+ */
+const FOREIGN_SECRET_ENVS: readonly string[] = [
+  'TELEGRAM_BOT_TOKEN',
+  'SLACK_BOT_TOKEN',
+  'SLACK_APP_TOKEN',
+  'PAGERDUTY_ROUTING_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'GEMINI_API_KEY',
+];
+
+const ModelUrlSchema = z
+  .string()
+  .refine(
+    (value) => modelEndpointProblem(value) === '',
+    'must use https (plain http only for 127.0.0.1, localhost or [::1]), with no user name, password or query',
+  );
+
+const ModelSpecSchema = z
+  .string()
+  .refine((value) => parseModelSpec(value) !== undefined, 'must be "provider:model", provider one of ' + PROVIDERS.join(', '));
 
 /** Thrown for every config failure. Message is already human-readable. */
 export class ConfigError extends Error {
@@ -1005,6 +1071,62 @@ export const VigylConfigSchema = z
       .strict()
       .optional(),
 
+    /** Bring-your-own and local models (Month 16, docs/MODELS.md). */
+    ollama: z
+      .object({
+        base_url: ModelUrlSchema.default(DEFAULT_OLLAMA_URL),
+        model: z.string().min(1).default(DEFAULT_OLLAMA_MODEL),
+      })
+      .strict()
+      .optional(),
+
+    lmstudio: z
+      .object({
+        base_url: ModelUrlSchema.default(DEFAULT_LMSTUDIO_URL),
+        model: z.string().min(1).optional(),
+      })
+      .strict()
+      .optional(),
+
+    /** The key is GEMINI_API_KEY in .env only; one in the config file is refused. */
+    gemini: z
+      .object({
+        api_key: z.string().default(''),
+        model: z.string().min(1).default(DEFAULT_GEMINI_MODEL),
+        base_url: ModelUrlSchema.default(DEFAULT_GEMINI_URL),
+      })
+      .strict()
+      .optional(),
+
+    /** Any OpenAI-compatible server; its key comes from the .env variable api_key_env names. */
+    openai_compatible: z
+      .object({
+        base_url: ModelUrlSchema,
+        model: z.string().min(1),
+        api_key_env: z.string().refine(isEnvName, 'must be an environment variable name such as MY_LLM_KEY').optional(),
+        api_key: z.string().default(''),
+      })
+      .strict()
+      .optional(),
+
+    llm: z
+      .object({
+        /** Refuse every provider that is not on this machine, at load and at call time. */
+        offline: z.boolean().default(false),
+        /** Per-agent "provider:model"; an agent left out uses `provider` and its block. */
+        agents: z
+          .object({
+            supervisor: ModelSpecSchema.optional(),
+            monitor: ModelSpecSchema.optional(),
+            analyzer: ModelSpecSchema.optional(),
+            investigate: ModelSpecSchema.optional(),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict()
+      .optional(),
+
     hitl: z
       .object({
         require_for: z
@@ -1272,30 +1394,155 @@ export const VigylConfigSchema = z
   })
   .strict()
   .superRefine((config, ctx) => {
-    if (config[config.provider] === undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: [config.provider, 'api_key'],
-        message: `required — provider is "${config.provider}"`,
-      });
+    const uses: Array<{ where: string; provider: Provider; model?: string }> = [{ where: 'provider', provider: config.provider }];
+    for (const agent of LLM_AGENTS) {
+      const spec = config.llm?.agents?.[agent];
+      const parsed = spec === undefined ? undefined : parseModelSpec(spec);
+      if (parsed !== undefined) uses.push({ where: 'llm.agents.' + agent, ...parsed });
+    }
+    const reported = new Set<string>();
+    for (const use of uses) {
+      const settings = settingsFor(config, use.provider, use.model);
+      if ('message' in settings) {
+        const key = settings.path.join('.');
+        if (reported.has(key)) continue;
+        reported.add(key);
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: settings.path,
+          message: use.where === 'provider' ? settings.message : settings.message + ' (' + use.where + ' uses it)',
+        });
+      } else if (config.llm?.offline === true && !offlineAllowed(settings)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['llm', 'offline'],
+          message: use.where + ' uses ' + use.provider + ', which is not on this machine; offline mode allows only ' +
+            'ollama, lmstudio or openai_compatible with a 127.0.0.1, localhost or [::1] base_url',
+        });
+      }
     }
   });
 
 export type VigylConfig = z.infer<typeof VigylConfigSchema>;
 
-/** The active provider's settings, flattened for the Supervisor. */
+/** One model's settings, flattened for the Supervisor and the other agents. */
 export interface LlmSettings {
   provider: Provider;
   api_key: string;
   model: string;
+  /** Ollama, LM Studio, Gemini and OpenAI-compatible servers. */
+  base_url?: string;
+  /** The .env variable the key came from (openai_compatible), for error messages. */
+  api_key_env?: string;
+  /** llm.offline: the provider refuses any URL that is not on this machine. */
+  offline?: boolean;
 }
 
-export function resolveLlm(config: Pick<VigylConfig, 'provider' | 'openai' | 'anthropic'>): LlmSettings {
-  const block = config[config.provider];
-  if (block === undefined) {
-    throw new ConfigError(`No ${config.provider} block configured for provider "${config.provider}".`);
+/** The parts of the config resolveLlm reads; a structural type so the schema can use it too. */
+export interface LlmConfigView {
+  provider: Provider;
+  openai?: { api_key: string; model: string } | undefined;
+  anthropic?: { api_key: string; model: string } | undefined;
+  ollama?: { base_url: string; model: string } | undefined;
+  lmstudio?: { base_url: string; model?: string | undefined } | undefined;
+  gemini?: { api_key: string; model: string; base_url: string } | undefined;
+  openai_compatible?: { base_url: string; model: string; api_key_env?: string | undefined; api_key: string } | undefined;
+  llm?: { offline: boolean; agents?: Partial<Record<LlmAgent, string | undefined>> | undefined } | undefined;
+}
+
+interface LlmProblem {
+  path: string[];
+  message: string;
+}
+
+/** True when offline mode lets these settings run: a local provider whose URL is this machine. */
+export function offlineAllowed(settings: LlmSettings): boolean {
+  return LOCAL_PROVIDERS.includes(settings.provider) && settings.base_url !== undefined && isLoopbackUrl(settings.base_url);
+}
+
+function settingsFor(config: LlmConfigView, provider: Provider, model: string | undefined): LlmSettings | LlmProblem {
+  // Present only when on, so settings built before Month 16 compare equal.
+  const offline = config.llm?.offline === true ? { offline: true } : {};
+  switch (provider) {
+    case 'openai':
+    case 'anthropic': {
+      const block = config[provider];
+      if (block === undefined) return { path: [provider, 'api_key'], message: `required — provider is "${provider}"` };
+      return { provider, api_key: block.api_key, model: model ?? block.model, ...offline };
+    }
+    case 'ollama': {
+      const block = config.ollama ?? { base_url: DEFAULT_OLLAMA_URL, model: DEFAULT_OLLAMA_MODEL };
+      return { provider, api_key: '', model: model ?? block.model, base_url: block.base_url, ...offline };
+    }
+    case 'lmstudio': {
+      const chosen = model ?? config.lmstudio?.model;
+      if (chosen === undefined) {
+        return { path: ['lmstudio', 'model'], message: 'required — the model loaded in LM Studio (or use "lmstudio:<model>")' };
+      }
+      return { provider, api_key: '', model: chosen, base_url: config.lmstudio?.base_url ?? DEFAULT_LMSTUDIO_URL, ...offline };
+    }
+    case 'gemini': {
+      const block = config.gemini;
+      if (block === undefined || block.api_key === '') {
+        return { path: ['gemini', 'api_key'], message: 'required — set GEMINI_API_KEY in .env' };
+      }
+      return { provider, api_key: block.api_key, model: model ?? block.model, base_url: block.base_url, ...offline };
+    }
+    case 'openai_compatible': {
+      const block = config.openai_compatible;
+      if (block === undefined) {
+        return { path: ['openai_compatible', 'base_url'], message: 'required — openai_compatible needs a base_url and a model' };
+      }
+      if (block.api_key_env !== undefined && block.api_key === '') {
+        return { path: ['openai_compatible', 'api_key_env'], message: block.api_key_env + ' is not set in .env' };
+      }
+      return {
+        provider,
+        api_key: block.api_key,
+        model: model ?? block.model,
+        base_url: block.base_url,
+        ...(block.api_key_env === undefined ? {} : { api_key_env: block.api_key_env }),
+        ...offline,
+      };
+    }
   }
-  return { provider: config.provider, api_key: block.api_key, model: block.model };
+}
+
+/**
+ * The model an agent uses: llm.agents.<agent> when set, otherwise `provider`
+ * and its block. Without an agent, the default. Throws ConfigError for a
+ * config the schema would have refused (a hand-built one, in tests).
+ */
+export function resolveLlm(config: LlmConfigView, agent?: LlmAgent): LlmSettings {
+  const spec = agent === undefined ? undefined : config.llm?.agents?.[agent];
+  const parsed = spec === undefined ? undefined : parseModelSpec(spec);
+  if (spec !== undefined && parsed === undefined) {
+    throw new ConfigError('llm.agents.' + String(agent) + ' must be "provider:model".');
+  }
+  const provider = parsed?.provider ?? config.provider;
+  const settings = settingsFor(config, provider, parsed?.model);
+  if ('message' in settings) {
+    if (provider === 'openai' || provider === 'anthropic') {
+      throw new ConfigError(`No ${provider} block configured for provider "${provider}".`);
+    }
+    throw new ConfigError(settings.path.join('.') + ': ' + settings.message);
+  }
+  if (settings.offline === true && !offlineAllowed(settings)) {
+    throw new ConfigError(
+      'Offline mode (llm.offline) refuses ' + provider + (agent === undefined ? '' : ' for ' + agent) +
+        ': it is not on this machine.',
+    );
+  }
+  return settings;
+}
+
+/** Every agent's model, for `vigyl doctor` and `vigyl status`. */
+export function resolveAllLlms(config: LlmConfigView): Array<{ agent: LlmAgent; settings: LlmSettings; explicit: boolean }> {
+  return LLM_AGENTS.map((agent) => ({
+    agent,
+    settings: resolveLlm(config, agent),
+    explicit: config.llm?.agents?.[agent] !== undefined,
+  }));
 }
 
 /** Which env var sets each field — used to make validation errors actionable. */
@@ -1528,9 +1775,13 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   // VIGYL_MODEL applies to whichever provider is active.
   const model = process.env['VIGYL_MODEL'];
   if (model !== undefined && model !== '') {
-    if (merged['provider'] === 'anthropic') anthropic['model'] = model;
-    else openai['model'] = model;
+    const active = merged['provider'];
+    if (active === 'anthropic') anthropic['model'] = model;
+    else if (typeof active === 'string' && active !== 'openai' && (PROVIDERS as readonly string[]).includes(active)) {
+      merged[active] = { ...(isRecord(merged[active]) ? merged[active] : {}), model };
+    } else openai['model'] = model;
   }
+  applyModelEnv(merged);
 
   const logLevel = process.env['VIGYL_LOG_LEVEL'];
   if (logLevel !== undefined && logLevel !== '') daemonSection['log_level'] = logLevel;
@@ -1625,6 +1876,43 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   if (Object.keys(emailIntake).length > 0) merged['email_intake'] = emailIntake;
 
   return merged;
+}
+
+/**
+ * Model keys that live in .env only (Month 16): GEMINI_API_KEY, and the
+ * variable openai_compatible.api_key_env names. A key written into the config
+ * file is refused, not ignored, as with the PagerDuty routing key.
+ */
+function applyModelEnv(merged: Record<string, unknown>): void {
+  const gemini = isRecord(merged['gemini']) ? { ...merged['gemini'] } : undefined;
+  if (gemini !== undefined && 'api_key' in gemini) {
+    throw new ConfigError(
+      'gemini.api_key must not be in ' + CONFIG_FILENAME + '. Remove it and put the key in .env as GEMINI_API_KEY.',
+    );
+  }
+  const geminiKey = process.env['GEMINI_API_KEY'];
+  if (geminiKey !== undefined && geminiKey.trim() !== '') merged['gemini'] = { ...(gemini ?? {}), api_key: geminiKey.trim() };
+
+  if (!isRecord(merged['openai_compatible'])) return;
+  const compatible = { ...merged['openai_compatible'] };
+  if ('api_key' in compatible) {
+    throw new ConfigError(
+      'openai_compatible.api_key must not be in ' + CONFIG_FILENAME + '. Put the key in .env and name its variable ' +
+        'in openai_compatible.api_key_env.',
+    );
+  }
+  const name = compatible['api_key_env'];
+  if (typeof name === 'string' && isEnvName(name)) {
+    if (FOREIGN_SECRET_ENVS.includes(name)) {
+      throw new ConfigError(
+        'openai_compatible.api_key_env must not be ' + name + ': that variable holds the secret of another service. ' +
+          'Give this server a variable of its own.',
+      );
+    }
+    const value = process.env[name];
+    if (value !== undefined && value.trim() !== '') compatible['api_key'] = value.trim();
+  }
+  merged['openai_compatible'] = compatible;
 }
 
 /** Non-fatal shape checks. Wrong-looking credentials are worth saying out loud. */

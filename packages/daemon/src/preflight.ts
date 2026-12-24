@@ -13,6 +13,9 @@
 import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import type { LlmSettings } from './config';
+import { SupervisorError } from './errors';
+import { modelHttp } from './llm';
+import { DEFAULT_GEMINI_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL, trimBase } from './llm-endpoints';
 import { logger } from './logger';
 import { Supervisor } from './supervisor';
 import { resolveShell } from './executor';
@@ -106,9 +109,74 @@ export async function checkOpenAIKey(apiKey: string, model: string): Promise<Che
 
 /** Check whichever provider is configured. */
 export function checkLlmKey(settings: LlmSettings): Promise<CheckResult> {
-  return settings.provider === 'openai'
-    ? checkOpenAIKey(settings.api_key, settings.model)
-    : checkAnthropicKey(settings.api_key, settings.model);
+  if (settings.provider === 'openai') return checkOpenAIKey(settings.api_key, settings.model);
+  if (settings.provider === 'anthropic') return checkAnthropicKey(settings.api_key, settings.model);
+  return checkModelEndpoint(settings);
+}
+
+function names(list: unknown, field: string): string[] {
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((item) => (item !== null && typeof item === 'object' ? (item as Record<string, unknown>)[field] : undefined))
+    .filter((value): value is string => typeof value === 'string');
+}
+
+/**
+ * Reachability for Ollama, LM Studio, Gemini and OpenAI-compatible servers
+ * (Month 16): list the models (free, no tokens) and look for the configured
+ * one. Same URL, offline and redirect rules as a real call (llm.ts modelHttp).
+ */
+export async function checkModelEndpoint(settings: LlmSettings): Promise<CheckResult> {
+  const offline = settings.offline === true;
+  const common = { method: 'GET' as const, timeoutMs: CHECK_TIMEOUT_MS, offline, what: 'list its models' };
+  try {
+    switch (settings.provider) {
+      case 'ollama': {
+        const base = trimBase(settings.base_url ?? DEFAULT_OLLAMA_URL);
+        const reply = (await modelHttp({ ...common, url: base + '/api/tags', label: 'Ollama' })) as Record<string, unknown>;
+        const models = names(reply['models'], 'name');
+        const found = models.includes(settings.model) || models.includes(settings.model + ':latest');
+        return found
+          ? { ok: true, detail: 'Ollama is running; ' + settings.model + ' is pulled.', info: { model: settings.model } }
+          : { ok: false, detail: 'Ollama is running, but ' + settings.model + ' is not pulled. Run: ollama pull ' + settings.model };
+      }
+      case 'gemini': {
+        if (offline) return { ok: false, detail: 'Offline mode (llm.offline) refuses Gemini.' };
+        if (settings.api_key === '') return { ok: false, detail: 'GEMINI_API_KEY is not set in .env.' };
+        const base = trimBase(settings.base_url ?? DEFAULT_GEMINI_URL);
+        await modelHttp({
+          ...common,
+          url: base + '/models/' + encodeURIComponent(settings.model),
+          headers: { 'x-goog-api-key': settings.api_key },
+          label: 'Gemini',
+          secrets: [settings.api_key],
+          authHint: 'GEMINI_API_KEY in .env',
+        });
+        return { ok: true, detail: 'Key valid; ' + settings.model + ' is available.', info: { model: settings.model } };
+      }
+      case 'lmstudio':
+      case 'openai_compatible': {
+        const title = settings.provider === 'lmstudio' ? 'LM Studio' : 'The OpenAI-compatible server';
+        const base = trimBase(settings.base_url ?? DEFAULT_LMSTUDIO_URL);
+        const reply = (await modelHttp({
+          ...common,
+          url: base + '/models',
+          headers: settings.api_key === '' ? {} : { Authorization: 'Bearer ' + settings.api_key },
+          label: title,
+          secrets: [settings.api_key],
+          ...(settings.api_key_env === undefined ? {} : { authHint: settings.api_key_env }),
+        })) as Record<string, unknown>;
+        const models = names(reply['data'], 'id');
+        return models.length === 0 || models.includes(settings.model)
+          ? { ok: true, detail: title + ' answered; using ' + settings.model + '.', info: { model: settings.model } }
+          : { ok: false, detail: title + ' answered, but does not list ' + settings.model + '. It has: ' + models.slice(0, 5).join(', ') };
+      }
+      default:
+        return { ok: false, detail: 'No reachability check for ' + settings.provider + '.' };
+    }
+  } catch (err) {
+    return { ok: false, detail: err instanceof SupervisorError ? err.message : describe(err) };
+  }
 }
 
 /**

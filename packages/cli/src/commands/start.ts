@@ -31,7 +31,7 @@ export async function start(options: StartOptions = {}, cwd: string = process.cw
   // that is simply not replying.
   if (options.skipChecks !== true) {
     const checks = [
-      [`${config.provider} API key`, () => checkLlmKey(resolveLlm(config))],
+      [`${resolveLlm(config, 'supervisor').provider} model`, () => checkLlmKey(resolveLlm(config, 'supervisor'))],
       ['Telegram bot token', () => checkTelegramToken(config.telegram.bot_token)],
     ] as const;
 

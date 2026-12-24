@@ -3,14 +3,22 @@
  *
  * The Supervisor needs exactly one capability from a model — "given a system
  * prompt, a user message and a schema, return an object that parses against
- * the schema" — so that is the whole interface. Each provider maps its SDK's
- * structured-output feature onto it and normalises its SDK's errors into
+ * the schema" — so that is the whole interface. Each provider maps its
+ * vendor's structured-output feature onto it and normalises its errors into
  * SupervisorError kinds, so callers (self-heal, the bot) react to a rate limit
  * or a bad key identically whichever vendor is behind it.
  *
- * Both providers enforce the schema server-side (Anthropic output_config,
- * OpenAI strict json_schema) AND re-validate client-side through the SDK's
- * zod helper, so nothing unparsed ever reaches the Supervisor.
+ * How strongly the schema is enforced differs by vendor: Anthropic
+ * output_config and OpenAI strict json_schema hold the model to it server-side;
+ * Ollama's `format`, Gemini's responseSchema (a subset of JSON Schema) and
+ * whatever an OpenAI-compatible server does with json_schema are weaker. So no
+ * provider is trusted: every answer goes through validated() below, which
+ * parses it against the zod schema here, asks once more on a failure, and
+ * then fails with kind 'invalid_output'. Nothing unparsed reaches a caller.
+ *
+ * Offline mode (llm.offline, Month 16): only a provider on this machine may be
+ * called. config.ts refuses anything else at load; each provider checks again
+ * before every request, so a provider built by hand cannot slip past it.
  */
 import Anthropic from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
@@ -18,10 +26,19 @@ import OpenAI from 'openai';
 import { LengthFinishReasonError } from 'openai/error';
 import { zodResponseFormat } from 'openai/helpers/zod';
 import type { z } from 'zod/v4';
-import type { LlmSettings } from './config';
+import type { LlmSettings, Provider } from './config';
 import { SupervisorError } from './errors';
+import {
+  DEFAULT_GEMINI_URL,
+  DEFAULT_LMSTUDIO_URL,
+  DEFAULT_OLLAMA_URL,
+  isLoopbackUrl,
+  modelEndpointProblem,
+  trimBase,
+} from './llm-endpoints';
+import { logger } from './logger';
 
-export type ProviderName = 'openai' | 'anthropic';
+export type ProviderName = Provider;
 
 export interface StructuredRequest<S extends z.ZodType> {
   /** Short identifier for the schema; OpenAI requires one. */
@@ -48,6 +65,112 @@ export interface LlmProvider {
   structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>>;
 }
 
+export interface ProviderOptions {
+  /** llm.offline: refuse to send anything off this machine. */
+  offline?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Validation: every provider's answer goes through here
+// ---------------------------------------------------------------------------
+
+/** One answer as a provider got it, before validation. */
+interface Attempt {
+  /** An object the vendor SDK already parsed. */
+  value?: unknown;
+  /** Raw model text; parsed as JSON here. */
+  text?: string;
+  /** The answer was there but unusable (bad JSON, empty). Worth one more ask. */
+  malformed?: boolean;
+  stopReason: string;
+  totalTokens: number;
+}
+
+/** One ask and one retry: a model that slips once usually gets it right the second time. */
+export const VALIDATION_ATTEMPTS = 2;
+
+const NL = String.fromCharCode(10);
+const FENCE = String.fromCharCode(96).repeat(3);
+
+/** Some servers wrap JSON in a markdown fence even when asked for JSON. */
+function unfence(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith(FENCE)) return trimmed;
+  const firstBreak = trimmed.indexOf(NL);
+  if (firstBreak < 0) return trimmed;
+  let body = trimmed.slice(firstBreak + 1);
+  if (body.trimEnd().endsWith(FENCE)) body = body.trimEnd().slice(0, -FENCE.length);
+  return body.trim();
+}
+
+async function validated<S extends z.ZodType>(
+  req: StructuredRequest<S>,
+  label: string,
+  attempt: () => Promise<Attempt>,
+): Promise<StructuredResponse<z.infer<S>>> {
+  let tokens = 0;
+  let problem = 'was empty';
+  for (let i = 0; i < VALIDATION_ATTEMPTS; i += 1) {
+    const result = await attempt();
+    tokens += result.totalTokens;
+    // A refusal or a truncation: no answer at all. Callers have their own
+    // wording for those, and asking again does not change them.
+    if (result.value === undefined && result.text === undefined && result.malformed !== true) {
+      return { parsed: undefined, stopReason: result.stopReason, totalTokens: tokens };
+    }
+    let candidate: unknown = result.value;
+    if (candidate === undefined && result.text !== undefined) {
+      try {
+        candidate = JSON.parse(unfence(result.text));
+      } catch {
+        candidate = undefined;
+      }
+    }
+    if (candidate === undefined) {
+      problem = 'was not JSON';
+    } else {
+      const check = req.schema.safeParse(candidate);
+      if (check.success) {
+        return { parsed: check.data as z.infer<S>, stopReason: result.stopReason, totalTokens: tokens };
+      }
+      problem = 'did not match the expected shape';
+    }
+    // The output itself is not logged: it can echo code and command output.
+    if (i + 1 < VALIDATION_ATTEMPTS) logger.warn('Model output failed validation; asking once more', { model: label, problem });
+  }
+  throw new SupervisorError(
+    label + ' answered ' + VALIDATION_ATTEMPTS + ' times with output that ' + problem + ' while trying to ' + req.what +
+      '. A stronger model may be needed for this task (see docs/MODELS.md).',
+    'invalid_output',
+  );
+}
+
+function refuseOffline(label: string, what: string): never {
+  throw new SupervisorError(
+    'Offline mode is on (llm.offline) and ' + label + ' is not on this machine, so Vigyl did not ' + what + '.',
+    'offline',
+  );
+}
+
+/** The SDK's own parse step threw: the model's JSON was broken or the wrong shape. */
+function isOutputParseError(err: unknown): boolean {
+  return err instanceof SyntaxError || (err instanceof Error && err.name.endsWith('ZodError'));
+}
+
+/** The JSON schema OpenAI's strict mode accepts; reused for every other vendor. */
+function openAiResponseFormat<S extends z.ZodType>(req: StructuredRequest<S>): {
+  type: 'json_schema';
+  json_schema: { name: string; strict?: boolean | null; schema?: Record<string, unknown> };
+} {
+  const format = zodResponseFormat(req.schema, req.schemaName);
+  // Only the wire fields: the helper also carries a parse function and a brand.
+  return { type: 'json_schema', json_schema: format.json_schema };
+}
+
+function jsonSchemaOf<S extends z.ZodType>(req: StructuredRequest<S>): Record<string, unknown> {
+  return openAiResponseFormat(req).json_schema.schema ?? {};
+}
+
 // ---------------------------------------------------------------------------
 // OpenAI
 // ---------------------------------------------------------------------------
@@ -61,44 +184,49 @@ export class OpenAIProvider implements LlmProvider {
     apiKey: string,
     readonly model: string,
     client?: OpenAI,
+    private readonly options: ProviderOptions = {},
   ) {
     // The SDK retries 429 and 5xx with exponential backoff itself.
     this.client = client ?? new OpenAI({ apiKey, maxRetries: 3 });
   }
 
   async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
-    try {
-      const completion = await this.client.chat.completions.parse(
-        {
-          model: this.model,
-          max_completion_tokens: req.maxTokens,
-          // Same request, same command. At the default temperature the live phone
-          // test got rmdir behind an approval on one run and a refusal on the next.
-          temperature: 0,
-          messages: [
-            { role: 'system', content: req.system },
-            { role: 'user', content: req.user },
-          ],
-          response_format: zodResponseFormat(req.schema, req.schemaName),
-        },
-        { timeout: req.timeoutMs },
-      );
+    if (this.options.offline === true) refuseOffline('OpenAI', req.what);
+    return validated(req, 'OpenAI (' + this.model + ')', async () => {
+      try {
+        const completion = await this.client.chat.completions.parse(
+          {
+            model: this.model,
+            max_completion_tokens: req.maxTokens,
+            // Same request, same command. At the default temperature the live phone
+            // test got rmdir behind an approval on one run and a refusal on the next.
+            temperature: 0,
+            messages: [
+              { role: 'system', content: req.system },
+              { role: 'user', content: req.user },
+            ],
+            response_format: zodResponseFormat(req.schema, req.schemaName),
+          },
+          { timeout: req.timeoutMs },
+        );
 
-      const choice = completion.choices[0];
-      // A refusal fills message.refusal and leaves parsed null.
-      const parsed = choice?.message.refusal ? undefined : (choice?.message.parsed ?? undefined);
-      return {
-        parsed: parsed as z.infer<S> | undefined,
-        stopReason: choice?.message.refusal ? 'refusal' : (choice?.finish_reason ?? 'unknown'),
-        totalTokens: completion.usage?.total_tokens ?? 0,
-      };
-    } catch (err) {
-      // The SDK throws on truncation rather than returning a partial object.
-      if (err instanceof LengthFinishReasonError) {
-        return { parsed: undefined, stopReason: 'length', totalTokens: 0 };
+        const choice = completion.choices[0];
+        // A refusal fills message.refusal and leaves parsed null.
+        const parsed = choice?.message.refusal ? undefined : (choice?.message.parsed ?? undefined);
+        return {
+          ...(parsed === undefined ? {} : { value: parsed }),
+          stopReason: choice?.message.refusal ? 'refusal' : (choice?.finish_reason ?? 'unknown'),
+          totalTokens: completion.usage?.total_tokens ?? 0,
+        };
+      } catch (err) {
+        // The SDK throws on truncation rather than returning a partial object.
+        if (err instanceof LengthFinishReasonError) {
+          return { stopReason: 'length', totalTokens: 0 };
+        }
+        if (isOutputParseError(err)) return { malformed: true, stopReason: 'invalid_output', totalTokens: 0 };
+        throw normaliseOpenAIError(err, req.what);
       }
-      throw normaliseOpenAIError(err, req.what);
-    }
+    });
   }
 }
 
@@ -134,30 +262,36 @@ export class AnthropicProvider implements LlmProvider {
     apiKey: string,
     readonly model: string,
     client?: Anthropic,
+    private readonly options: ProviderOptions = {},
   ) {
     this.client = client ?? new Anthropic({ apiKey, maxRetries: 3 });
   }
 
   async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
-    try {
-      const response = await this.client.messages.parse(
-        {
-          model: this.model,
-          max_tokens: req.maxTokens,
-          system: req.system,
-          messages: [{ role: 'user', content: req.user }],
-          output_config: { format: zodOutputFormat(req.schema) },
-        },
-        { timeout: req.timeoutMs },
-      );
-      return {
-        parsed: (response.parsed_output ?? undefined) as z.infer<S> | undefined,
-        stopReason: response.stop_reason ?? 'unknown',
-        totalTokens: response.usage.input_tokens + response.usage.output_tokens,
-      };
-    } catch (err) {
-      throw normaliseAnthropicError(err, req.what);
-    }
+    if (this.options.offline === true) refuseOffline('Anthropic', req.what);
+    return validated(req, 'Anthropic (' + this.model + ')', async () => {
+      try {
+        const response = await this.client.messages.parse(
+          {
+            model: this.model,
+            max_tokens: req.maxTokens,
+            system: req.system,
+            messages: [{ role: 'user', content: req.user }],
+            output_config: { format: zodOutputFormat(req.schema) },
+          },
+          { timeout: req.timeoutMs },
+        );
+        const parsed = response.parsed_output ?? undefined;
+        return {
+          ...(parsed === undefined ? {} : { value: parsed }),
+          stopReason: response.stop_reason ?? 'unknown',
+          totalTokens: response.usage.input_tokens + response.usage.output_tokens,
+        };
+      } catch (err) {
+        if (isOutputParseError(err)) return { malformed: true, stopReason: 'invalid_output', totalTokens: 0 };
+        throw normaliseAnthropicError(err, req.what);
+      }
+    });
   }
 }
 
@@ -198,11 +332,453 @@ function unexpected(err: unknown, what: string): SupervisorError {
 }
 
 // ---------------------------------------------------------------------------
+// Plain HTTP, for the providers without an SDK here (Month 16)
+// ---------------------------------------------------------------------------
+
+/** A model reply bigger than this is refused, not read. */
+export const LLM_MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const ERROR_DETAIL_CHARS = 200;
+
+interface ModelHttpCall {
+  url: string;
+  method: 'GET' | 'POST';
+  headers?: Record<string, string>;
+  body?: unknown;
+  timeoutMs: number;
+  offline: boolean;
+  /** "Ollama (llama3.1)": for messages. */
+  label: string;
+  what: string;
+  /** Values that must never appear in an error message. */
+  secrets?: string[];
+  /** What to check on HTTP 401/403. */
+  authHint?: string;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function count(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function printableOnly(text: string): string {
+  let out = '';
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    out += code < 32 || (code >= 127 && code <= 159) || code === 0x2028 || code === 0x2029 ? ' ' : char;
+  }
+  return out;
+}
+
+/** The server's own explanation (Ollama: "model 'x' not found"), short, printable and redacted. */
+function errorDetail(text: string, secrets: readonly string[]): string {
+  let detail = '';
+  try {
+    const body = asRecord(JSON.parse(text));
+    const error = body['error'];
+    if (typeof error === 'string') detail = error;
+    else if (typeof asRecord(error)['message'] === 'string') detail = asRecord(error)['message'] as string;
+    else if (typeof body['message'] === 'string') detail = body['message'];
+  } catch {
+    detail = '';
+  }
+  for (const secret of secrets) if (secret !== '') detail = detail.split(secret).join('[redacted]');
+  detail = printableOnly(detail).trim().slice(0, ERROR_DETAIL_CHARS);
+  return detail === '' ? '' : ': ' + detail;
+}
+
+async function readCapped(response: Response): Promise<string> {
+  const declared = Number(response.headers.get('content-length') ?? '');
+  if (Number.isFinite(declared) && declared > LLM_MAX_RESPONSE_BYTES) throw new RangeError('too large');
+  if (!response.body) return '';
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > LLM_MAX_RESPONSE_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new RangeError('too large');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/**
+ * One JSON request to a model server: the URL rule again (https, or http to
+ * this machine), offline mode again, no redirects (one would carry the prompt
+ * and the key somewhere else), a timeout and a size cap.
+ */
+export async function modelHttp(call: ModelHttpCall): Promise<unknown> {
+  const problem = modelEndpointProblem(call.url);
+  if (problem !== '') throw new SupervisorError('The ' + call.label + ' URL ' + problem + '.', 'api');
+  if (call.offline && !isLoopbackUrl(call.url)) refuseOffline(call.label, call.what);
+  const secrets = call.secrets ?? [];
+
+  const controller = new AbortController();
+  // Not unref'd: the request below waits on it.
+  const timer = setTimeout(() => controller.abort(), call.timeoutMs);
+  try {
+    let response: Response;
+    try {
+      response = await fetch(call.url, {
+        method: call.method,
+        headers: {
+          Accept: 'application/json',
+          ...(call.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          ...(call.headers ?? {}),
+        },
+        ...(call.body === undefined ? {} : { body: JSON.stringify(call.body) }),
+        redirect: 'error',
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new SupervisorError('Timed out waiting for ' + call.label + ' to ' + call.what + '.', 'timeout', err);
+      }
+      throw new SupervisorError('Could not reach ' + call.label + ' to ' + call.what + '. Is it running?', 'connection', err);
+    }
+
+    let text: string;
+    try {
+      text = await readCapped(response);
+    } catch (err) {
+      if (controller.signal.aborted) {
+        throw new SupervisorError('Timed out waiting for ' + call.label + ' to ' + call.what + '.', 'timeout', err);
+      }
+      if (err instanceof RangeError) {
+        throw new SupervisorError(call.label + ' sent a reply larger than ' + LLM_MAX_RESPONSE_BYTES + ' bytes.', 'api');
+      }
+      throw new SupervisorError('Could not read the reply from ' + call.label + '.', 'connection', err);
+    }
+
+    const status = response.status;
+    if (status === 401 || status === 403) {
+      throw new SupervisorError(
+        call.label + ' rejected the credentials (HTTP ' + status + ').' + (call.authHint ? ' Check ' + call.authHint + '.' : ''),
+        'auth',
+      );
+    }
+    if (status === 429) throw new SupervisorError(call.label + ' rate limited the request (HTTP 429). Try again shortly.', 'rate_limit');
+    if (status < 200 || status >= 300) {
+      throw new SupervisorError(
+        call.label + ' error (HTTP ' + status + ') while trying to ' + call.what + errorDetail(text, secrets) + '.',
+        'api',
+      );
+    }
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new SupervisorError(call.label + ' did not answer with JSON.', 'api');
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Ollama
+// ---------------------------------------------------------------------------
+
+/**
+ * A local Ollama server: POST /api/chat with `format` set to the JSON schema
+ * (Ollama 0.5+ constrains decoding to it). Small local models still drift, so
+ * the answer is validated like every other.
+ */
+export class OllamaProvider implements LlmProvider {
+  readonly name = 'ollama' as const;
+  private readonly baseUrl: string;
+
+  constructor(
+    readonly model: string,
+    baseUrl: string = DEFAULT_OLLAMA_URL,
+    private readonly options: ProviderOptions = {},
+  ) {
+    this.baseUrl = trimBase(baseUrl);
+  }
+
+  structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
+    const label = 'Ollama (' + this.model + ')';
+    return validated(req, label, async () => {
+      const reply = asRecord(
+        await modelHttp({
+          url: this.baseUrl + '/api/chat',
+          method: 'POST',
+          body: {
+            model: this.model,
+            stream: false,
+            format: jsonSchemaOf(req),
+            options: { temperature: 0, num_predict: req.maxTokens },
+            messages: [
+              { role: 'system', content: req.system },
+              { role: 'user', content: req.user },
+            ],
+          },
+          timeoutMs: req.timeoutMs,
+          offline: this.options.offline === true,
+          label,
+          what: req.what,
+        }),
+      );
+      const content = asRecord(reply['message'])['content'];
+      const stopReason = typeof reply['done_reason'] === 'string' ? reply['done_reason'] : 'stop';
+      const totalTokens = count(reply['prompt_eval_count']) + count(reply['eval_count']);
+      if (stopReason === 'length') return { stopReason: 'length', totalTokens };
+      if (typeof content !== 'string' || content.trim() === '') return { malformed: true, stopReason, totalTokens };
+      return { text: content, stopReason, totalTokens };
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OpenAI-compatible servers (LM Studio, vLLM, llama.cpp, hosted gateways)
+// ---------------------------------------------------------------------------
+
+/**
+ * Any server that speaks OpenAI's /chat/completions. The request is the one
+ * OpenAIProvider sends (the same strict json_schema response_format, built by
+ * the same helper), but it goes through modelHttp rather than the OpenAI SDK:
+ * the SDK follows redirects and its errors name OPENAI_API_KEY, both wrong for
+ * a server the operator chose.
+ */
+export class OpenAICompatibleProvider implements LlmProvider {
+  readonly name: ProviderName = 'openai_compatible';
+  protected readonly title: string = 'OpenAI-compatible server';
+  private readonly baseUrl: string;
+
+  constructor(
+    readonly model: string,
+    baseUrl: string,
+    private readonly apiKey: string = '',
+    private readonly options: ProviderOptions & { keyName?: string } = {},
+  ) {
+    this.baseUrl = trimBase(baseUrl);
+  }
+
+  structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
+    const label = this.title + ' (' + this.model + ')';
+    return validated(req, label, async () => {
+      const reply = asRecord(
+        await modelHttp({
+          url: this.baseUrl + '/chat/completions',
+          method: 'POST',
+          headers: this.apiKey === '' ? {} : { Authorization: 'Bearer ' + this.apiKey },
+          body: {
+            model: this.model,
+            temperature: 0,
+            max_tokens: req.maxTokens,
+            stream: false,
+            messages: [
+              { role: 'system', content: req.system },
+              { role: 'user', content: req.user },
+            ],
+            response_format: openAiResponseFormat(req),
+          },
+          timeoutMs: req.timeoutMs,
+          offline: this.options.offline === true,
+          label,
+          what: req.what,
+          secrets: [this.apiKey],
+          ...(this.options.keyName === undefined ? {} : { authHint: this.options.keyName }),
+        }),
+      );
+      const choices = reply['choices'];
+      const choice = asRecord(Array.isArray(choices) ? choices[0] : undefined);
+      const message = asRecord(choice['message']);
+      const totalTokens = count(asRecord(reply['usage'])['total_tokens']);
+      const finish = typeof choice['finish_reason'] === 'string' ? choice['finish_reason'] : 'unknown';
+      if (typeof message['refusal'] === 'string' && message['refusal'] !== '') return { stopReason: 'refusal', totalTokens };
+      if (finish === 'length') return { stopReason: 'length', totalTokens };
+      const content = message['content'];
+      if (typeof content !== 'string' || content.trim() === '') return { malformed: true, stopReason: finish, totalTokens };
+      return { text: content, stopReason: finish, totalTokens };
+    });
+  }
+}
+
+/** LM Studio's local server (Developer tab, "Start server"): OpenAI-compatible on :1234/v1. */
+export class LmStudioProvider extends OpenAICompatibleProvider {
+  override readonly name: ProviderName = 'lmstudio';
+  protected override readonly title: string = 'LM Studio';
+
+  constructor(model: string, baseUrl: string = DEFAULT_LMSTUDIO_URL, apiKey = '', options: ProviderOptions = {}) {
+    super(model, baseUrl, apiKey, options);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Gemini
+// ---------------------------------------------------------------------------
+
+const GEMINI_DEPTH = 16;
+
+/**
+ * Gemini's responseSchema is an OpenAPI subset: no $ref, no additionalProperties,
+ * no const, enums of strings only, nullable instead of a null type. Translate
+ * what it can express and drop the rest; validated() enforces the full schema.
+ */
+export function toGeminiSchema(node: unknown, root: Record<string, unknown> = asRecord(node), depth = 0): Record<string, unknown> {
+  const schema = asRecord(node);
+  if (depth > GEMINI_DEPTH) return { type: 'STRING' };
+  const ref = schema['$ref'];
+  if (typeof ref === 'string') {
+    const parts = ref.startsWith('#/') ? ref.slice(2).split('/') : [];
+    let target: unknown = root;
+    for (const part of parts) target = asRecord(target)[part];
+    return toGeminiSchema(target, root, depth + 1);
+  }
+  const out: Record<string, unknown> = {};
+  if (typeof schema['description'] === 'string') out['description'] = schema['description'];
+
+  const variants = Array.isArray(schema['anyOf']) ? schema['anyOf'] : Array.isArray(schema['oneOf']) ? schema['oneOf'] : undefined;
+  if (variants !== undefined) {
+    const real = variants.filter((v) => asRecord(v)['type'] !== 'null');
+    const nullable = real.length < variants.length;
+    if (real.length === 1) return { ...toGeminiSchema(real[0], root, depth + 1), ...out, ...(nullable ? { nullable: true } : {}) };
+    return { ...out, anyOf: real.map((v) => toGeminiSchema(v, root, depth + 1)), ...(nullable ? { nullable: true } : {}) };
+  }
+
+  let type = schema['type'];
+  if (Array.isArray(type)) {
+    const real = type.filter((t) => t !== 'null');
+    if (real.length < type.length) out['nullable'] = true;
+    type = real[0];
+  }
+  const values = Array.isArray(schema['enum']) ? schema['enum'] : 'const' in schema ? [schema['const']] : undefined;
+  if (values !== undefined && values.every((v) => typeof v === 'string')) {
+    return { ...out, type: 'STRING', enum: values };
+  }
+  switch (type) {
+    case 'object': {
+      const properties = asRecord(schema['properties']);
+      const converted: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(properties)) converted[key] = toGeminiSchema(value, root, depth + 1);
+      const required = Array.isArray(schema['required'])
+        ? schema['required'].filter((r): r is string => typeof r === 'string' && r in converted)
+        : [];
+      return {
+        ...out,
+        type: 'OBJECT',
+        properties: converted,
+        ...(required.length > 0 ? { required } : {}),
+        propertyOrdering: Object.keys(converted),
+      };
+    }
+    case 'array':
+      return {
+        ...out,
+        type: 'ARRAY',
+        items: toGeminiSchema(schema['items'], root, depth + 1),
+        ...(typeof schema['minItems'] === 'number' ? { minItems: schema['minItems'] } : {}),
+        ...(typeof schema['maxItems'] === 'number' ? { maxItems: schema['maxItems'] } : {}),
+      };
+    case 'integer':
+      return { ...out, type: 'INTEGER' };
+    case 'number':
+      return { ...out, type: 'NUMBER' };
+    case 'boolean':
+      return { ...out, type: 'BOOLEAN' };
+    default:
+      return { ...out, type: 'STRING' };
+  }
+}
+
+const GEMINI_REFUSALS = new Set(['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII']);
+
+/**
+ * Google's Gemini API: models/<model>:generateContent with a responseSchema.
+ * The key goes in the x-goog-api-key header, never the URL, so it cannot end up
+ * in a log line that prints a URL.
+ */
+export class GeminiProvider implements LlmProvider {
+  readonly name = 'gemini' as const;
+  private readonly baseUrl: string;
+
+  constructor(
+    private readonly apiKey: string,
+    readonly model: string,
+    baseUrl: string = DEFAULT_GEMINI_URL,
+    private readonly options: ProviderOptions = {},
+  ) {
+    this.baseUrl = trimBase(baseUrl);
+  }
+
+  async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
+    const label = 'Gemini (' + this.model + ')';
+    // Google's servers are never on this machine, whatever base_url says.
+    if (this.options.offline === true) refuseOffline('Gemini', req.what);
+    if (this.apiKey === '') throw new SupervisorError('GEMINI_API_KEY is not set in .env.', 'auth');
+    return validated(req, label, async () => {
+      const reply = asRecord(
+        await modelHttp({
+          url: this.baseUrl + '/models/' + encodeURIComponent(this.model) + ':generateContent',
+          method: 'POST',
+          headers: { 'x-goog-api-key': this.apiKey },
+          body: {
+            systemInstruction: { parts: [{ text: req.system }] },
+            contents: [{ role: 'user', parts: [{ text: req.user }] }],
+            generationConfig: {
+              temperature: 0,
+              maxOutputTokens: req.maxTokens,
+              responseMimeType: 'application/json',
+              responseSchema: toGeminiSchema(jsonSchemaOf(req)),
+            },
+          },
+          timeoutMs: req.timeoutMs,
+          offline: false,
+          label,
+          what: req.what,
+          secrets: [this.apiKey],
+          authHint: 'GEMINI_API_KEY in .env',
+        }),
+      );
+      const totalTokens = count(asRecord(reply['usageMetadata'])['totalTokenCount']);
+      if (typeof asRecord(reply['promptFeedback'])['blockReason'] === 'string') return { stopReason: 'refusal', totalTokens };
+      const candidates = reply['candidates'];
+      const candidate = asRecord(Array.isArray(candidates) ? candidates[0] : undefined);
+      const finish = typeof candidate['finishReason'] === 'string' ? candidate['finishReason'] : 'unknown';
+      if (GEMINI_REFUSALS.has(finish)) return { stopReason: 'refusal', totalTokens };
+      if (finish === 'MAX_TOKENS') return { stopReason: 'length', totalTokens };
+      const parts = asRecord(candidate['content'])['parts'];
+      const text = Array.isArray(parts)
+        ? parts.map((part) => asRecord(part)['text']).filter((t): t is string => typeof t === 'string').join('')
+        : '';
+      if (text.trim() === '') return { malformed: true, stopReason: finish, totalTokens };
+      return { text, stopReason: finish, totalTokens };
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
 
 export function createProvider(settings: LlmSettings): LlmProvider {
-  return settings.provider === 'openai'
-    ? new OpenAIProvider(settings.api_key, settings.model)
-    : new AnthropicProvider(settings.api_key, settings.model);
+  const options: ProviderOptions = { offline: settings.offline === true };
+  switch (settings.provider) {
+    case 'anthropic':
+      return new AnthropicProvider(settings.api_key, settings.model, undefined, options);
+    case 'ollama':
+      return new OllamaProvider(settings.model, settings.base_url ?? DEFAULT_OLLAMA_URL, options);
+    case 'lmstudio':
+      return new LmStudioProvider(settings.model, settings.base_url ?? DEFAULT_LMSTUDIO_URL, settings.api_key, options);
+    case 'gemini':
+      return new GeminiProvider(settings.api_key, settings.model, settings.base_url ?? DEFAULT_GEMINI_URL, options);
+    case 'openai_compatible':
+      if (settings.base_url === undefined) {
+        throw new SupervisorError('openai_compatible needs a base_url in vigyl.config.json.', 'api');
+      }
+      return new OpenAICompatibleProvider(settings.model, settings.base_url, settings.api_key, {
+        ...options,
+        ...(settings.api_key_env === undefined ? {} : { keyName: settings.api_key_env }),
+      });
+    case 'openai':
+    default:
+      return new OpenAIProvider(settings.api_key, settings.model, undefined, options);
+  }
 }
