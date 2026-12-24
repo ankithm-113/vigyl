@@ -110,6 +110,12 @@ variables always beat `.env`.
     // bot_token and app_token come from .env: SLACK_BOT_TOKEN, SLACK_APP_TOKEN
   },
 
+  "relay": {
+    "enabled": false,                 // reach this machine from the app on any network; off until you turn it on
+    "url": ""                         // wss:// origin, e.g. wss://relay.vigyl.dev (ws:// only to 127.0.0.1)
+    // needs a paid licence; frames are end-to-end encrypted: see docs/RELAY.md and `vigyl relay`
+  },
+
   "webhooks": {
     "enabled": false,                 // incoming webhooks (Zapier, n8n, Make); off until you turn it on
     "host": "127.0.0.1",              // a non-loopback address is logged as a warning: plain HTTP
@@ -518,6 +524,23 @@ same `/webhook/<id>` path. Setting `host` to anything other than loopback
 (`0.0.0.0`, a LAN address) is allowed and logged as a warning when the server
 starts.
 
+**`relay`** lets the app reach this machine from any network without opening
+a port: the daemon dials **out** to the relay over `wss://`, and the phone
+meets it there. It is **off by default**; turn it on with `vigyl relay enable`
+(or set `relay.enabled` and `relay.url`) and restart. `url` must be a `wss://`
+origin with no path or query string; plain `ws://` is accepted only to
+`127.0.0.1`. It needs a paid licence: the daemon trades its licence key for a
+15-minute relay credential at `billing.url` and refreshes it while connected.
+Frames through the relay are end-to-end encrypted with each device's own
+secret (AES-256-GCM, keys from HKDF-SHA256); the relay sees room ids, device
+ids, sizes and timing, never commands, output or approvals. Relayed phones are
+served by the same WebSocket handlers as direct ones, so device auth, owners
+and approvals are unchanged, and the LAN listener (`ws.enabled`) can stay off.
+A phone pairs once on the LAN, where the daemon hands it a relay credential
+(`/relay`); after that the app's "via relay" entry connects through the relay.
+`vigyl relay status` shows the state and this server's id on the relay. There
+are no environment overrides for this block. Details: [RELAY.md](RELAY.md).
+
 **`api`** is the REST API for CI pipelines and scripts: `POST /v1/commands`,
 `GET /v1/commands/<id>`, `GET /v1/commands`, `GET /v1/status` and
 `GET /v1/metrics`, authenticated with `Authorization: Bearer <key>`. It is
@@ -745,6 +768,8 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── plugins/<name>/         an installed plugin: its npm packages and vigyl-plugin.json
 ├── oncall.json             the on-call schedule (0600, under workspace_root)
 ├── server-id               this server's id for the app's server panel (0600, under workspace_root)
+├── relay-key.pem           the room key that signs phones' relay credentials (0600, under workspace_root)
+├── relay-state.json        relay connection state for `vigyl relay status`, no secrets (under workspace_root)
 ├── baselines.json          anomaly baselines, when monitor.anomaly is on (0600, under workspace_root)
 ├── audit/                  the audit log: audit-YYYY-MM.jsonl, head.json (0600, under workspace_root)
 └── logs/

@@ -12,6 +12,7 @@ import {
   ConfigError,
   type DashboardServer,
   OnCallStore,
+  RelayClient,
   SlackInterface,
   TeamManager,
   TelegramInterface,
@@ -19,7 +20,10 @@ import {
   VigylWebSocketServer,
   WebhookStore,
   type WebhookServer,
+  billingCredentialSource,
   listDevices,
+  loadOrCreateRelayKey,
+  loadOrCreateServerId,
   loadConfig,
   logger,
   redactSecrets,
@@ -68,7 +72,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   // reachable from Telegram, and killing a working interface because an
   // optional one could not start would be the wrong trade.
   let ws: VigylWebSocketServer | undefined;
-  if (config.ws.enabled) {
+  // The relay (Month 10) serves its phones through this same server, so it is
+  // built when either is on; only ws.enabled opens the LAN listener.
+  let relay: RelayClient | undefined;
+  if (config.ws.enabled || config.relay.enabled) {
     // Team invites (Month 4 Days 15-16): the devices already authorized here
     // were added by the machine owner, so sync() makes them admins; the seat
     // limit comes from the licence on every check.
@@ -83,8 +90,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       port: config.ws.port,
       host: config.ws.host,
       workspaceRoot: config.workspace_root,
+      listen: config.ws.enabled,
       team,
       onCall,
+      relay: { grantFor: (deviceId) => relay?.grantFor(deviceId) },
       // For /server: which interfaces are actually up right now.
       interfaces: () => ({
         telegram: telegramRunning,
@@ -100,6 +109,33 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       console.error(chalk.yellow(`\n⚠ WebSocket server did not start: ${reason}`));
       console.error(chalk.gray('  Telegram still works.\n'));
       ws = undefined;
+    }
+  }
+
+  // The relay: dial out, reconnect with backoff, never fatal. A refused
+  // licence or an unreachable relay is logged and retried; Telegram still works.
+  if (config.relay.enabled && ws) {
+    const stateDir = path.join(config.workspace_root, '.vigyl');
+    try {
+      const key = loadOrCreateRelayKey(stateDir);
+      relay = new RelayClient({
+        url: config.relay.url,
+        stateDir,
+        server: ws,
+        key,
+        credentials: billingCredentialSource({
+          billingUrl: config.billing.url,
+          stateDir,
+          serverId: loadOrCreateServerId(stateDir),
+          clientKey: key.publicKey,
+        }),
+      });
+      relay.start();
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      logger.error('Relay could not start', { reason });
+      console.error(chalk.yellow(`⚠ Relay did not start: ${reason}`));
+      relay = undefined;
     }
   }
 
@@ -266,6 +302,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     void (async () => {
       try {
         await bot.stop();
+        if (relay) await relay.stop();
         if (ws) await ws.stop();
         if (dashboard) await dashboard.stop();
         if (slack) await slack.stop();
@@ -299,7 +336,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   console.log(chalk.green('\n✓ Vigyl is running'));
   console.log(chalk.gray(`  Workspace: ${config.workspace_root}`));
   console.log(chalk.gray('  Message your Telegram bot to control this server.'));
-  if (ws) {
+  if (relay) {
+    console.log(chalk.gray(`  Relay: ${config.relay.url} (end-to-end encrypted; check: vigyl relay status)`));
+  }
+  if (ws && config.ws.enabled) {
     console.log(
       chalk.gray(`  WebSocket: ws://${config.ws.host}:${config.ws.port} (${ws.deviceCount} device(s))`),
     );
