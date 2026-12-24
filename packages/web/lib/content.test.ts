@@ -37,7 +37,7 @@ const FORBIDDEN = [
 ];
 
 test('only approved dollar amounts may appear', () => {
-  const prices = new Set(['$0', '$49', '$149', '$392', '$1,192', '$499', '$3,990']);
+  const prices = new Set(['$0', '$49', '$149', '$392', '$1,192', '$499', '$3,990', '$1,998']);
   for (const text of strings([content, pages])) {
     const prose = text.replace(/[$][{][A-Z_]+[}]/g, '');
     for (const amount of prose.match(/[$][ ]*[0-9,]*([.][0-9]+)?[a-zA-Z]*/g) ?? []) {
@@ -59,6 +59,22 @@ test('content makes no unsupported claims', () => {
     const found = phrase === 'SLA' ? /(^|[^a-z])slas?([^a-z]|$)/i.test(claims) : claims.toLowerCase().includes(phrase.toLowerCase());
     assert.ok(!found, `content must not contain ${JSON.stringify(phrase)}`);
   }
+});
+
+test('Enterprise lists only the documented features and makes no service or certification claims', () => {
+  const { features, pricing } = content.enterprise;
+  assert.deepEqual(features.map(feature => feature.title), [
+    'SAML sign-in', 'Unlimited seats', 'On-call rotation', 'PagerDuty escalation', 'Signed webhooks', 'Priority email support',
+  ]);
+  const page = strings(content.enterprise).join(' ').toLowerCase().replaceAll('-', ' ');
+  for (const phrase of [
+    'dedicated slack', 'slack channel', 'dedicated infrastructure', 'multi tenant isolation', 'multitenant isolation',
+    'soc', 'hipaa', 'gdpr', 'logo', 'testimonial',
+  ]) assert.ok(!page.includes(phrase), 'Enterprise mentions ' + phrase);
+  assert.equal(pricing.price + pricing.period, '$499 / month');
+  assert.equal(pricing.annualPrice, '$3,990 / year');
+  assert.equal(pricing.saving, 'Save $1,998 a year');
+  assert.equal(pricing.action.href, '/checkout?plan=enterprise');
 });
 
 test('the install command is the scoped package, never an unscoped "vigyl"', () => {
@@ -91,7 +107,7 @@ test('every external link is https and on the allowlist', () => {
 });
 
 /** Root-relative links to pages this site actually has. */
-const ROUTES = ['/', '/activate', '/checkout', '/docs', '/works', '/security', '/about', '/pricing', '/blog', '/terms', '/privacy'];
+const ROUTES = ['/', '/activate', '/checkout', '/docs', '/works', '/security', '/about', '/pricing', '/enterprise', '/blog', '/terms', '/privacy'];
 
 function isInternal(href: string): boolean {
   return href.startsWith('/') && !href.startsWith('//');
@@ -235,11 +251,11 @@ test('the plans section keeps "See prices" and links the checkout page', () => {
   assert.deepEqual(content.plans.checkoutLink, { label: 'Buy Pro, Team or Enterprise', href: '/checkout' });
 });
 
-test('Netlify can discover both signup forms and their posted fields', () => {
+test('Netlify can discover all forms and their posted fields', () => {
   const page = readFileSync('public/__forms.html', 'utf8');
   const forms = page.split('<form ').slice(1).map((part) => part.split('</form>')[0]!);
-  assert.equal(forms.length, 2);
-  for (const name of ['waitlist', 'newsletter']) {
+  assert.equal(forms.length, 3);
+  for (const name of ['waitlist', 'newsletter', 'enterprise']) {
     const form = forms.find((part) => part.startsWith('name="' + name + '"'));
     assert.ok(form);
     for (const field of [

@@ -9,7 +9,10 @@ export function Plans() {
           <h2>{plan.price}{plan.period && <span>{plan.period}</span>}</h2>
           <p>{plan.annualPrice ?? plan.summary}</p>
           <ul>{plan.features.map((feature) => <li key={feature}>{feature}</li>)}</ul>
-          <a href={plan.action.href}>{plan.action.label}</a>
+          <div className="mt-auto flex flex-wrap gap-x-5 gap-y-2">
+            <a href={plan.action.href}>{plan.action.label}</a>
+            {plan.details && <a href={plan.details.href}>{plan.details.label}</a>}
+          </div>
         </article>
       ))}
     </section>
