@@ -272,6 +272,83 @@ regression. Off by default; see [DEPLOY-WATCH.md](DEPLOY-WATCH.md).
 
 There is no setting that rolls back, or starts a playbook, without a person.
 
+## Secrets gate
+
+Scan the workspace with your own `gitleaks` before every deploy and stop the
+deploy when it finds a secret. Off by default; see [SECURITY-SCANS.md](SECURITY-SCANS.md).
+
+```json
+{
+  "secrets_gate": { "enabled": false, "block": true, "timeout_seconds": 120 }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Run `gitleaks detect --no-git --redact` on the workspace before each deploy command and deploy tool. |
+| `block` | `true` | Stop the deploy on findings (or when gitleaks fails). `false` reports and lets it go on. |
+| `timeout_seconds` | `120` | How long a scan may take (5-900). |
+
+A missing gitleaks never blocks: the daemon warns once and the deploy goes to
+its normal approval.
+
+## Certificate and domain expiry
+
+Check TLS certificates and domain registrations daily and alert at 30, 14, 7
+and 1 days. See [CERT-WATCH.md](CERT-WATCH.md).
+
+```json
+{
+  "cert_watch": {
+    "hosts": ["example.com", "api.example.com:8443"],
+    "thresholds_days": [30, 14, 7, 1],
+    "check_domains": true,
+    "propose_renew": false
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `true` | Run the daily check when `hosts` is not empty. |
+| `hosts` | `[]` | `host` or `host:port` (443 by default), at most 100. IPv4 addresses work; IPv6 does not. |
+| `thresholds_days` | `[30, 14, 7, 1]` | Days left at which an alert goes out, once each per host and certificate. |
+| `interval_hours` | `24` | Hours between checks (1-168). |
+| `check_domains` | `true` | Also read each host's domain expiry from RDAP (rdap.org). Errors leave it empty. |
+| `propose_renew` | `false` | With a certificate alert, ask to run `certbot renew` (an approval; never run on its own). |
+
+## Backup verification
+
+Check that Postgres dumps exist, are recent, are readable by `pg_restore`, and
+optionally restore into a scratch database. Off by default; see [BACKUP-VERIFY.md](BACKUP-VERIFY.md).
+
+```json
+{
+  "backup_verify": {
+    "enabled": true,
+    "jobs": [
+      {
+        "name": "main",
+        "file": "backups/db-*.dump",
+        "min_bytes": 1024,
+        "max_age_hours": 26,
+        "restore": { "scratch_url_env": "BACKUP_SCRATCH_URL", "table": "public.users", "min_rows": 1 }
+      }
+    ]
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `enabled` | `false` | Run every job daily. `vigyl backup verify` works either way. |
+| `interval_hours` | `24` | Hours between runs (1-168). |
+| `jobs[].name` | required | Lowercase letters, digits, `-` and `_`. |
+| `jobs[].file` or `jobs[].dir` | one required | A file or `*`/`?` glob in the workspace (newest match), or the newest file in a workspace directory. |
+| `jobs[].min_bytes` | `1024` | Smaller fails. |
+| `jobs[].max_age_hours` | `26` | Older fails. |
+| `jobs[].restore` | none | Optional full restore: `scratch_url_env` (the NAME of an env var holding the URL), `table` (optional row count target), `min_rows` (default 1), `timeout_minutes` (default 30). The database name must contain `scratch` or `verify`. |
+
 ## Audit log
 
 Always on. See [AUDIT.md](AUDIT.md) for what is recorded, the entry format,
@@ -849,6 +926,8 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── relay-state.json        relay connection state for `vigyl relay status`, no secrets (under workspace_root)
 ├── baselines.json          anomaly baselines, when monitor.anomaly is on (0600, under workspace_root)
 ├── audit/                  the audit log: audit-YYYY-MM.jsonl, head.json (0600, under workspace_root)
+├── cert-watch.json         which certificate and domain alerts were sent (0600, under workspace_root)
+├── backup-verify.json      the last 200 backup checks, pass/fail per step (0600, under workspace_root)
 └── logs/
     ├── daemon.log          structured JSON, credentials redacted
     ├── daemon.out          stdout/stderr of the background process
