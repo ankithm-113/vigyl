@@ -309,10 +309,10 @@ describe('dry run (64)', () => {
     fs.mkdirSync(path.join(dir, 'logs'));
     const touched = commandPaths('tar -czf --file=out.tgz logs ../secret > report.txt', dir);
     const byArg = new Map(touched.map((t) => [t.arg, t]));
-    assert.equal(byArg.get('logs')?.inside, true);
-    assert.equal(byArg.get('../secret')?.inside, false);
-    assert.equal(byArg.get('out.tgz')?.inside, true);
-    assert.equal(byArg.get('report.txt')?.inside, true);
+    assert.equal(byArg.get('logs')?.inside, true, 'logs: ' + JSON.stringify(byArg.get('logs')));
+    assert.equal(byArg.get('../secret')?.inside, false, '../secret: ' + JSON.stringify(byArg.get('../secret')));
+    assert.equal(byArg.get('out.tgz')?.inside, true, 'out.tgz: ' + JSON.stringify(byArg.get('out.tgz')));
+    assert.equal(byArg.get('report.txt')?.inside, true, 'report.txt: ' + JSON.stringify(byArg.get('report.txt')));
     assert.equal(commandPaths('git push origin main', dir).length, 0, 'subcommands and plain words are not paths');
     assert.equal(commandPaths('rm *.log', dir)[0]?.pattern, true);
   });

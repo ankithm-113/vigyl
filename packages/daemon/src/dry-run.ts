@@ -146,7 +146,7 @@ export function commandPaths(command: string, workspaceRoot: string): PathTouch[
     const redirected = afterRedirect;
     afterRedirect = false;
     if (candidate === '' || candidate.includes('://')) continue;
-    const resolved = path.resolve(workspaceRoot, candidate);
+    const resolved = path.resolve(rootCanonical, candidate);
     let exists = false;
     try {
       exists = fs.existsSync(resolved);
