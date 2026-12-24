@@ -284,6 +284,20 @@ describe('alerts over a live connection', () => {
     await stop();
   });
 
+  it('stops sending to a device revoked while it is still connected', async () => {
+    const { port, owner, logFile } = await start();
+    const client = await open(port, owner);
+    await until(() => client.frames.some((f) => f.type === 'hello'), 'hello');
+    // Revoked: gone from the device map, though its socket has not closed yet.
+    (server as unknown as { devices: Map<string, unknown> }).devices.delete(owner.deviceId);
+    await fsp.appendFile(logFile, 'ERROR api crashed after the revoke' + NL);
+    await (daemon as unknown as { logWatcher: { poll(): Promise<unknown> } }).logWatcher.poll();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(alerts(client.frames).length, 0, 'a revoked device gets no alerts');
+    client.socket.close();
+    await stop();
+  });
+
   it('sends an escalation and a health alert as frames', async () => {
     const { port, owner } = await start();
     const client = await open(port, owner);
