@@ -534,6 +534,79 @@ saml
     finish(await samlDisable());
   });
 
+// `vigyl plugin ...` — third-party MCP servers (Month 9). The registry is
+// bundled with the CLI; installs are pinned, script-free and integrity-checked.
+const plugin = program
+  .command('plugin')
+  .description('Find, install and manage third-party MCP plugins');
+
+plugin
+  .command('search')
+  .description('Search the bundled plugin registry')
+  .argument('[query]', 'words to look for in names and descriptions')
+  .option('--registry <file>', 'use this registry file instead of the bundled one')
+  .action(async (query: string | undefined, options: { registry?: string }) => {
+    const { pluginSearch } = await import('./commands/plugin');
+    finish(pluginSearch(query, options));
+  });
+
+plugin
+  .command('info')
+  .description('Show what a plugin installs and runs')
+  .argument('<name>', 'the plugin name')
+  .option('--registry <file>', 'use this registry file instead of the bundled one')
+  .action(async (name: string, options: { registry?: string }) => {
+    const { pluginInfo } = await import('./commands/plugin');
+    finish(pluginInfo(name, options));
+  });
+
+plugin
+  .command('install')
+  .description('Install a plugin (pinned version, no install scripts, integrity-checked); it starts disabled')
+  .argument('<name>', 'the plugin name')
+  .option('--yes', 'do not ask for the typed confirmation (for scripts)')
+  .option('--registry <file>', 'use this registry file instead of the bundled one')
+  .action(async (name: string, options: { yes?: boolean; registry?: string }) => {
+    const { pluginInstall } = await import('./commands/plugin');
+    finish(await pluginInstall(name, options));
+  });
+
+plugin
+  .command('list')
+  .description('List installed plugins')
+  .action(async () => {
+    const { pluginList } = await import('./commands/plugin');
+    finish(pluginList());
+  });
+
+plugin
+  .command('enable')
+  .description('Let the daemon start an installed plugin (checks its files again)')
+  .argument('<name>', 'the plugin name')
+  .option('--yes', 'do not ask for the typed confirmation (for scripts)')
+  .action(async (name: string, options: { yes?: boolean }) => {
+    const { pluginEnable } = await import('./commands/plugin');
+    finish(await pluginEnable(name, options));
+  });
+
+plugin
+  .command('disable')
+  .description('Stop the daemon starting a plugin (files are kept)')
+  .argument('<name>', 'the plugin name')
+  .action(async (name: string) => {
+    const { pluginDisable } = await import('./commands/plugin');
+    finish(pluginDisable(name));
+  });
+
+plugin
+  .command('remove')
+  .description('Remove a plugin from the config and delete its files')
+  .argument('<name>', 'the plugin name')
+  .action(async (name: string) => {
+    const { pluginRemove } = await import('./commands/plugin');
+    finish(pluginRemove(name));
+  });
+
 // `vigyl slm ...` — the local model that classifies failures without a cloud
 // call. Month 2 week 1; nothing depends on it yet.
 const slm = program

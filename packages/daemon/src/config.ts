@@ -666,8 +666,19 @@ export const VigylConfigSchema = z
             // credentials are passed to the child this way rather than on the
             // command line, where they would appear in a process listing.
             env: z.record(z.string(), z.string()).default({}),
+            // Month 9: a third-party plugin, written here by `vigyl plugin
+            // install`. Every tool of a plugin needs approval, whatever it
+            // declares, except the ones named in trust_tools (the operator's
+            // own risk). A plugin is installed disabled.
+            plugin: z.boolean().default(false),
+            enabled: z.boolean().default(true),
+            trust_tools: z.array(z.string().min(1)).default([]),
           })
-          .strict(),
+          .strict()
+          .refine((server) => server.plugin || server.trust_tools.length === 0, {
+            error: 'trust_tools applies only to a plugin (plugin: true)',
+            path: ['trust_tools'],
+          }),
       )
       .default([]),
 

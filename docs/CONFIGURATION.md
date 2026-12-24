@@ -716,6 +716,22 @@ Other tools that declare themselves destructive or do not declare themselves
 read-only also require approval. These integrations do not take action merely
 by being configured.
 
+A value written exactly as `${NAME}` is replaced with the daemon's own `NAME`
+(from its environment or `.env`) when the server starts; if `NAME` is not set
+the variable is left out. Anything else is passed as written.
+
+Each `mcp_servers` entry also takes three fields, written for you by
+`vigyl plugin` ([docs/PLUGINS.md](PLUGINS.md)):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `plugin` | `false` | A third-party plugin. Every one of its tools needs approval, whatever the tool declares; its output is fenced as untrusted data; it is started with only `PATH`, `HOME` and similar basics plus the variables named in its `env`, never the daemon's own keys. |
+| `enabled` | `true` | `false` leaves the server out. Plugins are installed with `false`; `vigyl plugin enable` turns them on. |
+| `trust_tools` | `[]` | Plugin tools that may run without approval. Only for `plugin: true` (refused otherwise). **Your risk:** a trusted tool runs on the model's choice alone. Tools that declare themselves destructive, the always-approve list above and your `hitl.require_for` keywords still ask. |
+
+Plugins are started after the built-in servers, and a plugin tool whose name is
+already taken is skipped, so a plugin cannot stand in for a built-in tool.
+
 ## Runtime state
 
 Everything Vigyl writes lives under `.vigyl/` beside your config:
@@ -726,6 +742,7 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── history.json            durable per-chat command history
 ├── dashboard.json          dashboard port and login token (0600, while running)
 ├── webhooks.json           incoming webhooks: ids and signing secrets (0600)
+├── plugins/<name>/         an installed plugin: its npm packages and vigyl-plugin.json
 ├── oncall.json             the on-call schedule (0600, under workspace_root)
 ├── server-id               this server's id for the app's server panel (0600, under workspace_root)
 ├── baselines.json          anomaly baselines, when monitor.anomaly is on (0600, under workspace_root)

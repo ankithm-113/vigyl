@@ -126,6 +126,7 @@ vigyl start
 | `vigyl slack connect\|status\|disconnect` | Set up Slack: tokens to `.env`, only allow-listed members can command |
 | `vigyl webhook create` / `list` / `delete` / `enable` / `disable` / `allow-destructive` | Signed incoming webhooks for Zapier, n8n or Make (off until `webhooks.enabled`) |
 | `vigyl api-key create` / `list` / `revoke`, `vigyl api status` | REST API keys for CI and scripts; keys never approve (off until `api.enabled`; [docs/API.md](docs/API.md)) |
+| `vigyl plugin search\|info\|install\|list\|enable\|disable\|remove` | Third-party MCP plugins from the bundled registry: pinned, no install scripts, integrity-checked, installed disabled, every tool approved ([docs/PLUGINS.md](docs/PLUGINS.md)) |
 
 `vigyl doctor` is the fastest way to find out why something is not working.
 

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "name": "vigyl-vercel-demo",
+      "description": "Demo plugin: Vigyl's own Vercel MCP server (list projects and deployments, read logs, redeploy), installed the plugin way. Needs VERCEL_TOKEN.",
+      "package": "@vigylx/mcp-servers",
+      "version": "0.7.0",
+      "integrity": "sha512-GdZEnXExOJeAeYTYGwPhXpzs4vW2W9ICCEMy/Pm7RhVG71BjAcfFmPtKKkg+tk9AQZt+WXlwIH6XIFq5WZp4fA==",
+      "command": "node",
+      "bin": "dist/vercel/index.js",
+      "env": ["VERCEL_TOKEN", "VERCEL_TEAM_ID"],
+      "homepage": "https://github.com/ankithm-113/vigyl/tree/main/packages/mcp-servers"
+    }
+  ]
+}
