@@ -1,7 +1,11 @@
 import { EventEmitter } from 'eventemitter3';
 import type { ClientMessage, ServerEvent } from '@vigylx/daemon';
-import { AuthConfigError, buildAuthHeaders, makeNonce, type DeviceCredentials, type RandomBytes } from './auth';
-import { validateEndpoint, type Workspace } from './storage';
+import {
+  AuthConfigError, HEADER_DEVICE, HEADER_NONCE, HEADER_TIMESTAMP, buildAuthHeaders, makeNonce,
+  type DeviceCredentials, type RandomBytes,
+} from './auth';
+import { isRelayCredential, validateEndpoint, validateRelayEndpoint, type RelayEndpoint, type Workspace } from './storage';
+import { AppE2ESession, parseE2EInit, relayAuthFrame, type Aead } from './e2e';
 import { isOnCallName } from './oncallProtocol';
 import { parseBillingStatus, type BillingStatus } from './billing';
 import { parseAlertFrame, type AlertEvent } from './alertsProtocol';
@@ -38,14 +42,22 @@ interface Events {
   billing_limit: (event: BillingLimitEvent) => void;
   alert: (event: AlertEvent) => void;
   connected: () => void;
+  /** The daemon handed this device a fresh relay credential (saved already when saveRelayCredential is set). */
+  relay_grant: (grant: RelayGrant) => void;
   disconnected: () => void;
   unauthorized: () => void;
+}
+
+export interface RelayGrant extends RelayEndpoint {
+  credential: string;
+  expiresAt: number;
 }
 
 export interface SocketLike {
   readonly readyState: number;
   send(data: string): void;
   close(): void;
+  addEventListener(type: 'open', listener: () => void): void;
   addEventListener(type: 'message', listener: (event: { data: unknown }) => void): void;
   addEventListener(type: 'close', listener: (event: { code: number }) => void): void;
   addEventListener(type: 'error', listener: () => void): void;
@@ -59,6 +71,12 @@ export interface ClientOptions {
   getCredentials: (id: string) => Promise<DeviceCredentials | null>;
   randomBytes: RandomBytes;
   WebSocketImpl?: WebSocketConstructor;
+  /** AES-256-GCM for relay connections (aesGcm.ts on the phone). Required for a relay workspace. */
+  aead?: Aead;
+  /** The relay client credential the daemon handed this device. */
+  getRelayCredential?: (id: string) => Promise<string | null>;
+  /** Keep a fresh credential the daemon hands over (/relay, asked on every connection). */
+  saveRelayCredential?: (id: string, credential: string) => Promise<void>;
 }
 
 const MAX_FRAME_BYTES = 64 * 1024;
@@ -158,14 +176,33 @@ export class VIGYLWSClient extends EventEmitter<Events> {
   private connectionPromise?: Promise<void>;
   private readonly pending = new Map<string, Pending<TerminalEvent>>();
   private readonly url: string;
+  private readonly directUrl: string;
   private readonly workspaceId: string;
+  /** This attempt goes through the relay (false while pairing over host:port). */
+  private relayed = false;
+  /** Set for a server reached through the relay (Month 10): every frame is an envelope. */
+  private readonly relay?: RelayEndpoint;
+  private session?: AppE2ESession;
+  private sending: Promise<void> = Promise.resolve();
+  /** Requests this client makes for itself (/relay); never surfaced as events. */
+  private readonly internal = new Set<string>();
 
   constructor(workspace: Workspace, private readonly options: ClientOptions) {
     super();
     validateEndpoint(workspace.host, workspace.port);
-    this.url = 'ws://' + workspace.host + ':' + workspace.port;
     this.workspaceId = workspace.id;
+    this.directUrl = 'ws://' + workspace.host + ':' + workspace.port;
+    if (workspace.relay) {
+      this.relay = validateRelayEndpoint(workspace.relay);
+      if (!options.aead) throw new Error('A relay server needs AES-GCM (aead)');
+      this.url = this.relay.url + '/connect';
+    } else {
+      this.url = 'ws://' + workspace.host + ':' + workspace.port;
+    }
   }
+
+  /** True when this client goes through the relay, end-to-end encrypted. */
+  get viaRelay(): boolean { return this.relayed; }
 
   get connected(): boolean { return this.ready; }
 
@@ -199,11 +236,46 @@ export class VIGYLWSClient extends EventEmitter<Events> {
       const headers = buildAuthHeaders(credentials, { randomBytes: this.options.randomBytes });
       const WebSocketImpl = this.options.WebSocketImpl ??
         (globalThis.WebSocket as unknown as WebSocketConstructor);
-      const socket = new WebSocketImpl(this.url, undefined, { headers });
+      let socket: SocketLike;
+      const relayCredential = this.relay ? await this.options.getRelayCredential?.(this.workspaceId) : undefined;
+      if (!this.active || generation !== this.generation) return;
+      // A relay server with no relay credential yet pairs over host:port first
+      // (the plain LAN connection the user confirmed); the daemon hands the
+      // credential over it (/relay) and the next connection uses the relay.
+      this.relayed = this.relay !== undefined && isRelayCredential(relayCredential);
+      if (this.relayed) {
+        // Through the relay: its credential in the Authorization header (never
+        // the URL), the device handshake as the first frame, carried unchanged
+        // to the daemon, then only envelopes.
+        socket = new WebSocketImpl(this.url, undefined, { headers: { Authorization: 'Bearer ' + relayCredential } });
+        const facts = { secret: credentials.secret.trim(), deviceId: headers[HEADER_DEVICE]!, timestamp: headers[HEADER_TIMESTAMP]!, clientNonce: headers[HEADER_NONCE]! };
+        this.session = undefined;
+        socket.addEventListener('open', () => {
+          if (this.socket !== socket || generation !== this.generation) return;
+          try { socket.send(relayAuthFrame(headers)); } catch { this.lost(0); }
+        });
+        socket.addEventListener('message', ({ data }) => {
+          if (this.socket !== socket || generation !== this.generation) return;
+          const session = this.session;
+          if (!session) {
+            // The only plaintext frame the daemon sends: its nonce. Anything else is refused.
+            const serverNonce = parseE2EInit(data);
+            if (!serverNonce) { this.lost(4002); return; }
+            this.session = new AppE2ESession({ ...facts, serverNonce }, this.options.aead!);
+            return;
+          }
+          session.open(data).then(
+            (text) => { if (this.socket === socket && generation === this.generation) this.receive(text); },
+            () => { if (this.socket === socket && generation === this.generation) this.lost(4002); },
+          );
+        });
+      } else {
+        socket = new WebSocketImpl(this.directUrl, undefined, { headers });
+        socket.addEventListener('message', ({ data }) => {
+          if (this.socket === socket && generation === this.generation) this.receive(data);
+        });
+      }
       this.socket = socket;
-      socket.addEventListener('message', ({ data }) => {
-        if (this.socket === socket && generation === this.generation) this.receive(data);
-      });
       socket.addEventListener('close', ({ code }) => {
         if (this.socket === socket && generation === this.generation) this.lost(code);
       });
@@ -237,6 +309,9 @@ export class VIGYLWSClient extends EventEmitter<Events> {
     this.clearTimers();
     const socket = this.socket;
     this.socket = undefined;
+    this.session = undefined;
+    this.sending = Promise.resolve();
+    this.internal.clear();
     this.ready = false;
     this.settleConnect(error);
     for (const request of this.pending.values()) request.reject(error);
@@ -273,13 +348,61 @@ export class VIGYLWSClient extends EventEmitter<Events> {
     return makeNonce(this.options.randomBytes) + '-' + (++this.sequence).toString(36);
   }
 
+  /**
+   * Put a frame on the socket: as is on a direct connection, sealed on a relay
+   * one. Sealing is asynchronous, so relay frames queue in order; a frame that
+   * cannot be sealed or sent drops the connection (and rejects what waits).
+   */
+  private transmit(socket: SocketLike, text: string): void {
+    if (!this.relayed) {
+      socket.send(text);
+      return;
+    }
+    const session = this.session;
+    if (!session) throw new Error('Not connected');
+    const generation = this.generation;
+    this.sending = this.sending.then(async () => {
+      const sealed = await session.seal(text);
+      if (this.socket === socket && generation === this.generation) socket.send(sealed);
+    }).catch(() => {
+      if (this.socket === socket && generation === this.generation) this.lost(0);
+    });
+  }
+
+  /** Ask the daemon for a fresh relay credential; quietly nothing when it offers none. */
+  private refreshRelayCredential(): void {
+    const socket = this.socket;
+    if (!socket || !this.options.saveRelayCredential) return;
+    const id = this.nextId();
+    this.internal.add(id);
+    const message: ClientMessage = { id, type: 'command', payload: { text: '/relay' } };
+    try { this.transmit(socket, JSON.stringify(message)); } catch { this.internal.delete(id); }
+  }
+
+  private internalReply(event: WSEvent): void {
+    this.internal.delete(event.id);
+    if (event.type !== 'success') return;
+    const data = (event.payload as { data?: unknown }).data as Record<string, unknown> | undefined;
+    if (!data || data['status'] !== 'relay' || !isRelayCredential(data['credential']) ||
+        typeof data['expiresAt'] !== 'number') return;
+    let endpoint: RelayEndpoint;
+    try {
+      endpoint = validateRelayEndpoint({ url: data['url'], serverId: data['serverId'] });
+    } catch {
+      return;
+    }
+    const grant: RelayGrant = { ...endpoint, credential: data['credential'], expiresAt: data['expiresAt'] };
+    void this.options.saveRelayCredential?.(this.workspaceId, grant.credential).catch(() => undefined);
+    this.emit('relay_grant', grant);
+  }
+
   private receive(raw: unknown): void {
     const event = parseServerEvent(raw);
     if (!event) return;
     if (event.type === 'ping') {
       try {
         const pong: ClientMessage = { id: this.nextId(), type: 'pong', payload: {} };
-        this.socket?.send(JSON.stringify(pong));
+        if (this.socket) this.transmit(this.socket, JSON.stringify(pong));
       } catch { this.lost(0); }
       return;
     }
@@ -290,8 +413,13 @@ export class VIGYLWSClient extends EventEmitter<Events> {
       this.failures = 0;
       this.settleConnect();
       this.emit('connected');
+      this.refreshRelayCredential();
     }
     if (!this.ready) return;
+    if (this.internal.has(event.id)) {
+      if (event.type === 'success' || event.type === 'error') this.internalReply(event);
+      return;
+    }
     switch (event.type) {
       case 'hello': this.emit('hello', event); break;
       case 'progress': this.emit('progress', event); break;
@@ -330,7 +458,7 @@ export class VIGYLWSClient extends EventEmitter<Events> {
     const result = new Promise<TerminalEvent>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
       try {
-        socket.send(JSON.stringify(message));
+        this.transmit(socket, JSON.stringify(message));
       } catch {
         this.pending.delete(id);
         reject(new Error('Could not send request'));

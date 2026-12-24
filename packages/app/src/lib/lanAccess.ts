@@ -28,5 +28,7 @@ export function isLoopbackHost(host: string): boolean {
  * asks again.
  */
 export function needsPlaintextConfirmation(workspace: Workspace): boolean {
+  // A relay server is still asked about: until the daemon has handed this
+  // device a relay credential, the client pairs over host:port (wsClient.ts).
   return !isLoopbackHost(workspace.host) && workspace.plaintextConfirmedHost !== workspace.host;
 }

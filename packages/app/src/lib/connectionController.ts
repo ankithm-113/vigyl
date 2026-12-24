@@ -85,7 +85,8 @@ export const SERVER_CHANGED = 'This approval belonged to the previous server set
 
 function sameEndpoint(a: Workspace | null, b: Workspace | null): boolean {
   if (a === null || b === null) return a === b;
-  return a.id === b.id && a.host === b.host && a.port === b.port && a.deviceId === b.deviceId;
+  return a.id === b.id && a.host === b.host && a.port === b.port && a.deviceId === b.deviceId &&
+    a.relay?.url === b.relay?.url && a.relay?.serverId === b.relay?.serverId;
 }
 
 export function createConnectionController(deps: ControllerDeps): ConnectionController {

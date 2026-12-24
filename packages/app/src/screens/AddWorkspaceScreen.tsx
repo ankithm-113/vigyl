@@ -17,6 +17,8 @@ const fields: { key: FormField; label: string; placeholder: string }[] = [
   { key: 'port', label: 'PORT', placeholder: '8472' },
   { key: 'deviceId', label: 'DEVICE ID', placeholder: 'Device ID' },
   { key: 'secret', label: 'SECRET', placeholder: 'Device secret' },
+  { key: 'relayUrl', label: 'RELAY (OPTIONAL)', placeholder: 'wss://relay.vigyl.dev' },
+  { key: 'relayServerId', label: 'RELAY SERVER ID', placeholder: 'From vigyl relay status' },
 ];
 
 const inviteFields: typeof fields = [

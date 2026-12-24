@@ -1,5 +1,5 @@
 import { isValidDeviceId, type RandomBytes } from './auth';
-import { validateEndpoint, type Workspace } from './storage';
+import { validateEndpoint, validateRelayEndpoint, type Workspace } from './storage';
 
 /**
  * Validation for the Add Server form (Days 15-16).
@@ -21,6 +21,13 @@ export interface WorkspaceDraft {
   port: string;
   deviceId: string;
   secret: string;
+  /**
+   * Month 10, optional: reach the server through the relay. Both or neither.
+   * The relay credential itself comes from the daemon over a paired
+   * connection (the app asks with /relay), never typed in.
+   */
+  relayUrl?: string;
+  relayServerId?: string;
 }
 
 export type DraftField = keyof WorkspaceDraft;
@@ -72,8 +79,28 @@ export function validateWorkspaceDraft(draft: WorkspaceDraft): DraftResult {
   else if (secret.length < MIN_SECRET_LENGTH) errors.secret = 'That secret is too short to be one from `vigyl device add`.';
   else if (secret.length > MAX_SECRET_LENGTH) errors.secret = 'That secret is too long.';
 
+  const relayUrl = (draft.relayUrl ?? '').trim();
+  const relayServerId = (draft.relayServerId ?? '').trim();
+  let relay: Workspace['relay'];
+  if (relayUrl !== '' || relayServerId !== '') {
+    if (relayUrl === '') errors.relayUrl = 'Enter the relay address too, e.g. wss://relay.vigyl.dev.';
+    else if (relayServerId === '') errors.relayServerId = 'Enter the server id from `vigyl relay status`.';
+    else {
+      try {
+        relay = validateRelayEndpoint({ url: relayUrl, serverId: relayServerId });
+      } catch {
+        try {
+          validateRelayEndpoint({ url: relayUrl, serverId: 'placeholder-id' });
+          errors.relayServerId = 'That is not a server id from `vigyl relay status`.';
+        } catch {
+          errors.relayUrl = 'Use a wss:// address with no path, e.g. wss://relay.vigyl.dev.';
+        }
+      }
+    }
+  }
+
   if (Object.keys(errors).length > 0) return { ok: false, errors };
-  return { ok: true, workspace: { name, host, port, deviceId }, secret };
+  return { ok: true, workspace: { name, host, port, deviceId, ...(relay ? { relay } : {}) }, secret };
 }
 
 /** A new workspace id: random, and safe as a SecureStore key component. */
