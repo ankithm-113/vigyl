@@ -294,6 +294,7 @@ export function remoteRepo(url: string): { provider: 'github' | 'gitlab'; repo: 
   const repo = pathPart.replace(new RegExp('[.]git$'), '').replace(new RegExp('/$'), '');
   const provider = host === 'github.com' ? 'github' : host === 'gitlab.com' || host.startsWith('gitlab.') ? 'gitlab' : undefined;
   if (provider === undefined || !new RegExp('^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100}){1,19}$').test(repo)) return undefined;
+  if (repo.split('/').some((part) => part === '.' || part === '..')) return undefined;
   if (provider === 'github' && repo.split('/').length !== 2) return undefined;
   return { provider, repo };
 }

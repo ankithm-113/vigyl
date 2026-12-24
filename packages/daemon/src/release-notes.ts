@@ -238,8 +238,10 @@ const GITHUB_REPO = new RegExp('^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$');
 const GITLAB_PROJECT = new RegExp('^[A-Za-z0-9_.-]{1,100}(/[A-Za-z0-9_.-]{1,100}){1,19}$');
 
 export function validForge(forge: Forge): string | undefined {
-  if (forge.kind === 'github' && !GITHUB_REPO.test(forge.repo)) return 'The GitHub repository must be owner/repo.';
-  if (forge.kind === 'gitlab' && !GITLAB_PROJECT.test(forge.project)) return 'The GitLab project must be group/project.';
+  const name = forge.kind === 'github' ? forge.repo : forge.project;
+  const dots = name.split('/').some((part) => part === '.' || part === '..');
+  if (forge.kind === 'github' && (dots || !GITHUB_REPO.test(forge.repo))) return 'The GitHub repository must be owner/repo.';
+  if (forge.kind === 'gitlab' && (dots || !GITLAB_PROJECT.test(forge.project))) return 'The GitLab project must be group/project.';
   const base = forge.base;
   if (base !== undefined) {
     try {

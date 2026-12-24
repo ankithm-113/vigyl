@@ -236,7 +236,7 @@ export class DevWorkflow {
     this.options.audit({ type: 'dev_workflow', actor: requester, target: check.freeze.id, outcome: 'pending', detail: { feature: 'freeze', step: 'override_requested', reason: command.reason } });
     return this.ask(subject, request, 'freeze override ' + check.freeze.id,
       'Let one deploy through the freeze "' + check.freeze.reason + '": ' + command.reason,
-      false, ['a deploy freeze is on (' + check.freeze.reason + '); an admin who is not the requester must approve the override']);
+      false, ['a deploy freeze is on (' + check.freeze.reason + '); an admin who is not the requester must approve the override'], approvers);
   }
 
   /**
