@@ -997,6 +997,22 @@ backup
     finish(await backupVerify(job, options));
   });
 
+// `vigyl migration check <file.sql>` (part 2, feature 81): lock risk per statement, before it runs.
+const migration = program
+  .command('migration')
+  .description('Migration guard: lock risk and table sizes for a .sql migration');
+
+migration
+  .command('check')
+  .description('Classify each statement (lock taken, scan or rewrite, big-table blocking); exit 2 when something is high risk')
+  .argument('<file>', 'the .sql migration')
+  .option('--json', 'print the result as JSON')
+  .option('--database-url-env <name>', 'variable holding a postgres:// URL for table sizes (default DATABASE_URL)')
+  .action(async (file: string, options: { json?: boolean; databaseUrlEnv?: string }) => {
+    const { migrationCheck } = await import('./commands/migration');
+    finish(await migrationCheck(file, options));
+  });
+
 // `vigyl mcp scaffold <name>` — a new MCP server, from a Vigyl checkout (Month 11).
 const mcp = program
   .command('mcp')
