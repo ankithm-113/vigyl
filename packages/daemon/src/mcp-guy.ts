@@ -171,6 +171,15 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'es_delete_by_query', 'es_delete_index',
   'mysql_write',
   'mongo_delete_many',
+  // Part 2, feature 85: preview teardown deletes a deployment or an environment.
+  'vercel_delete_deployment', 'github_delete_environment', 'gitlab_stop_environment',
+  // Part 2, feature 87: every feature-flag change, in or out of production.
+  'ld_toggle_flag', 'ld_toggle_flag_production', 'ld_rollback_flag',
+  'unleash_toggle_flag', 'unleash_toggle_flag_production', 'unleash_rollback_flag',
+  'gb_toggle_flag', 'gb_toggle_flag_production', 'gb_rollback_flag',
+  'flagsmith_toggle_flag', 'flagsmith_toggle_flag_production', 'flagsmith_rollback_flag',
+  // Part 2, feature 89: canary steps, aborts and the full promote.
+  'k8s_argo_promote', 'k8s_argo_abort', 'k8s_argo_promote_full',
 ]);
 
 export interface ToolGateVerdict {

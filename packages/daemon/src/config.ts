@@ -16,6 +16,7 @@ import { z } from 'zod';
 import { DEFAULT_GEMINI_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL, isLoopbackUrl, modelEndpointProblem } from './llm-endpoints';
 import { LOG_LEVELS, logger, setLogLevel } from './logger';
 import { SecretsGateConfigSchema } from './secrets-gate';
+import { DevWorkflowConfigSchema } from './dev-workflow-config';
 import { CertWatchConfigSchema } from './cert-watch';
 import { BuiltinHealthConfigSchema } from './builtin-health-config';
 import { BackupVerifyConfigSchema } from './backup-verify';
@@ -1458,6 +1459,9 @@ export const VigylConfigSchema = z
     handover: HandoverConfigSchema.optional(),
     impact: ImpactConfigSchema.optional(),
     slo: SloConfigSchema.optional(),
+
+    /** Part 2, features 85-90: previews, deploy freezes, canary, dependency upgrades. Optional, read with defaults. */
+    dev_workflow: DevWorkflowConfigSchema.optional(),
 
     daemon: z
       .object({

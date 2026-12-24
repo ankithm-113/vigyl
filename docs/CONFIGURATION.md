@@ -406,6 +406,41 @@ deploy when it finds a secret. Off by default; see [SECURITY-SCANS.md](SECURITY-
 A missing gitleaks never blocks: the daemon warns once and the deploy goes to
 its normal approval.
 
+## Developer workflow
+
+Previews, deploy freezes, canaries and dependency upgrades (part 2,
+features 85-90). Optional; every key has a default. See
+[PREVIEWS.md](PREVIEWS.md), [DEPLOY-FREEZE.md](DEPLOY-FREEZE.md),
+[CANARY.md](CANARY.md) and [DEPENDENCIES.md](DEPENDENCIES.md). The freeze
+windows themselves live in `.vigyl/freezes.json` (`vigyl freeze add`), and
+the feature-flag servers are ordinary `mcp_servers` ([FEATURE-FLAGS.md](FEATURE-FLAGS.md)).
+
+```json
+{
+  "dev_workflow": {
+    "previews": { "vercel_projects": [], "github_repos": [], "gitlab_projects": [], "forgotten_days": 7, "daily_check": true },
+    "freeze": { "override_minutes": 30 },
+    "canary": { "watch_minutes": 10, "interval_seconds": 60, "ratio": 2 },
+    "deps": { "test_timeout_minutes": 15, "install_timeout_minutes": 10 }
+  }
+}
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `previews.vercel_projects` | `[]` | Vercel project ids whose preview deployments `/previews` lists. |
+| `previews.github_repos` | `[]` | `owner/repo` whose `pr-*` / `preview-*` environments are previews. |
+| `previews.gitlab_projects` | `[]` | `group/project` whose `pr-*` / `preview-*` environments are previews. |
+| `previews.forgotten_days` | `7` | A preview older than this (or whose pull request is closed) is forgotten (1-365). |
+| `previews.daily_check` | `true` | Send one alert a day listing the forgotten previews. |
+| `freeze.override_minutes` | `30` | How long an approved freeze override waits for its one deploy (1-240). |
+| `canary.watch_minutes` | `10` | How long each canary step is watched before the next proposal (1-120). |
+| `canary.interval_seconds` | `60` | How often the error rate is read during a watch (10-600). |
+| `canary.ratio` | `2` | The error rate at this many times the pre-canary baseline is a regression (1.1-100). |
+| `deps.test_command` | none | The test command for `/deps upgrade`; otherwise AGENTS.md, then `package.json` `scripts.test`. |
+| `deps.test_timeout_minutes` | `15` | How long the tests may run (1-60). |
+| `deps.install_timeout_minutes` | `10` | How long `npm install` may run (1-60). |
+
 ## Certificate and domain expiry
 
 Check TLS certificates and domain registrations daily and alert at 30, 14, 7
