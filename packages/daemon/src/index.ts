@@ -47,6 +47,8 @@ export {
   type SlackConfig,
   AnalyzeConfigSchema,
   type AnalyzeConfig,
+  InvestigateConfigSchema,
+  type InvestigateConfig,
   EscalationConfigSchema,
   type EscalationConfig,
   AnomalyConfigSchema,
@@ -784,3 +786,47 @@ export {
   type GiveUpEvent,
   type PagerDutyEscalationOptions,
 } from './pagerduty-escalation';
+
+export {
+  ReadOnlyHub,
+  ReadOnlyRefusal,
+  COMMAND_CHECKS,
+  COMMAND_MENU,
+  buildCheckCommand,
+  readOnlyVerdict,
+  type CommandCheckName,
+  type HubLike,
+  type RefusalCode,
+  type RefusalRecord,
+} from './read-only';
+
+export {
+  DEFAULT_CHANGE_SOURCES,
+  correlateChanges,
+  rankChanges,
+  type ChangeItem,
+  type ChangeKind,
+  type ChangeSource,
+  type CorrelationResult,
+} from './change-correlator';
+
+export {
+  DEFAULT_INVESTIGATE_SETTINGS,
+  InvestigationError,
+  formatInvestigation,
+  investigate,
+  type CheckOutcome,
+  type HypothesisResult,
+  type IncidentInput,
+  type InvestigateDeps,
+  type InvestigationResult,
+  type Verdict,
+} from './investigate';
+
+export {
+  INVESTIGATE_USAGE,
+  buildInvestigateDeps,
+  parseInvestigateArgument,
+  runInvestigation,
+  type InvestigationOutcome,
+} from './investigate-command';

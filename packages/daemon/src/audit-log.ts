@@ -50,6 +50,8 @@ export const AUDIT_EVENT_TYPES = [
   'config_changed',
   'daemon_started',
   'daemon_stopped',
+  // Month 13: an investigation asked for a tool or command that is not read-only.
+  'investigation_refused',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

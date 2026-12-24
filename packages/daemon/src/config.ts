@@ -269,6 +269,41 @@ export const AnalyzeConfigSchema = z
 export type AnalyzeConfig = z.infer<typeof AnalyzeConfigSchema>;
 
 /**
+ * Root-cause investigation (Month 13). Only read tools and the fixed command
+ * list ever run (read-only.ts); these settings bound how much and how long.
+ * change_sources are the deploy and commit list calls the change correlator
+ * makes (empty: GitHub recent_commits only). A source naming a write tool is
+ * refused at run time, not here, so the refusal lands in the audit log.
+ */
+export const InvestigateConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    max_hypotheses: z.number().int().min(1).max(5).default(5),
+    max_checks_per_hypothesis: z.number().int().min(1).max(5).default(3),
+    max_parallel_checks: z.number().int().min(1).max(4).default(4),
+    check_timeout_seconds: z.number().int().min(2).max(120).default(20),
+    total_timeout_seconds: z.number().int().min(10).max(600).default(120),
+    window_minutes: z.number().int().min(5).max(1440).default(30),
+    /** Run the log analyzer on the incident's service (one more model call). */
+    analyze_logs: z.boolean().default(true),
+    change_sources: z
+      .array(
+        z
+          .object({
+            tool: z.string().min(1).max(128),
+            args: z.record(z.string(), z.unknown()).default({}),
+            kind: z.enum(['deploy', 'commit', 'config', 'scale']).optional(),
+          })
+          .strict(),
+      )
+      .max(20)
+      .default([]),
+  })
+  .strict();
+
+export type InvestigateConfig = z.infer<typeof InvestigateConfigSchema>;
+
+/**
  * PagerDuty escalation (Month 7). Off by default. The routing key is a secret
  * and comes only from PAGERDUTY_ROUTING_KEY in .env: a routing_key in the
  * config file is refused, so it never sits in vigyl.config.json. The events
@@ -688,6 +723,9 @@ export const VigylConfigSchema = z
       .prefault({}),
 
     analyze: AnalyzeConfigSchema.prefault({}),
+
+    // Optional (not prefault): configs built in code predate it; readers use the schema defaults when absent.
+    investigate: InvestigateConfigSchema.optional(),
 
     escalation: EscalationConfigSchema.prefault({}),
 

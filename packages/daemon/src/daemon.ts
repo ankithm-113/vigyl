@@ -47,7 +47,9 @@ import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopRea
 import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
-import { MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
+import { InvestigateConfigSchema, MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
+import { InvestigationError } from './investigate';
+import { buildInvestigateDeps, parseInvestigateArgument, runInvestigation, type InvestigationOutcome } from './investigate-command';
 import { BillingManager } from './billing';
 import { loadOrCreateServerId, type DaemonServerFacts } from './server-identity';
 import { PagerDutyEscalation, escalationSummary, type EscalationOutcome, type GiveUpEvent } from './pagerduty-escalation';
@@ -549,6 +551,44 @@ export class VigylDaemon {
    */
   metrics(): Promise<MetricsOutcome> {
     return this.metricsService.snapshot();
+  }
+
+  /**
+   * A remote "/investigate <title or alert id> [--service x]" (Month 13): read
+   * tools and allow-listed read commands only (read-only.ts), counted as one
+   * command, recorded in this owner's history like an analysis. Nothing it
+   * finds is acted on.
+   */
+  async investigate(argument: string, options: AnalyzeOptions = {}): Promise<InvestigationOutcome> {
+    if (!this.running) throw new DaemonNotStartedError();
+    const userMessage = ('/investigate ' + argument.trim()).trim();
+    const settings = this.config.investigate ?? InvestigateConfigSchema.parse({});
+    let outcome: InvestigationOutcome;
+    try {
+      const incident = parseInvestigateArgument(argument, this.alerts.recent(), Date.now());
+      const deps = buildInvestigateDeps({
+        workspaceRoot: this.security.workspaceRoot,
+        analyzePaths: this.config.analyze?.paths ?? [],
+        settings,
+        llm: this.llm,
+        mcp: this.mcp,
+        actor: options.owner === undefined ? 'system' : String(options.owner),
+        alerts: () => this.alerts.recent(),
+        ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      });
+      outcome = await runInvestigation(incident, deps, { enabled: settings.enabled, billing: this.billing });
+    } catch (err) {
+      if (!(err instanceof InvestigationError)) throw err;
+      outcome = { status: 'refused', code: err.code === 'disabled' ? 'disabled' : err.code, message: err.message };
+    }
+    if (options.owner !== undefined) {
+      this.commands.record(options.owner, {
+        userMessage,
+        kind: 'analysis',
+        status: outcome.status === 'investigation' ? 'completed' : outcome.code === 'limit_reached' ? 'limit_reached' : outcome.code === 'model_failed' ? 'error' : 'rejected',
+      });
+    }
+    return outcome;
   }
 
   /**

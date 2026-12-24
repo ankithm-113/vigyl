@@ -26,6 +26,7 @@ import type { HealthAlert, HealthMetrics } from './health';
 import type { HistoryEntry } from './history';
 import type { AnalysisOutcome, ApprovalRequiredResult, CommandResult, DaemonStats, DaemonStatus } from './daemon';
 import type { McpTool } from './mcp-guy';
+import { INVESTIGATE_USAGE } from './investigate-command';
 import type { VigylDaemon } from './daemon';
 import type { StopReason } from './self-heal';
 import type { VigylConfig } from './config';
@@ -651,6 +652,7 @@ export class TelegramInterface {
     this.installHistoryCommands();
     this.installLogsCommand();
     this.installAnalyzeCommand();
+    this.installInvestigateCommand();
     this.installAgentCommand();
     this.installApprovalButtons();
     this.installNaturalLanguage();
@@ -847,6 +849,28 @@ export class TelegramInterface {
       try {
         const outcome = await this.daemon.analyze(argument, { owner: ctx.chat.id });
         await ctx.reply(renderAnalysisOutcome(outcome), { parse_mode: 'HTML' });
+      } catch (err) {
+        await this.reportUnexpected(ctx, err);
+      }
+    });
+  }
+
+  /**
+   * /investigate <title or alert id> [--service x] (Month 13). Behind
+   * installAuth like every other handler; only read tools and allow-listed
+   * read commands run, and nothing it finds is acted on.
+   */
+  private installInvestigateCommand(): void {
+    this.bot.command('investigate', async (ctx) => {
+      const argument = ctx.match.trim();
+      if (argument === '') {
+        await ctx.reply(escapeHtml(INVESTIGATE_USAGE), { parse_mode: 'HTML' });
+        return;
+      }
+      await ctx.reply('🔎 Investigating (read-only)...').catch(() => undefined);
+      try {
+        const outcome = await this.daemon.investigate(argument, { owner: ctx.chat.id });
+        await ctx.reply(clampMessage(escapeHtml(outcome.status === 'investigation' ? outcome.text : '⛔ ' + outcome.message)), { parse_mode: 'HTML' });
       } catch (err) {
         await this.reportUnexpected(ctx, err);
       }
@@ -1181,6 +1205,7 @@ const HELP = `<b>Vigyl command reference</b>
 /logs — full output of your last command
 /logs &lt;id&gt; — a specific command
 /analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
+/investigate &lt;incident or alert id&gt; — likely root causes, checked with read-only tools
 /agent &lt;name&gt; &lt;request&gt; — ask one of your custom agents (vigyl agent list)
 
 Anything destructive shows Approve / Deny buttons.
