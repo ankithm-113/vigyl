@@ -500,7 +500,11 @@ function realConfig(): VigylConfig {
     slack: { enabled: false, bot_token: '', app_token: '', allowed_user_ids: [], allowed_channel_ids: [], team_id: '', trigger_prefix: '!vigyl', notify_channel_id: '' },
     hitl: { require_for: ['production', 'delete', 'push'], timeout_seconds: 300 },
     self_heal: { enabled: false, max_retries: 3, context_lines: 80 },
-    monitor: { enabled: false, interval_seconds: 300, cooldown_seconds: 3600, cpu_percent: 90, memory_percent: 90, disk_percent: 85, services: [] },
+    monitor: {
+      enabled: false, interval_seconds: 300, cooldown_seconds: 3600, cpu_percent: 90, memory_percent: 90, disk_percent: 85, services: [],
+      anomaly: { enabled: false, window_samples: 100, min_samples: 20, warn_sigma: 3, critical_sigma: 4, consecutive: 2, cooldown_minutes: 30 },
+    },
+    audit: { retention_days: 365 },
     daemon: { log_level: 'error', log_retention_days: 7 },
   };
 }
