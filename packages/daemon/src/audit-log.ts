@@ -70,6 +70,8 @@ export const AUDIT_EVENT_TYPES = [
   'schedule',
   'workflow_run',
   'workflow_step',
+  // Part 2, features 85-90: detail.feature is previews, freeze, canary or deps; detail.step says what happened.
+  'dev_workflow',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

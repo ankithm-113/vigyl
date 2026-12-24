@@ -1316,3 +1316,49 @@ export {
   type ComplianceExportOptions,
   type ComplianceExportResult,
 } from './compliance-export';
+
+// Part 2, features 85-90: developer workflow.
+export { DevWorkflowConfigSchema, type DevWorkflowConfig } from './dev-workflow-config';
+export { DevWorkflow, FLAG_CHANGE_TOOLS, subjectRisk, type DevSubject } from './dev-workflow';
+export {
+  FREEZES_FILENAME,
+  FreezeOverrides,
+  activeFreeze,
+  describeFreeze,
+  freezeActive,
+  freezesPath,
+  isLocalDateTime,
+  loadFreezes,
+  newFreezeId,
+  parseFreezeCommand,
+  parseFreezes,
+  saveFreezes,
+  validFreezeReason,
+  wallClock,
+  weekMinute,
+  type Freeze,
+  type FreezeLoad,
+} from './freeze';
+export {
+  GROUP_TITLES,
+  ReleaseNotesError,
+  acceptablePolish,
+  buildEntries,
+  classifyMessage,
+  fetchPullRequests,
+  generateReleaseNotes,
+  parseRange,
+  polishEntries,
+  pullRequestOf,
+  readCommits,
+  renderMarkdown,
+  type Commit,
+  type Forge,
+  type GitRunner,
+  type PullRequestFacts,
+  type ReleaseEntry,
+  type ReleaseNotes,
+} from './release-notes';
+export { forgottenAlert, forgottenPreviews, listPreviews, parsePreviewCommand, teardownCall, type Preview } from './previews';
+export { CanaryRunner, parseCanaryCommand, parseSteps, type CanaryRun, type CanarySubject } from './canary';
+export { changelogBreaking, checkOutdated, formatCheck, parseDepsCommand, planUpgrade, remoteRepo, runUpgrade, semverRisk, testCommand, type OutdatedDep, type UpgradePlan } from './deps';

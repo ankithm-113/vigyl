@@ -399,6 +399,23 @@ export class IncidentStore {
   }
 
   /**
+   * Part 2, feature 87: a change made during an incident (a feature flag
+   * turned on or off) as a note on every open incident's timeline. Returns
+   * the ids it was added to; none when no incident is open.
+   */
+  recordChange(text: string, by: string): string[] {
+    const clean = cleanIncidentText(text, MAX_INCIDENT_NOTE);
+    if (clean === '') return [];
+    const added: string[] = [];
+    for (const incident of this.openIncidents()) {
+      pushEvent(incident, { at: this.now().toISOString(), kind: 'note', by: actorOf(by), text: clean });
+      this.write(incident);
+      added.push(incident.id);
+    }
+    return added;
+  }
+
+  /**
    * Keep an alert on every open incident's timeline. The daemon's alert feed
    * is a ring in memory, so without this an alert would be gone from the
    * timeline after a restart or 50 newer alerts. Returns the ids it was added to.

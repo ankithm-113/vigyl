@@ -130,6 +130,8 @@ import {
   type TeamRoles,
 } from './policy';
 import { GrantError, GrantStore, parseGrantCommand, type GrantCommand, type GrantRequest } from './grants';
+import { DevWorkflow, FLAG_CHANGE_TOOLS } from './dev-workflow';
+import { DevWorkflowConfigSchema } from './dev-workflow-config';
 import { TeamManager } from './team';
 
 export const DAEMON_VERSION = '1.3.0';
@@ -475,6 +477,8 @@ export class VigylDaemon {
   private readonly proposalListeners: Array<(proposal: DaemonProposal) => void> = [];
   /** Incidents, timelines, postmortems, memory, updates and the status page (Month 13). */
   readonly incidents: IncidentService;
+  /** Part 2, features 85-90: /previews, /freeze, /canary, /deps and their approvals (dev-workflow.ts). */
+  readonly devWorkflow: DevWorkflow;
   /**
    * Chat channels (Month 14: Discord, Teams): started by start(), stopped
    * first by stop(). Their approvals go through daemon.approve/deny.
@@ -735,6 +739,24 @@ export class VigylDaemon {
       planRollback: (deploy, lastGood) => planRollback(deploy, lastGood, hubForPlaybooks, config.hitl.require_for),
       notify: (notice) => this.deliverRegression(notice),
     });
+    this.devWorkflow = new DevWorkflow({
+      workspaceRoot: this.security.workspaceRoot,
+      config: () => this.config.dev_workflow ?? DevWorkflowConfigSchema.parse({}),
+      timeoutSeconds: config.hitl.timeout_seconds,
+      findTool: (name) => this.mcp.findTool(name),
+      callTool: async (call) => {
+        const result = await this.runTool(call);
+        return { text: result.text, isError: result.isError };
+      },
+      triggers: () => this.config.hitl.require_for,
+      isAdmin: (owner) => owner !== undefined && roleAtLeast(this.roleOf(owner), 'admin'),
+      isPerson: (owner) => owner !== undefined && !isApiOwner(owner) && this.roleOf(owner) !== 'api' && this.roleOf(owner) !== 'system',
+      sources,
+      propose: (title, text, approval) => this.emitProposal({ title, text, ...(approval === undefined ? {} : { approval }) }),
+      publish: (level, title, text) => this.alerts.publish({ source: 'health', level, title, text }),
+      recordTimeline: (text, by) => this.incidents.store.recordChange(text, by),
+      audit: (input) => audit(this.auditState, input),
+    });
     this.secretsGate = new SecretsGate({
       config: config.secrets_gate ?? SecretsGateConfigSchema.parse({}),
       workspace: this.security.workspaceRoot,
@@ -784,6 +806,7 @@ export class VigylDaemon {
     await this.channels.startAll();
     this.certWatcher.start();
     this.backupVerifier.start();
+    this.devWorkflow.start();
     // Only logs expiries: GrantStore.active() checks the clock on every use.
     this.grantTimer = setInterval(() => {
       try {
@@ -819,6 +842,7 @@ export class VigylDaemon {
     this.deployWatch.stop();
     this.certWatcher.stop();
     this.backupVerifier.stop();
+    this.devWorkflow.stop();
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
     this.k8sTimer = undefined;
     if (this.grantTimer !== undefined) clearInterval(this.grantTimer);
@@ -828,7 +852,7 @@ export class VigylDaemon {
     this.stopAlertTrigger?.();
     this.stopAlertTrigger = undefined;
     this.playbooks.clear();
-    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear();
+    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear() + this.devWorkflow.clear();
     await this.mcp.close();
     this.sessions.clearAll();
     // Nothing is running any more; the done flash timer must not outlive stop.
@@ -846,7 +870,7 @@ export class VigylDaemon {
       version: DAEMON_VERSION,
       workspaceRoot: this.security.workspaceRoot,
       model: resolveLlm(this.config, 'supervisor').model,
-      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size + this.grantApprovals.size + this.scheduler.drafts.size + this.workflows.approvals.size,
+      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount + this.runbooks.approvals.size + this.grantApprovals.size + this.scheduler.drafts.size + this.workflows.approvals.size + this.devWorkflow.pendingCount,
       mcpServers: this.mcp.connectedServers,
       mcpTools: this.mcp.getToolManifest().map((tool) => tool.name),
       ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
@@ -975,6 +999,17 @@ export class VigylDaemon {
     if (options.unattended === true) {
       const refusal = this.unattendedRefusal(userMessage);
       if (refusal !== undefined) return refusal;
+    }
+
+    // Part 2: "/previews", "/freeze", "/canary" and "/deps" (dev-workflow.ts). Never a model call; not charged.
+    const devResult = await this.devWorkflow.handle(userMessage, {
+      ...(options.owner === undefined ? {} : { owner: options.owner }),
+      ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
+      onProgress,
+    });
+    if (devResult !== undefined) {
+      if (devResult.status === 'approval_required') this.counts.approvalsRequested += 1;
+      return devResult;
     }
 
     // Month 16: "/schedule ..." and "/workflow ..." (schedules.ts, workflows.ts).
@@ -1446,6 +1481,9 @@ export class VigylDaemon {
   /** Call a tool that has already been allowed. */
   private async runTool(call: McpToolCall): Promise<ToolCallResult> {
     if (SECRETS_GATE_TOOLS.has(call.tool)) {
+      // Part 2, feature 88: a deploy inside a freeze is refused unless an override was approved.
+      const frozen = this.devWorkflow.freezeBlock(call.tool);
+      if (frozen !== undefined) return { status: 'tool_result', tool: call.tool, description: call.description, text: frozen, isError: true };
       const blocked = await this.secretsGateBlock(call.tool);
       if (blocked !== undefined) {
         return { status: 'tool_result', tool: call.tool, description: call.description, text: blocked, isError: true };
@@ -1460,6 +1498,8 @@ export class VigylDaemon {
       if (raw.isError !== true && DEPLOY_TOOLS.has(call.tool)) {
         this.deployWatch.deployed({ kind: 'tool', tool: call.tool, args: call.args, resultText: text });
       }
+      // Part 2, feature 87: a flag change goes on every open incident's timeline.
+      if (raw.isError !== true && FLAG_CHANGE_TOOLS.has(call.tool)) this.devWorkflow.recordFlagChange(call, text);
       return {
         status: 'tool_result',
         tool: call.tool,
@@ -1541,6 +1581,14 @@ export class VigylDaemon {
     if (ci !== undefined) {
       if (ci.status !== 'rejected') this.counts.approvalsGranted += 1;
       return execResult(ci);
+    }
+
+    // Part 2: a preview teardown, freeze override, canary step or dependency upgrade.
+    const dev = await this.devWorkflow.approve(approvalId, options.owner, onProgress);
+    if (dev !== undefined) {
+      if (dev.status !== 'rejected') this.counts.approvalsGranted += 1;
+      auditApproval(this.auditState, 'approval_granted', options.owner, approvalId, dev.status === 'rejected' ? 'denied' : 'success', { approvalRef: approvalRef(approvalId), devWorkflow: true });
+      return dev;
     }
 
     // Tool approvals live in their own store, so a token for "deploy to
@@ -1631,6 +1679,10 @@ export class VigylDaemon {
   /** Discard a pending approval. Returns false if it was already gone. */
   deny(approvalId: string, options: HandleOptions = {}): boolean {
     if (this.ciHealer.deny(approvalId, options.owner)) {
+      this.counts.approvalsDenied += 1;
+      return true;
+    }
+    if (this.devWorkflow.deny(approvalId, options.owner)) {
       this.counts.approvalsDenied += 1;
       return true;
     }
@@ -1999,6 +2051,8 @@ export class VigylDaemon {
     // risk is that of the approval an Approve press would run.
     const ci = this.ciHealer.peek(approvalId);
     if (ci !== undefined) return toolRisk(this.mcp.findTool(ci.tool), { tool: ci.tool });
+    const dev = this.devWorkflow.peekRisk(approvalId, (tool, call) => toolRisk(tool, call));
+    if (dev !== undefined) return dev;
     const tool = this.toolApprovals.peek(approvalId);
     if (tool !== undefined) return toolRisk(this.mcp.findTool(tool.subject.tool), tool.subject);
     const draft = this.scheduler.drafts.peek(approvalId);
@@ -2495,6 +2549,8 @@ export class VigylDaemon {
 
   private async executeRun(parsed: ParsedCommand, onProgress: ProgressReporter): Promise<CommandResult> {
     if (isDeployCommand(parsed)) {
+      const frozen = this.devWorkflow.freezeBlock(parsed.command);
+      if (frozen !== undefined) return { status: 'rejected', command: parsed.command, reason: frozen };
       const blocked = await this.secretsGateBlock(parsed.command);
       if (blocked !== undefined) return { status: 'rejected', command: parsed.command, reason: blocked };
     }

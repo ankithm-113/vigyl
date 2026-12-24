@@ -738,6 +738,7 @@ export class TelegramInterface {
     this.installK8sCommand();
     this.installCiCommand();
     this.installGrantCommands();
+    this.installDevWorkflowCommands();
     this.installRunbookCommand();
     this.installIncidentCommands();
     this.installAutomationCommands();
@@ -975,6 +976,20 @@ export class TelegramInterface {
       await ctx.replyWithChatAction('typing').catch(() => undefined);
       await this.runCommand(ctx, `/k8s ${ctx.match.trim()}`);
     });
+  }
+
+  /**
+   * /previews, /freeze, /canary and /deps (part 2, dev-workflow.ts): the same
+   * handleCommand route as /grant. A destructive approval they make (a preview
+   * teardown, the final canary promote) is refused here and goes to the app.
+   */
+  private installDevWorkflowCommands(): void {
+    for (const name of ['previews', 'freeze', 'canary', 'deps'] as const) {
+      this.bot.command(name, async (ctx) => {
+        await ctx.replyWithChatAction('typing').catch(() => undefined);
+        await this.runCommand(ctx, ('/' + name + ' ' + ctx.match.trim()).trim());
+      });
+    }
   }
 
   /** /grant and /grants (Month 15, grants.ts): the same handleCommand route as /agent. */
