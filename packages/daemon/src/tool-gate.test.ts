@@ -17,6 +17,9 @@ const WRITES = [
   'pd_acknowledge_incident',
   'pd_resolve_incident',
   'pd_create_incident',
+  'argocd_sync',
+  'argocd_sync_prune',
+  'argocd_rollback',
 ];
 
 const READS = [
@@ -27,6 +30,10 @@ const READS = [
   'pd_get_incident',
   'pd_get_oncall',
   'pd_list_services',
+  'argocd_list_apps',
+  'argocd_app_status',
+  'argocd_app_diff',
+  'argocd_app_history',
 ];
 
 describe('toolGate', () => {

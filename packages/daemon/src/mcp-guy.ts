@@ -105,6 +105,10 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'pd_acknowledge_incident',
   'pd_resolve_incident',
   'pd_create_incident',
+  // Month 11: ArgoCD sync, prune and rollback are deploys.
+  'argocd_sync',
+  'argocd_sync_prune',
+  'argocd_rollback',
 ]);
 
 export interface ToolGateVerdict {
