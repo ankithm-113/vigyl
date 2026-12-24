@@ -39,6 +39,7 @@ import * as path from 'node:path';
 
 import { logger } from './logger';
 import { audit } from './audit-log';
+import type { RelayGrant } from './relay-client';
 import type { TeamManager } from './team';
 import type { ApprovalDelegate } from './hitl';
 import type { OnCallStore } from './oncall';
@@ -537,6 +538,16 @@ export interface WsServerOptions {
    * Slack and the dashboard start after this server does. Absent: all false.
    */
   interfaces?: () => Partial<ServerInterfaces>;
+  /**
+   * The relay (Month 10): answers /relay with a client credential for the
+   * asking device. Absent: /relay is refused.
+   */
+  relay?: RelayGrantSource;
+  /**
+   * False: do not open a listener. Relayed devices are still served (the relay
+   * is on and the LAN WebSocket is off). Default true.
+   */
+  listen?: boolean;
   /** Test seam: the clock and machine facts /server reports. */
   serverInfoHost?: { hostname?: () => string; platform?: string; arch?: string; now?: () => number };
   /** Test seam: the per-device alert cap (20 a minute) and its clock. */
@@ -568,8 +579,29 @@ function readBody(request: IncomingMessage, limit: number): Promise<string> {
   });
 }
 
+/**
+ * What a connected device's socket must offer. A ws WebSocket for a direct
+ * connection; a RelayChannel (relay-client.ts) for one through the relay, which
+ * seals every frame it sends and opens every frame it receives.
+ */
+export interface DeviceSocket {
+  readonly readyState: number;
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  ping(): void;
+  terminate(): void;
+  on(event: 'message', listener: (data: unknown) => void): unknown;
+  on(event: 'pong' | 'close', listener: () => void): unknown;
+  on(event: 'error', listener: (error: Error) => void): unknown;
+}
+
+/** Hands a device a relay client credential (relay-client.ts RelayClient). */
+export interface RelayGrantSource {
+  grantFor(deviceId: string): RelayGrant | undefined;
+}
+
 interface Connected {
-  socket: import('ws').WebSocket;
+  socket: DeviceSocket;
   deviceId: string;
   connectedAt: number;
   alive: boolean;
@@ -611,7 +643,12 @@ export class VigylWebSocketServer {
 
   async start(): Promise<number> {
     // A second start would orphan the first listener, timer and keepalive.
-    if (this.http) throw new Error('WebSocket server already started');
+    if (this.http || this.keepalive) throw new Error('WebSocket server already started');
+    if (this.options.listen === false) {
+      this.startTimers();
+      logger.info('WebSocket server serving relayed devices only (no listener)', { devices: this.devices.size });
+      return 0;
+    }
     const { WebSocketServer } = await import('ws');
 
     this.http = createServer((request, response) => {
@@ -629,16 +666,7 @@ export class VigylWebSocketServer {
       this.http?.listen(port, host, () => resolve());
     });
 
-    this.keepalive = setInterval(() => this.sweep(), this.keepaliveMs);
-    this.keepalive.unref?.();
-
-    const agents = this.daemon.agentState;
-    if (agents) {
-      this.agentListener = (state) => this.broadcastAgentState(state);
-      agents.on('change', this.agentListener);
-    }
-    const alerts = this.daemon.alerts;
-    if (alerts) this.stopAlerts = alerts.on((alert) => this.broadcastAlert(alert));
+    this.startTimers();
 
     const actual = (this.http?.address() as { port: number } | null)?.port ?? port;
     logger.info('WebSocket server started', {
@@ -654,12 +682,39 @@ export class VigylWebSocketServer {
     return actual;
   }
 
+  private startTimers(): void {
+    this.keepalive = setInterval(() => this.sweep(), this.keepaliveMs);
+    this.keepalive.unref?.();
+
+    const agents = this.daemon.agentState;
+    if (agents) {
+      this.agentListener = (state) => this.broadcastAgentState(state);
+      agents.on('change', this.agentListener);
+    }
+    const alerts = this.daemon.alerts;
+    if (alerts) this.stopAlerts = alerts.on((alert) => this.broadcastAlert(alert));
+  }
+
+  /**
+   * /relay: a client credential for this device to reach this server through
+   * the relay, handed only over an authenticated connection (so only paired
+   * devices can join the room). Never logged.
+   */
+  private sendRelayGrant(socket: DeviceSocket, id: string, deviceId: string): void {
+    const grant = this.options.relay?.grantFor(deviceId);
+    if (!grant) {
+      this.send(socket, { id, type: 'error', payload: { message: 'The relay is not enabled or not connected on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    this.send(socket, { id, type: 'success', payload: { message: 'Relay', data: { status: 'relay', ...grant } } });
+  }
+
   /**
    * /invite from an admin's device. The guide answered it only over a connection
    * a new teammate can never open, and never created a device for them; here the
    * token is redeemed at REDEEM_PATH, before authentication.
    */
-  private sendInvite(socket: import('ws').WebSocket, id: string, deviceId: string): void {
+  private sendInvite(socket: DeviceSocket, id: string, deviceId: string): void {
     const team = this.options.team;
     if (!team) {
       this.send(socket, { id, type: 'error', payload: { message: 'Team invites are not enabled on this server.', data: { status: 'refused' } } });
@@ -719,7 +774,7 @@ export class VigylWebSocketServer {
     });
   }
 
-  private sendServerInfo(socket: import('ws').WebSocket, id: string): void {
+  private sendServerInfo(socket: DeviceSocket, id: string): void {
     let info: ServerInfo | undefined;
     try {
       info = this.serverInfo();
@@ -771,7 +826,7 @@ export class VigylWebSocketServer {
    * for every device and carries only configured names, units, numbers and
    * statuses; the daemon builds and caches it.
    */
-  private async sendMetrics(socket: import('ws').WebSocket, id: string): Promise<void> {
+  private async sendMetrics(socket: DeviceSocket, id: string): Promise<void> {
     const metrics = this.daemon.metrics?.bind(this.daemon);
     let outcome: MetricsOutcome;
     try {
@@ -787,7 +842,7 @@ export class VigylWebSocketServer {
     this.send(socket, { id, type: 'error', payload: { message: outcome.message, data: { status: 'refused', reason: outcome.reason } } });
   }
 
-  private sendAlerts(socket: import('ws').WebSocket, id: string): void {
+  private sendAlerts(socket: DeviceSocket, id: string): void {
     const feed = this.daemon.alerts;
     if (!feed) {
       this.send(socket, { id, type: 'error', payload: { message: 'Alerts are not available on this server.', data: { status: 'refused' } } });
@@ -796,7 +851,7 @@ export class VigylWebSocketServer {
     this.send(socket, { id, type: 'success', payload: { message: 'Alerts', data: { status: 'alerts', alerts: feed.recent() } } });
   }
 
-  private sendTeam(socket: import('ws').WebSocket, id: string, deviceId: string): void {
+  private sendTeam(socket: DeviceSocket, id: string, deviceId: string): void {
     const team = this.options.team;
     if (!team) {
       this.send(socket, { id, type: 'error', payload: { message: 'Teams are not enabled on this server.', data: { status: 'refused' } } });
@@ -810,7 +865,7 @@ export class VigylWebSocketServer {
    * closes its open connections, then drops it from the team. Never the last
    * admin: that would leave nobody able to invite.
    */
-  private async removeTeamMember(socket: import('ws').WebSocket, id: string, by: string, target: string): Promise<void> {
+  private async removeTeamMember(socket: DeviceSocket, id: string, by: string, target: string): Promise<void> {
     const team = this.options.team;
     const refuse = (text: string): void => {
       this.send(socket, { id, type: 'error', payload: { message: text, data: { status: 'refused' } } });
@@ -842,7 +897,7 @@ export class VigylWebSocketServer {
    * licence header is not here: the schedule decides who may approve, so it
    * changes only over this authenticated connection.
    */
-  private sendOnCall(socket: import('ws').WebSocket, id: string, deviceId: string, words: readonly string[]): void {
+  private sendOnCall(socket: DeviceSocket, id: string, deviceId: string, words: readonly string[]): void {
     const team = this.options.team;
     const onCall = this.options.onCall;
     const refuse = (text: string): void => {
@@ -1008,7 +1063,7 @@ export class VigylWebSocketServer {
     this.wss = undefined;
   }
 
-  private onConnection(socket: import('ws').WebSocket, request: IncomingMessage): void {
+  private onConnection(socket: DeviceSocket, request: IncomingMessage): void {
     const auth = authenticate(request.headers as AuthHeaders, this.devices, this.nonces);
 
     if (!auth.ok) {
@@ -1021,7 +1076,38 @@ export class VigylWebSocketServer {
       socket.close(4001, 'Unauthorized');
       return;
     }
+    this.admit(socket as unknown as DeviceSocket, auth.device);
+  }
 
+  /**
+   * A phone arriving through the relay (Month 10). The same `authenticate`,
+   * device map and nonce cache as a direct connection; the relay's claim of
+   * who the phone is (its client credential's subject) must match the device
+   * that signed. `beforeAdmit` runs after the device is proven and before
+   * hello is sent: the channel derives its keys there, so hello is the first
+   * sealed frame.
+   */
+  admitRelayed(
+    socket: DeviceSocket,
+    headers: AuthHeaders,
+    options: { expectedDeviceId: string; remote: string; beforeAdmit: (device: AuthorizedDevice) => void },
+  ): boolean {
+    const auth = authenticate(headers, this.devices, this.nonces);
+    if (!auth.ok || auth.device.deviceId !== options.expectedDeviceId) {
+      logger.warn('Relayed connection refused', {
+        failure: auth.ok ? 'credential_for_other_device' : auth.failure,
+        remote: options.remote,
+      });
+      socket.close(4001, 'Unauthorized');
+      return false;
+    }
+    options.beforeAdmit(auth.device);
+    this.admit(socket, auth.device);
+    return true;
+  }
+
+  private admit(socket: DeviceSocket, device: AuthorizedDevice): void {
+    const auth = { device };
     const key = `${auth.device.deviceId}:${Date.now()}:${randomBytes(4).toString('hex')}`;
     const client: Connected = {
       socket,
@@ -1050,7 +1136,7 @@ export class VigylWebSocketServer {
     socket.on('pong', () => {
       client.alive = true;
     });
-    socket.on('message', (data) => void this.onMessage(client, String(data)));
+    socket.on('message', (data: unknown) => void this.onMessage(client, String(data)));
     socket.on('close', () => {
       this.clients.delete(key);
       logger.info('Device disconnected', { deviceId: auth.device.deviceId });
@@ -1092,6 +1178,12 @@ export class VigylWebSocketServer {
       // Answered here like /team: no command runner, history, billing count or model.
       if (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/server') {
         this.sendServerInfo(client.socket, message.id);
+        return;
+      }
+
+      // The relay credential (Month 10): answered here, never by the command runner.
+      if (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/relay') {
+        this.sendRelayGrant(client.socket, message.id, client.deviceId);
         return;
       }
 
@@ -1234,7 +1326,7 @@ export class VigylWebSocketServer {
     }
   }
 
-  private send(socket: import('ws').WebSocket, event: ServerEvent | AgentStateEvent | AlertEvent): void {
+  private send(socket: DeviceSocket, event: ServerEvent | AgentStateEvent | AlertEvent): void {
     // 1 === OPEN. Checked numerically so this file does not need the ws import
     // at module load.
     if (socket.readyState !== 1) return;

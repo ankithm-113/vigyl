@@ -490,6 +490,7 @@ function realConfig(): VigylConfig {
     billing: { url: 'https://billing.example', free_command_limit: 100, upgrade_url: 'https://vigyl.example/pricing' },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
+    relay: { enabled: false, url: '' },
     dashboard: { enabled: false, port: 8473, terminal: false },
     webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
     api: { enabled: true, host: '127.0.0.1', port: 8475, requests_per_minute: 60 },

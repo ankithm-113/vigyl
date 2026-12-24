@@ -725,3 +725,41 @@ describe('escalation config (Month 7)', () => {
     assert.deepEqual(getDefaultConfig(tmpDir)['escalation'], { pagerduty: { enabled: false, max_per_hour: 10 } });
   });
 });
+
+describe('relay config (Month 10)', () => {
+  it('defaults to off with no URL', () => {
+    write(validConfig());
+    assert.deepEqual(loadConfig(configPath).relay, { enabled: false, url: '' });
+  });
+
+  it('accepts a wss origin, and ws only to 127.0.0.1', () => {
+    for (const url of ['wss://relay.vigyl.dev', 'wss://relay.example:8443/', 'ws://127.0.0.1:9000']) {
+      resetConfig();
+      write({ ...validConfig(), relay: { enabled: true, url } });
+      assert.equal(loadConfig(configPath).relay.url, url);
+    }
+  });
+
+  it('refuses plain ws to anywhere else, paths, query strings and credentials', () => {
+    for (const url of ['ws://relay.vigyl.dev', 'ws://localhost:9000', 'https://relay.vigyl.dev', 'wss://relay.vigyl.dev/connect',
+      'wss://relay.vigyl.dev/?room=a', 'wss://user:pw@relay.vigyl.dev', 'not a url']) {
+      resetConfig();
+      write({ ...validConfig(), relay: { enabled: true, url } });
+      assert.throws(() => loadConfig(configPath), ConfigError, url);
+    }
+  });
+
+  it('needs a URL when enabled', () => {
+    write({ ...validConfig(), relay: { enabled: true } });
+    assert.throws(() => loadConfig(configPath), /relay.url is required/);
+  });
+
+  it('rejects unknown keys in the block', () => {
+    write({ ...validConfig(), relay: { enabled: false, url: '', token: 'x' } });
+    assert.throws(() => loadConfig(configPath), /Unrecognized key/);
+  });
+
+  it('is in the init skeleton, off', () => {
+    assert.deepEqual(getDefaultConfig(tmpDir)['relay'], { enabled: false, url: '' });
+  });
+});

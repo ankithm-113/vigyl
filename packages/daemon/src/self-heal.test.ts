@@ -82,6 +82,7 @@ function makeConfig(overrides: Partial<VigylConfig['self_heal']> = {}): VigylCon
     anthropic: { api_key: 'sk-ant-test', model: 'claude-haiku-4-5' },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
+    relay: { enabled: false, url: '' },
     dashboard: { enabled: false, port: 8473, terminal: false },
     webhooks: { enabled: false, host: '127.0.0.1', port: 8474 },
     api: { enabled: false, host: '127.0.0.1', port: 8475, requests_per_minute: 60 },

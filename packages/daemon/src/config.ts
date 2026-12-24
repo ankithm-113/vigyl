@@ -44,6 +44,22 @@ function isSecureBillingUrl(value: string): boolean {
   }
 }
 /**
+ * The relay's base URL: a wss:// origin, or ws:// to 127.0.0.1 only (a relay on
+ * this machine). Same rule as relay-client.ts relayUrlProblem; kept here so
+ * config.ts imports nothing from the server modules.
+ */
+function isRelayUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    if (url.username || url.password || url.search || url.hash) return false;
+    if (url.pathname !== '/' && url.pathname !== '') return false;
+    return url.protocol === 'wss:' || (url.protocol === 'ws:' && url.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Where the app sends someone to see plans. Only https: the app opens it in
  * the browser, and refuses anything else (Days 19-21).
  */
@@ -579,6 +595,30 @@ export const VigylConfigSchema = z
         host: z.string().min(1).default('127.0.0.1'),
       })
       .strict()
+      .prefault({}),
+
+    /**
+     * The hosted relay (Month 10): the daemon dials OUT to it so a phone can
+     * reach this machine from any network. Off by default. wss:// only (plain
+     * ws:// only to 127.0.0.1). Frames through it are end-to-end encrypted
+     * (e2e.ts); it needs a paid licence, which the billing server checks
+     * before issuing the relay credential.
+     */
+    relay: z
+      .object({
+        enabled: z.boolean().default(false),
+        url: z
+          .string()
+          .default('')
+          .refine((value) => value === '' || isRelayUrl(value), {
+            message: 'must be a wss:// origin, e.g. wss://relay.vigyl.dev (plain ws:// only to 127.0.0.1)',
+          }),
+      })
+      .strict()
+      .refine((relay) => !relay.enabled || relay.url !== '', {
+        message: 'relay.url is required when relay.enabled is true',
+        path: ['url'],
+      })
       .prefault({}),
 
     billing: z
@@ -1119,6 +1159,7 @@ export function getDefaultConfig(workspaceRoot: string): Record<string, unknown>
     billing: { url: 'https://billing.vigyl.dev', free_command_limit: 100 },
     mcp_servers: [],
     ws: { enabled: false, port: 8472, host: '127.0.0.1' },
+    relay: { enabled: false, url: '' },
     dashboard: { enabled: true, port: 8473, terminal: false },
     // Tokens are not written here: SLACK_BOT_TOKEN and SLACK_APP_TOKEN go in .env.
     slack: {
