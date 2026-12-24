@@ -64,7 +64,7 @@ import {
 import { LogWatcher, type LogAlert } from './log-watcher';
 import { MetricsService, type MetricsOutcome } from './metrics';
 
-export const DAEMON_VERSION = '0.6.0';
+export const DAEMON_VERSION = '0.7.0';
 
 export type CommandStatus =
   | 'completed'
