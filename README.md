@@ -70,6 +70,7 @@ irm https://raw.githubusercontent.com/ankithm-113/vigyl/main/scripts/install.ps1
 
 Requires **Node 20 or newer**. Works on Linux, macOS and Windows.
 Raspberry Pi or an ARM cloud server: see [docs/ARM.md](docs/ARM.md).
+A desktop window and tray icon for the local dashboard (unsigned, early): see [docs/DESKTOP.md](docs/DESKTOP.md).
 
 ## Set up
 

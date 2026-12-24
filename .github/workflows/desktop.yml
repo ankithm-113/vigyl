@@ -1,0 +1,84 @@
+name: Desktop
+
+# Builds the Vigyl desktop app (packages/desktop) for macOS, Linux and
+# Windows and uploads the installers as workflow artifacts. Run by hand only.
+#
+# Unsigned: there is no Apple Developer ID or Windows certificate, and this
+# workflow uses no secrets at all. Nothing is published: electron-builder runs
+# with --publish never, and the app has no auto-update. docs/DESKTOP.md says
+# how to open an unsigned build.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  desktop:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macos
+            # dmg + zip, arm64 and x64 (both build on an arm64 runner).
+            target: --mac --arm64 --x64
+          - os: ubuntu-latest
+            label: linux-x64
+            target: --linux --x64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+            target: --linux --arm64
+          - os: windows-latest
+            label: windows-x64
+            target: --win --x64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Use npm 11
+        # The same npm as Publish and Platforms.
+        run: npm install -g npm@^11.5.1
+
+      - name: Install
+        # Electron 45 has no install script; electron-builder downloads the
+        # Electron it packages by itself.
+        run: npm ci
+
+      - name: fpm for the arm64 .deb
+        if: matrix.label == 'linux-arm64'
+        # electron-builder's bundled fpm is x64 only.
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ruby ruby-dev build-essential
+          sudo gem install fpm --no-document
+          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+
+      - name: Build and test the desktop package
+        run: |
+          npx turbo run build --filter=@vigylx/desktop
+          npm test -w packages/desktop
+
+      - name: Package
+        working-directory: packages/desktop
+        shell: bash
+        run: npx electron-builder ${{ matrix.target }} --publish never
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vigyl-desktop-${{ matrix.label }}
+          if-no-files-found: error
+          path: |
+            packages/desktop/release/*.dmg
+            packages/desktop/release/*.zip
+            packages/desktop/release/*.AppImage
+            packages/desktop/release/*.deb
+            packages/desktop/release/*.exe
