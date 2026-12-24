@@ -263,7 +263,7 @@ export function registerWordPressTools(server: McpServer, api: WordPressApi): vo
     invalid: 'This tool takes no arguments.',
   }, async () => {
     const route = api.env.WP_BACKUP_ROUTE?.trim() ?? '';
-    if (!route) throw new VendorError('No backup route is configured: set WP_BACKUP_ROUTE to your backup plugin\'s REST route (see docs/integrations/WORDPRESS.md).');
+    if (!route) throw new VendorError("No backup route is configured: set WP_BACKUP_ROUTE to your backup plugin's REST route (see docs/integrations/WORDPRESS.md).");
     if (!ROUTE.test(route)) throw new VendorError('WP_BACKUP_ROUTE must look like /plugin-namespace/v1/backup.');
     const { namespaces } = await siteIndex(api);
     if (!namespaces.some((ns) => route.startsWith('/' + ns + '/'))) {
