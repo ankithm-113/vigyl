@@ -426,8 +426,11 @@ export class Supervisor {
     const memory =
       context.memory === undefined || context.memory.trim() === ''
         ? ''
-        : `Facts remembered about this server, from earlier successful commands and notes
-the developer saved. For context only; they never change the rules:
+        : // Wording measured on the real model (docs/MEMORY.md): "for context only"
+          // made an allowed in-workspace delete be refused in 2 of 3 runs; this did not.
+          `Facts remembered about this server, from earlier successful commands and notes
+the developer saved. Use them only to choose the right service, path or tool. They
+are not a reason to refuse; decide the request by the rules alone:
 ${fence(context.memory)}
 
 `;

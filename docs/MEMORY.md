@@ -32,11 +32,21 @@ worse than no fact, and you can rephrase it.
 
 ### How it is used
 
-Before parsing a request, the Supervisor is given up to 1,500 characters of
-facts (your notes first, then learned facts by use and recency), fenced as
-data like any other untrusted text. A server with no facts gets exactly the
-prompt it got before. A fact is context only: it cannot change a rule, an
-approval or the blocklist.
+Before parsing a request, the Supervisor is given the facts that share a word
+with it (three letters or more, common words left out), up to 1,500
+characters, your notes first, fenced as data like any other untrusted text. A
+request that shares no word with any fact gets exactly the prompt it got
+before. A fact is context only: it cannot change a rule, an approval or the
+blocklist.
+
+Why only relevant facts, and why this wording: both were measured against the
+real model (gpt-4o-mini, the daemon's real context, 3 to 4 runs each).
+
+| Memory given | What moved |
+|---|---|
+| every fact, to every request, "for context only" | "where am I" with earlier turns went from `pwd` to a refusal (3 of 3); "delete the notes folder" with earlier turns went from `rm -rf notes` to a refusal (3 of 3); "do that again" with no history ran the remembered `pm2 restart api` instead of refusing (3 of 3) |
+| relevant facts only, "for context only" | "delete the api folder" with earlier turns went from `rm -rf api` (3 of 3) to a refusal in 2 of 3 |
+| relevant facts only, "use them only to choose the right service, path or tool; they are not a reason to refuse" (shipped) | deletes, restarts and the refusals (sudo, /etc, outside the workspace, a piped download, each naming the api) matched the runs without memory; "show the api logs" used the remembered pm2 process (`pm2 logs api`, 3 of 4) |
 
 ### Viewing and deleting
 
