@@ -192,6 +192,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     dashboard = await startDashboard({
       port: config.dashboard.port,
       stateDir: path.join(workspaceRoot, '.vigyl'),
+      // Part 2: the open war rooms at /warroom, read-only.
+      warRooms: daemon.warRooms,
       // Month 16: the workflow editor at /workflows (validated JSON; dry run only).
       ...(config.workflows?.enabled === false ? {} : { workflows: daemon.workflowEditor() }),
       // Month 16: /recordings and the player, and the terminal's own session

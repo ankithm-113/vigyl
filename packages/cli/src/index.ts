@@ -652,6 +652,25 @@ program
     finish(analyticsReport(flags));
   });
 
+// `vigyl slo` and `vigyl scorecard` (part 2, features 96 and 94). Read-only.
+program
+  .command('slo')
+  .description('SLOs from .vigyl/slos.json: the error budget left and the 1h/6h burn rates')
+  .option('--json', 'print JSON')
+  .action(async (flags: { json?: boolean }) => {
+    const { sloReport } = await import('./commands/team-process');
+    finish(await sloReport(flags));
+  });
+
+program
+  .command('scorecard [id]')
+  .description('Blameless incident scorecards: one incident, or the team trends over 90 days (never per person)')
+  .option('--json', 'print JSON')
+  .action(async (id: string | undefined, flags: { json?: boolean }) => {
+    const { scorecardReport } = await import('./commands/team-process');
+    finish(scorecardReport(id, flags));
+  });
+
 // `vigyl audit ...` — the audit log in .vigyl/audit (Month 10). Read-only.
 const auditCommand = program
   .command('audit')

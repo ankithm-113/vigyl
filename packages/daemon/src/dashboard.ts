@@ -54,6 +54,7 @@ import { TerminalController, originAllowed, type TerminalCommands, type Terminal
 import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
 import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard-workflows';
 import { RecordingsController, type DashboardRecordingsSource } from './dashboard-recordings';
+import { WARROOM_PATH, renderWarRoomBody, warRoomRefreshHead, type WarRoomView } from './warroom';
 import {
   TEAM_USAGE_PATH,
   TEAM_USAGE_SCAN_LIMIT,
@@ -142,6 +143,8 @@ export interface DashboardOptions {
    * /recordings answers 404. A SAML sign-in sees only its own.
    */
   recordings?: DashboardRecordingsSource;
+  /** Part 2: the open war rooms, read on each request (warroom.ts). Without it /warroom answers 404. */
+  warRooms?: { views(): WarRoomView[] };
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -250,6 +253,7 @@ export function renderHistoryPage(
   teamLink = false,
   workflowsLink = false,
   recordingsLink = false,
+  warRoomsLink = false,
 ): string {
   const devices = source.devices?.() ?? [];
   const rows = visibleCommands(source, scope)
@@ -284,6 +288,7 @@ export function renderHistoryPage(
     teamLink ? '<p><a href="' + TEAM_USAGE_PATH + '">Team usage &rarr;</a></p>' : '',
     workflowsLink ? '<p><a href="/workflows">Workflows &rarr;</a></p>' : '',
     recordingsLink ? '<p><a href="/recordings">Recordings &rarr;</a></p>' : '',
+    warRoomsLink ? '<p><a href="' + WARROOM_PATH + '">War rooms &rarr;</a></p>' : '',
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
@@ -880,10 +885,15 @@ export class DashboardServer {
         this.send(
           res,
           200,
-          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined),
+          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined, this.options.warRooms !== undefined),
           {},
           pageHeaders,
         );
+        return;
+      }
+      if (url.pathname === WARROOM_PATH && this.options.warRooms !== undefined) {
+        const body = (scope === undefined ? '' : signedInBar(scope.viewer)) + renderWarRoomBody(this.options.warRooms.views());
+        this.send(res, 200, page('Vigyl war rooms', body, warRoomRefreshHead()), {}, pageHeaders);
         return;
       }
       if (url.pathname === TEAM_USAGE_PATH && this.options.teamUsage !== undefined) {
