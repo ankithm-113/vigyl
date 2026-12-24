@@ -263,8 +263,9 @@ export async function statusPageBuild(options: IncidentCommandOptions = {}): Pro
   if (opened.config.status_page.services.length === 0) {
     console.log(chalk.yellow('! No public services in status_page.services: the page will list none. See docs/STATUS-PAGE.md.'));
   }
-  const { dir, data } = opened.service.buildStatusPage();
+  const { dir, data, badgesDir } = opened.service.buildStatusPage();
   console.log(chalk.green('✓ Wrote ' + path.join(dir, 'index.html') + ' and status.json'));
+  console.log(chalk.gray('  Badges and a README snippet: ' + badgesDir + ' (docs/BADGES.md)'));
   console.log(chalk.gray('  ' + data.services.length + ' services, ' + data.incidents.length + ' incidents, uptime from ' + data.uptimeSource + '.'));
   return 0;
 }

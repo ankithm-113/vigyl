@@ -332,7 +332,7 @@ export function readCapture(file: string, from: number, to: number, options: She
     try {
       const buffer = Buffer.alloc(end - start);
       fs.readSync(fd, buffer, 0, buffer.length, start);
-      const text = lastLines(stripTerminalCodes(buffer.toString('utf-8')), FAILURE_LIMITS.outputLines).trim();
+      const text = lastLines(stripTerminalCodes(buffer.toString('utf-8')).trimEnd(), FAILURE_LIMITS.outputLines).trim();
       return text === '' ? undefined : text;
     } finally {
       fs.closeSync(fd);

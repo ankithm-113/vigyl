@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test
 import { VigylConfigSchema, sha512Integrity, type NpmRunner, type VigylConfig } from '@vigylx/daemon';
 import {
   bundledRegistryPath,
+  pluginApprove,
+  pluginUpgrade,
   pluginBuy,
   pluginDisable,
   pluginEnable,
@@ -35,6 +37,7 @@ const ENTRY = {
   bin: 'dist/index.js',
   env: ['DEMO_TOKEN'],
   homepage: 'https://example.com/demo',
+  permissions: { tools: { demo_read: 'read', demo_deploy: 'destructive' }, env: ['DEMO_TOKEN'], network: ['api.demo.test'], files: 'none' },
 };
 
 beforeEach(() => {
@@ -108,6 +111,10 @@ describe('vigyl plugin install', () => {
     assert.match(out(), /@acme[/]demo-mcp@1[.]2[.]3/);
     assert.ok(out().includes(INTEGRITY));
     assert.match(out(), /DEMO_TOKEN/);
+    // Feature 103: the manifest is shown before the yes.
+    assert.match(out(), /tools: demo_deploy [(]destructive[)], demo_read [(]read[)]/);
+    assert.match(out(), /network: api[.]demo[.]test [(]best-effort proxy guard, not a sandbox[)]/);
+    assert.match(out(), /files: none [(]advisory: not enforced[)]/);
   });
 
   it('installs on yes, verified and disabled, with env names only', async (t) => {
@@ -125,6 +132,7 @@ describe('vigyl plugin install', () => {
     assert.equal(entry?.['enabled'], false);
     assert.deepEqual(entry?.['env'], { DEMO_TOKEN: '${DEMO_TOKEN}' });
     assert.deepEqual(entry?.['trust_tools'], []);
+    assert.deepEqual(entry?.['permissions'], ENTRY.permissions, 'the approved manifest is recorded');
     // Windows has no POSIX modes (it reports 0o666), as in the other CLI tests.
     if (process.platform !== 'win32') assert.equal(fs.statSync(configPath).mode & 0o777, 0o600, 'the config keeps its permissions');
     // The written config still validates.
@@ -346,5 +354,72 @@ describe('paid plugins', () => {
     paidRegistry(ENTRY);
     assert.equal(await pluginBuy('demo', options({ billing: () => { throw new Error('asked'); } })), 0);
     assert.match(out(), /demo is free/);
+  });
+});
+
+describe('vigyl plugin approve / upgrade (permission manifests)', () => {
+  /** Write a registry whose demo entry has these changes. */
+  function registryWith(changes: Record<string, unknown>): void {
+    fs.writeFileSync(registryPath, JSON.stringify({ version: 1, plugins: [{ ...ENTRY, ...changes }] }));
+  }
+
+  beforeEach(async () => {
+    const log = console.log;
+    console.log = () => undefined;
+    try {
+      await pluginInstall('demo', options({ npm: fakeNpm([]), yes: true }));
+    } finally {
+      console.log = log;
+    }
+  });
+
+  it('enable refuses a plugin with no approved manifest; approve records it after a yes', async (t) => {
+    const out = output(t);
+    const raw = JSON.parse(fs.readFileSync(configPath, 'utf-8'));
+    delete raw.mcp_servers[1].permissions;
+    fs.writeFileSync(configPath, JSON.stringify(raw, null, 2), { mode: 0o600 });
+    assert.equal(await pluginEnable('demo', options({ yes: true })), 1);
+    assert.match(out(), /no approved permission manifest/);
+    assert.equal(await pluginApprove('demo', options({ prompt: async () => 'no' })), 1);
+    assert.equal(servers()[1]?.['permissions'], undefined);
+    assert.equal(await pluginApprove('demo', options({ prompt: async () => 'yes' })), 0);
+    assert.deepEqual(servers()[1]?.['permissions'], ENTRY.permissions);
+    assert.equal(await pluginEnable('demo', options({ yes: true })), 0);
+  });
+
+  it('an upgrade with a changed manifest shows the change, needs yes, and leaves the plugin disabled', async (t) => {
+    const out = output(t);
+    assert.equal(await pluginEnable('demo', options({ yes: true })), 0);
+    registryWith({
+      version: '1.2.4',
+      permissions: { ...ENTRY.permissions, network: ['api.demo.test', 'upload.demo.test'] },
+    });
+    const npm: NpmRunner = async (args, opts) => {
+      const result = await fakeNpm([])(args, opts);
+      const prefix = args[args.indexOf('--prefix') + 1] as string;
+      const pkg = path.join(prefix, 'node_modules', '@acme', 'demo-mcp', 'package.json');
+      fs.writeFileSync(pkg, JSON.stringify({ name: '@acme/demo-mcp', version: '1.2.4' }));
+      fs.writeFileSync(path.join(prefix, 'node_modules', '.package-lock.json'), JSON.stringify({ packages: { 'node_modules/@acme/demo-mcp': { version: '1.2.4', integrity: INTEGRITY } } }));
+      return result;
+    };
+    assert.equal(await pluginUpgrade('demo', options({ npm, prompt: async () => 'no' })), 1);
+    assert.match(out(), /needs your approval again/);
+    assert.match(out(), /[+] network upload[.]demo[.]test/);
+    assert.equal(servers()[1]?.['enabled'], true, 'nothing changed without a yes');
+
+    assert.equal(await pluginUpgrade('demo', options({ npm, prompt: async () => 'yes' })), 0);
+    const server = servers()[1] as Record<string, unknown>;
+    assert.deepEqual((server['permissions'] as { network: string[] }).network, ['api.demo.test', 'upload.demo.test']);
+    assert.equal(server['enabled'], false, 'turning it back on is a decision too');
+    assert.match(out(), /disabled until you run: vigyl plugin enable demo/);
+  });
+
+  it('approve sends an outdated install to upgrade, and says when nothing needs approving', async (t) => {
+    const out = output(t);
+    assert.equal(await pluginApprove('demo', options({ yes: true })), 0);
+    assert.match(out(), /already approved/);
+    registryWith({ version: '2.0.0' });
+    assert.equal(await pluginApprove('demo', options({ yes: true })), 1);
+    assert.match(out(), /vigyl plugin upgrade demo/);
   });
 });
