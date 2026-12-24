@@ -62,6 +62,7 @@ import {
   type LogAnalysisResult,
 } from './log-analyzer';
 import { LogWatcher, type LogAlert } from './log-watcher';
+import { createIntegrationHealthStore } from './integrations';
 import { AlertFeed, escalationAlertInput, healthAlertInput, logAlertInput } from './alerts';
 import { MetricsService, type MetricsOutcome } from './metrics';
 import { handleAgentRequest, parseAgentCommand, type AgentRequest } from './custom-agents';
@@ -380,7 +381,9 @@ export class VigylDaemon {
       config.hitl.timeout_seconds,
       (call) => `${call.tool} ${JSON.stringify(call.args)}`,
     );
-    this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory } : {});
+    // Each tool call's outcome goes to .vigyl/integrations.json for `vigyl integrations` (Month 11).
+    const health = createIntegrationHealthStore(config.workspace_root, config.mcp_servers ?? []);
+    this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory, health } : { health });
     this.metricsService = new MetricsService({
       // A config built by hand (tests, embedders) may lack the section: use the schema defaults.
       config: config.metrics?.datadog ?? MetricsConfigSchema.parse({}).datadog,
