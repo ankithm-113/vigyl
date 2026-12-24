@@ -150,6 +150,12 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'az_webapp_restart',
   'az_vm_deallocate',
   'az_vm_stop',
+  // Month 14: tickets and incidents. A ticket or note speaks for the team; an ack or close stops paging.
+  'jira_create_issue', 'jira_add_comment', 'jira_transition',
+  'linear_create_issue', 'linear_comment', 'linear_update_state',
+  'og_ack_alert', 'og_add_note', 'og_close_alert',
+  'iio_create_incident', 'iio_update_status',
+  'sn_create_incident', 'sn_add_work_note', 'sn_resolve_incident',
 ]);
 
 export interface ToolGateVerdict {

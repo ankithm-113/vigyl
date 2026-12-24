@@ -73,6 +73,11 @@ What works today:
   can watch health and propose a rollback for you to approve, never run one
   ([docs/KUBERNETES-SELF-HEAL.md](docs/KUBERNETES-SELF-HEAL.md),
   [docs/DEPLOY-WATCH.md](docs/DEPLOY-WATCH.md)). Not yet tested on a live cluster.
+- **Tickets and incidents (Month 14, not yet tested with real accounts):**
+  [Jira](docs/integrations/JIRA.md), [Linear](docs/integrations/LINEAR.md),
+  [Opsgenie](docs/integrations/OPSGENIE.md), [incident.io](docs/integrations/INCIDENTIO.md)
+  and [ServiceNow](docs/integrations/SERVICENOW.md): search and read, with approved
+  tickets, comments, acks, status changes and closes.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,
