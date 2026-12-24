@@ -404,6 +404,7 @@ export {
 export {
   McpHub,
   STARTUP_TIMEOUT_MS,
+  defaultClientFactory,
   TOOL_TIMEOUT_MS,
   describeTools,
   mightNeedTool,
@@ -416,12 +417,31 @@ export {
   serverEnv,
   type McpCallResult,
   type McpClientLike,
+  type McpClientFactory,
+  type McpHealthRecorder,
   type McpServerConfig,
   type McpTool,
   type McpToolCall,
   type RouteDecision,
   type ToolGateVerdict,
 } from './mcp-guy';
+
+export {
+  INTEGRATIONS_FILENAME,
+  IntegrationHealthStore,
+  MAX_ERROR_CHARS,
+  cleanReason,
+  configuredSecrets,
+  createIntegrationHealthStore,
+  integrationsPath,
+  missingEnvNames,
+  probeMcpServer,
+  referencedEnvNames,
+  type IntegrationOutcome,
+  type IntegrationRecord,
+  type IntegrationRecords,
+  type ProbeResult,
+} from './integrations';
 
 export {
   NPM_TIMEOUT_MS,

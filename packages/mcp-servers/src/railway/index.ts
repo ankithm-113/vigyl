@@ -5,6 +5,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { asUntrustedData, capSize, dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
 
@@ -68,8 +69,19 @@ function resources(list: NodeList<Resource>): Resource[] {
   return list.edges.map(({ node }) => ({ id: node.id, name: node.name, createdAt: node.createdAt }));
 }
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  railway_projects: 'read',
+  railway_services: 'read',
+  railway_deployments: 'read',
+  railway_deploy: 'destructive',
+};
+
 export function registerRailwayTools(server: McpServer, gql: Gql): void {
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
 
   registerTool(
     'railway_projects',
@@ -77,7 +89,6 @@ export function registerRailwayTools(server: McpServer, gql: Gql): void {
       title: 'List Railway projects',
       description: 'List projects visible to the configured Railway token.',
       inputSchema: {},
-      annotations: { readOnlyHint: true },
     },
     async (): Promise<ToolResult> => {
       try {
@@ -97,7 +108,6 @@ export function registerRailwayTools(server: McpServer, gql: Gql): void {
       title: 'List Railway services',
       description: 'List services in a Railway project.',
       inputSchema: { projectId: idSchema },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const { projectId } = raw as { projectId: string };
@@ -120,7 +130,6 @@ export function registerRailwayTools(server: McpServer, gql: Gql): void {
       title: 'List recent Railway deployments',
       description: 'List recent deployments for a service (default 5, max 20).',
       inputSchema: { serviceId: idSchema, limit: limitSchema },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const { serviceId, limit } = raw as { serviceId: string; limit?: number };
@@ -148,7 +157,6 @@ export function registerRailwayTools(server: McpServer, gql: Gql): void {
       title: 'Deploy a Railway service',
       description: 'Trigger a new deployment for a service in an environment. Requires approval.',
       inputSchema: { serviceId: idSchema, environmentId: idSchema },
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
     async (raw: never): Promise<ToolResult> => {
       const { serviceId, environmentId } = raw as { serviceId: string; environmentId: string };

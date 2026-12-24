@@ -760,6 +760,20 @@ Each `mcp_servers` entry also takes three fields, written for you by
 Plugins are started after the built-in servers, and a plugin tool whose name is
 already taken is skipped, so a plugin cannot stand in for a built-in tool.
 
+Every built-in tool declares a risk, shown at the start of its description:
+`[READ]` tools are read-only and run without asking; `[WRITE]` and
+`[DESTRUCTIVE]` tools always wait for approval.
+
+`vigyl integrations` lists each entry: whether every `${NAME}` it refers to
+is set (names only, never values), and the last successful and failed tool
+call the daemon recorded. `--check` also starts each enabled server, lists
+its tools and stops it (`--timeout <seconds>`, default 20). `vigyl doctor`
+shows the same summary without starting anything.
+
+To write a new server, run `vigyl mcp scaffold <name>` in a Vigyl checkout:
+it creates `packages/mcp-servers/src/<name>/` (server and test) and the
+`vigyl-mcp-<name>` bin.
+
 ## Runtime state
 
 Everything Vigyl writes lives under `.vigyl/` beside your config:
@@ -770,6 +784,7 @@ Everything Vigyl writes lives under `.vigyl/` beside your config:
 ├── history.json            durable per-chat command history
 ├── dashboard.json          dashboard port and login token (0600, while running)
 ├── webhooks.json           incoming webhooks: ids and signing secrets (0600)
+├── integrations.json       each MCP server's last success and last error, no secrets (0600, under workspace_root)
 ├── plugins/<name>/         an installed plugin: its npm packages and vigyl-plugin.json
 ├── oncall.json             the on-call schedule (0600, under workspace_root)
 ├── server-id               this server's id for the app's server panel (0600, under workspace_root)

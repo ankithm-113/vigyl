@@ -38,3 +38,30 @@ export function riskLabel(risk: Risk): string {
 export function isRisk(value: unknown): value is Risk {
   return value === 'read' || value === 'write' || value === 'destructive';
 }
+
+type Registrar<C, H> = (name: string, config: C, handler: H) => void;
+
+/**
+ * Wrap a server's registerTool so the risk table is the only source of a
+ * tool's annotations: each tool is registered with riskAnnotations(risk) and
+ * its description prefixed with riskLabel(risk). A tool missing from the table,
+ * or one that still passes its own annotations, throws at registration, so a
+ * server cannot start with an untagged tool.
+ */
+export function withRisks<C extends { description: string; annotations?: Record<string, unknown> }, H>(
+  register: Registrar<C, H>,
+  risks: Readonly<Record<string, Risk>>,
+): Registrar<C, H> {
+  return (name, config, handler) => {
+    const risk = Object.prototype.hasOwnProperty.call(risks, name) ? risks[name] : undefined;
+    if (!isRisk(risk)) throw new Error('MCP tool "' + name + '" has no risk in TOOL_RISKS.');
+    if (config.annotations !== undefined) {
+      throw new Error('MCP tool "' + name + '" sets its own annotations; its risk sets them.');
+    }
+    register(
+      name,
+      { ...config, description: riskLabel(risk) + config.description, annotations: { ...riskAnnotations(risk) } },
+      handler,
+    );
+  };
+}

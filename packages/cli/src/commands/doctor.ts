@@ -36,6 +36,7 @@ import {
 } from '@vigylx/daemon';
 import { serviceState } from '../service';
 import { slackDoctorOutcome } from './slack';
+import { integrationsDoctorOutcome } from './integrations';
 
 export type Verdict = 'pass' | 'warn' | 'fail';
 
@@ -446,6 +447,8 @@ export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {})
     add('Authorized chats', chatsAuthorized(config));
     add('Daemon', daemonState());
     for (const check of securityChecks(config)) add(check.name, check.outcome);
+    // Read-only: config and .vigyl/integrations.json; `vigyl integrations --check` starts the servers.
+    add('Integrations', integrationsDoctorOutcome(config));
 
     if (options.offline === true) {
       add('Slack', await slackDoctorOutcome(config.slack, { offline: true }));

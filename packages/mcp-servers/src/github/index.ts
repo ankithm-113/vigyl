@@ -18,6 +18,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod';
 
 import { dataResult, errorResult } from '../shared/untrusted';
+import { withRisks, type Risk } from '../shared/risk';
 import {
   DEFAULT_COMMITS,
   DEFAULT_PER_PAGE,
@@ -109,12 +110,24 @@ const WRITES_DISABLED =
   'and note that until the approval gate is wired to these tools, nothing will ' +
   'ask before it runs.';
 
+/**
+ * Each tool's risk (shared/risk.ts). It sets the MCP annotations the daemon's
+ * approval gate reads: only `read` runs without a person.
+ */
+export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
+  list_prs: 'read',
+  ci_status: 'read',
+  recent_commits: 'read',
+  trigger_workflow: 'destructive',  // runs real CI and can deploy: cannot be taken back
+  create_issue: 'write',  // opens a public issue; not destructive, still approved
+};
+
 export function registerGitHubTools(
   server: McpServer,
   api: GitHubApi,
   env: Record<string, string | undefined> = process.env,
 ): void {
-  const registerTool = server.registerTool.bind(server) as unknown as RegisterTool;
+  const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
   const target = (args: { owner?: string; repo?: string }) => resolveTarget(args, env);
 
   const repoShape = {
@@ -132,7 +145,6 @@ export function registerGitHubTools(
         state: z.enum(['open', 'closed', 'all']).optional().describe('Default open.'),
         limit: z.number().int().optional().describe(`Default ${DEFAULT_PER_PAGE}, max ${MAX_PER_PAGE}.`),
       },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const args = raw as { owner?: string; repo?: string; state?: string; limit?: number };
@@ -185,7 +197,6 @@ export function registerGitHubTools(
         ...repoShape,
         ref: z.string().optional().describe('Branch, tag or SHA. Default main.'),
       },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const args = raw as { owner?: string; repo?: string; ref?: string };
@@ -238,7 +249,6 @@ export function registerGitHubTools(
         branch: z.string().optional().describe('Default main.'),
         limit: z.number().int().optional().describe(`Default ${DEFAULT_COMMITS}, max ${MAX_PER_PAGE}.`),
       },
-      annotations: { readOnlyHint: true },
     },
     async (raw: never): Promise<ToolResult> => {
       const args = raw as { owner?: string; repo?: string; branch?: string; limit?: number };
@@ -292,9 +302,6 @@ export function registerGitHubTools(
         ref: z.string().optional().describe('Branch or tag to run on. Default main.'),
         inputs: z.record(z.string(), z.string()).optional().describe('Workflow inputs.'),
       },
-      // The daemon's approval gate keys off this: not read-only, and it causes
-      // something to happen that cannot be taken back.
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     },
     async (raw: never): Promise<ToolResult> => {
       const args = raw as {
@@ -352,7 +359,6 @@ export function registerGitHubTools(
         body: z.string().optional().describe('Issue body, markdown.'),
         labels: z.array(z.string()).optional().describe('Labels to apply.'),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     },
     async (raw: never): Promise<ToolResult> => {
       const args = raw as {

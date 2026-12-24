@@ -175,12 +175,18 @@ export interface McpClientLike {
 
 export type McpClientFactory = (config: McpServerConfig) => Promise<McpClientLike>;
 
+/** Where each call's outcome per server is kept (integrations.ts, Month 11). */
+export interface McpHealthRecorder {
+  record(server: string, outcome: { ok: true } | { ok: false; error: string }): void;
+}
+
 export class McpHub {
   private readonly clients = new Map<string, McpClientLike>();
   private readonly pluginServers = new Set<string>();
   private tools: McpTool[] = [];
   private readonly factory: McpClientFactory;
   private readonly timeoutMs: number;
+  private readonly health?: McpHealthRecorder;
 
 
   private agentState?: AgentStateReporter;
@@ -191,10 +197,20 @@ export class McpHub {
   }
   constructor(
     private readonly servers: readonly McpServerConfig[],
-    options: { factory?: McpClientFactory; timeoutMs?: number } = {},
+    options: { factory?: McpClientFactory; timeoutMs?: number; health?: McpHealthRecorder } = {},
   ) {
     this.factory = options.factory ?? defaultClientFactory;
     this.timeoutMs = options.timeoutMs ?? TOOL_TIMEOUT_MS;
+    if (options.health) this.health = options.health;
+  }
+
+  /** Never lets a health write break the call it describes. */
+  private noteHealth(server: string, outcome: { ok: true } | { ok: false; error: string }): void {
+    try {
+      this.health?.record(server, outcome);
+    } catch (error) {
+      logger.warn('Could not record integration health', { server, error: (error as Error).message });
+    }
   }
 
   get connectedServers(): string[] {
@@ -298,11 +314,21 @@ export class McpHub {
     if (!client) throw new Error(`MCP server not connected: ${tool.serverId}`);
 
     const started = Date.now();
-    const result = (await withTimeout(
-      client.callTool({ name, arguments: args }),
-      this.timeoutMs,
-      `${name} did not answer within ${this.timeoutMs}ms`,
-    )) as McpCallResult;
+    let result: McpCallResult;
+    try {
+      result = (await withTimeout(
+        client.callTool({ name, arguments: args }),
+        this.timeoutMs,
+        `${name} did not answer within ${this.timeoutMs}ms`,
+      )) as McpCallResult;
+    } catch (error) {
+      this.noteHealth(tool.serverId, { ok: false, error: (error as Error).message });
+      throw error;
+    }
+    this.noteHealth(
+      tool.serverId,
+      result?.isError === true ? { ok: false, error: resultToText(result) } : { ok: true },
+    );
 
     logger.info('MCP tool called', {
       tool: name,
@@ -570,7 +596,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
  * The MCP SDK is ESM with a CommonJS `require` condition, so a plain require
  * works here — unlike node-llama-cpp and Octokit, which need dynamic import.
  */
-async function defaultClientFactory(config: McpServerConfig): Promise<McpClientLike> {
+export async function defaultClientFactory(config: McpServerConfig): Promise<McpClientLike> {
   // Required lazily: a daemon with no MCP servers configured should not pay to
   // load the SDK, and the package is an optional dependency.
   /* eslint-disable @typescript-eslint/no-var-requires */
