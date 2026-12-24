@@ -38,6 +38,10 @@ What works today:
 - **Nine cloud integrations:** GitHub, Firebase, Postgres, Vercel, Railway,
   Supabase, AWS CloudWatch, Datadog and PagerDuty. Write actions need approval.
   Datadog and PagerDuty still need testing with real accounts.
+- **Containers and infrastructure as code:** Docker ([docs/MCP-DOCKER.md](docs/MCP-DOCKER.md)),
+  Helm ([docs/MCP-HELM.md](docs/MCP-HELM.md)), Terraform ([docs/MCP-TERRAFORM.md](docs/MCP-TERRAFORM.md))
+  and Pulumi ([docs/MCP-PULUMI.md](docs/MCP-PULUMI.md)). Upgrades, applies and `pulumi up` run only a
+  preview you approved. Not yet tested against real clusters or clouds.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,
