@@ -1476,3 +1476,70 @@ npm install -g @vigylx/cli
 https://github.com/ankithm-113/vigyl/releases/tag/v0.6.0
 ```
 
+# v0.7.0 launch copy
+
+## 0. Before posting
+
+- Referral links and checkout work only once vigyl.dev, the billing server and the STRIPE_REFERRAL_COUPON coupon are
+  live. Until then, post the release, not the referral offer.
+- The referral link is in the customer portal (Sign in with GitHub), not in the app.
+- Send emails and messages yourself, one at a time, only to people who already use Vigyl or have talked to you
+  about it. No scraped lists. Every email needs a way to opt out.
+- No SLA or uptime promise; Vigyl runs on the customer's own servers.
+
+## 1. X / Twitter - one post
+
+```
+Vigyl v0.7.0 is out.
+
+- vigyl analyze: point it at a log, get what broke and how to fix it
+- on-call rotation: approvals go to whoever is on call
+- PagerDuty incidents when self-heal gives up
+- Datadog CPU/memory/load on your phone
+- tested on ARM64 Linux (Raspberry Pi, Oracle Ampere)
+
+npm install -g @vigylx/cli
+https://github.com/ankithm-113/vigyl/releases/tag/v0.7.0
+```
+
+## 2. Referral email to paying customers (after the billing server is live)
+
+Subject: Share Vigyl, get a month free
+
+```
+Hi [first name],
+
+Vigyl now has a referral program.
+
+When someone signs up through your link, they get 20% off for their first three
+months. After their first payment, you get a credit worth one month of your plan
+(up to 12 a year).
+
+Your link is in the customer portal: [PUBLIC_URL]/portal (sign in with GitHub).
+
+Thanks for being an early user.
+
+Ankith
+
+You are getting this because you have a Vigyl subscription. Reply "stop" and I
+will not email you about this again.
+```
+
+## 3. Message to a team that already asked about Vigyl (Enterprise)
+
+```
+Hi [name], thanks for [your question about / trying] Vigyl.
+
+v0.7.0 adds what on-call teams asked for:
+- an on-call rotation: approvals go to whoever is on call
+- a PagerDuty incident when Vigyl cannot fix something itself
+- log analysis that says what broke and suggests a fix (it never runs it)
+
+Enterprise is unlimited seats with priority email support (I answer it myself).
+Vigyl runs on your own servers, and destructive commands still need an approval.
+
+Would a 15-minute call be useful?
+
+Ankith
+```
+
