@@ -55,6 +55,7 @@ export {
   type MetricQuery,
   type MetricsConfig,
   SamlConfigSchema,
+  isEmailAddress,
   isEmailDomain,
   isSamlEntryPoint,
   type SamlConfig,
@@ -123,6 +124,14 @@ export {
 } from './dashboard';
 
 export { DASHBOARD_OWNER } from './dashboard-shared';
+
+export {
+  TEAM_USAGE_PATH,
+  TEAM_USAGE_WINDOW_DAYS,
+  teamUsageAllowed,
+  type TeamUsageOptions,
+  type TeamUsageTeam,
+} from './team-usage';
 
 export {
   LogAnalysisError,

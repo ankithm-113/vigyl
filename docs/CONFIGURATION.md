@@ -81,6 +81,7 @@ variables always beat `.env`.
       "metadata_file": "/abs/path/idp-metadata.xml"   // or: entry_point + issuer + cert_file (absolute paths)
     },
     "allowed_email_domains": ["example.com"],   // required when enabled; exact domains, no subdomains
+    "admin_emails": [],               // SAML users who may open the Team usage page (/team)
     "required": false,                // true: a visit without a session goes straight to the IdP
     "session_hours": 8                // 1-24
     // set it up with `vigyl saml configure`; see docs/SAML.md
@@ -336,6 +337,13 @@ licence turns it off and ends SAML sessions without a restart).
   can read this machine's `.vigyl` directory, with the owner `dashboard:local`
   and everyone's history, exactly as before.
 - `session_hours`: how long a SAML session lasts (1-24, default 8).
+- `admin_emails` (default `[]`): the SAML users who may open the dashboard's
+  **Team usage** page, `/team` (per-sender request counts for the last 30
+  days, who is on call, seats; counts only, never commands or output). Each is
+  an email address, lower-cased, whose domain is in `allowed_email_domains`.
+  The token login (`dashboard:local`) always sees the page; everyone else, and
+  every plan but Enterprise, gets a plain 404. Set it with
+  `vigyl saml configure --admin <email>` (repeatable; replaces the list).
 - The SP side is derived, never configured: entity id
   `http://127.0.0.1:<dashboard.port>/saml/metadata`, ACS
   `http://127.0.0.1:<dashboard.port>/saml/acs`. There is no SP certificate:

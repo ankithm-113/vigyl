@@ -940,6 +940,7 @@ describe('saml config', () => {
       enabled: false,
       idp: {},
       allowed_email_domains: [],
+      admin_emails: [],
       required: false,
       session_hours: 8,
     });
@@ -970,5 +971,31 @@ describe('saml config', () => {
     }
     assert.equal(SamlConfigSchema.safeParse({ ...ok, idp: { ...ok.idp, entry_point: 'http://127.0.0.1:9000/sso' } }).success, true);
     assert.deepEqual(SamlConfigSchema.parse({ ...ok, allowed_email_domains: [' Example.COM '] }).allowed_email_domains, ['example.com']);
+  });
+
+  it('admin_emails: lower-cased email addresses, in an allowed domain', () => {
+    const ok = {
+      enabled: true,
+      idp: { metadata_file: '/etc/idp.xml' },
+      allowed_email_domains: ['example.com'],
+    };
+    assert.deepEqual(SamlConfigSchema.parse(ok).admin_emails, []);
+    assert.deepEqual(SamlConfigSchema.parse({ ...ok, admin_emails: [' Alice@Example.COM '] }).admin_emails, ['alice@example.com']);
+    for (const bad of [
+      ['not-an-email'],
+      ['@example.com'],
+      ['a@b@example.com'],
+      ['.alice@example.com'],
+      ['al..ice@example.com'],
+      ['alice@localhost'],
+      ['alice@other.com'],
+      'alice@example.com',
+      [1],
+    ]) {
+      assert.equal(SamlConfigSchema.safeParse({ ...ok, admin_emails: bad }).success, false, JSON.stringify(bad));
+    }
+    // Disabled with no domains yet: the addresses are still checked, the domain match is not.
+    assert.equal(SamlConfigSchema.safeParse({ admin_emails: ['alice@example.com'] }).success, true);
+    assert.equal(SamlConfigSchema.safeParse({ admin_emails: ['alice'] }).success, false);
   });
 });

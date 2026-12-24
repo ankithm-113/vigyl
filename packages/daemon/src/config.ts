@@ -364,6 +364,21 @@ export function isEmailDomain(value: string): boolean {
   return value.length <= 253 && EMAIL_DOMAIN.test(value);
 }
 
+const EMAIL_LOCAL_PART = new RegExp("^[a-z0-9._%+'-]{1,64}$");
+
+/**
+ * A lower-case email address the way saml.ts normalizes a signed-in one: one
+ * @, a plain local part (no leading, trailing or double dot), a real domain.
+ */
+export function isEmailAddress(value: string): boolean {
+  if (value.length > 254) return false;
+  const at = value.indexOf('@');
+  if (at <= 0 || at !== value.lastIndexOf('@')) return false;
+  const local = value.slice(0, at);
+  if (!EMAIL_LOCAL_PART.test(local) || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return false;
+  return isEmailDomain(value.slice(at + 1));
+}
+
 const AbsoluteFileSchema = z
   .string()
   .min(1)
@@ -394,6 +409,14 @@ export const SamlConfigSchema = z
       .prefault({}),
     allowed_email_domains: z
       .array(z.string().trim().toLowerCase().refine(isEmailDomain, 'must be a domain such as example.com'))
+      .default([]),
+    /**
+     * SAML users who may open the dashboard's Team usage page (/team). The
+     * token login (the machine owner) always may; nobody else does.
+     */
+    admin_emails: z
+      .array(z.string().trim().toLowerCase().refine(isEmailAddress, 'must be an email address such as alice@example.com'))
+      .max(100)
       .default([]),
     /**
      * true: a visit without a session goes straight to the IdP. The token
@@ -433,6 +456,17 @@ export const SamlConfigSchema = z
         message: 'name at least one email domain while saml is enabled',
       });
     }
+    // An admin who could never sign in is a typo, not a setting.
+    saml.admin_emails.forEach((email, index) => {
+      const domain = email.slice(email.indexOf('@') + 1);
+      if (saml.allowed_email_domains.length > 0 && !saml.allowed_email_domains.includes(domain)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['admin_emails', index],
+          message: 'its domain ' + domain + ' is not in allowed_email_domains, so it could never sign in',
+        });
+      }
+    });
   });
 
 export type SamlConfig = z.infer<typeof SamlConfigSchema>;
