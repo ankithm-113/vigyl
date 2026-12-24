@@ -37,6 +37,9 @@ import {
   type TwoPersonRequirement,
 } from './hitl';
 import { matchTwoPerson, twoPersonReason, type TwoPersonRequest } from './two-person';
+import { TeamProcess, type TeamProcessResult } from './team-process';
+import type { WarRoomService } from './warroom';
+import type { PendingSummary } from './handover';
 import {
   McpHub,
   type McpClientFactory,
@@ -470,6 +473,8 @@ export class VigylDaemon {
    * and the WebSocket server's listener. They also keep going to Telegram and
    * Slack as before.
    */
+  /** Part 2 (91, 92, 94-96): handovers, war rooms, scorecards, impact and SLOs (team-process.ts). */
+  readonly teamProcess: TeamProcess;
   readonly alerts = new AlertFeed((err) => {
     logger.warn('Alert listener failed', { reason: err instanceof Error ? err.message : String(err) });
   });
@@ -657,6 +662,34 @@ export class VigylDaemon {
     this.alerts.on((alert) => {
       this.incidents.recordAlert(alert);
     });
+    // Part 2 (91, 92, 94-96). Every callback is read lazily: the hub and the policy come later.
+    this.teamProcess = new TeamProcess({
+      stateDir,
+      settings: {
+        slo: config.slo,
+        handover: config.handover,
+        impact: config.impact,
+        services: config.monitor.services,
+        triggers: config.hitl.require_for,
+      },
+      incidents: this.incidents.store,
+      hub: {
+        findTool: (name) => this.mcp.findTool(name),
+        callTool: async (call) => {
+          const result = await this.runTool(call);
+          return { text: result.text, isError: result.isError };
+        },
+      },
+      alerts: () => this.alerts.recent(),
+      pending: () => this.pendingSummaries(),
+      isAdmin: (owner) => roleAtLeast(this.roleOf(owner), 'admin'),
+      // A short line with no facts in it; the handover itself is read with /handover show.
+      notify: (text) => {
+        this.alerts.publish({ source: 'health', level: 'info', title: 'Shift handover', text });
+      },
+      audit: (input) => audit(this.auditState, input),
+      llm: this.llm,
+    });
     this.analyzerLlm = parts.llm ?? createProvider(resolveLlm(config, 'analyzer'));
     this.investigateLlm = parts.llm ?? createProvider(resolveLlm(config, 'investigate'));
     // Only the config file and .env turn this on; no remote request reaches it.
@@ -809,6 +842,7 @@ export class VigylDaemon {
     await this.channels.startAll();
     this.certWatcher.start();
     this.backupVerifier.start();
+    this.teamProcess.start();
     // Only logs expiries: GrantStore.active() checks the clock on every use.
     this.grantTimer = setInterval(() => {
       try {
@@ -844,6 +878,7 @@ export class VigylDaemon {
     this.deployWatch.stop();
     this.certWatcher.stop();
     this.backupVerifier.stop();
+    this.teamProcess.stop();
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
     this.k8sTimer = undefined;
     if (this.grantTimer !== undefined) clearInterval(this.grantTimer);
@@ -983,6 +1018,8 @@ export class VigylDaemon {
 
     // Month 13: incident commands run nothing, call no router and are not billed.
     if (isIncidentCommand(userMessage)) return this.incidentCommand(userMessage, options.owner);
+    // Part 2: /handover, /warroom, /scorecard, /impact, /slo. They run nothing and are not billed.
+    if (this.teamProcess.isCommand(userMessage)) return this.teamProcessCommand(userMessage, options);
 
     // Month 15: "/grant ..." and "/grants". Not charged and never a model call.
     const grantCommand = parseGrantCommand(userMessage);
@@ -1113,6 +1150,17 @@ export class VigylDaemon {
       ...(policy.action === 'require_approval' ? policy.reasons : []),
       ...approvalReasons(parsed, this.config.hitl.require_for, this.security),
     ];
+    // Part 2 feature 96: a low error budget adds a reason to a deploy; only slo.block_when_exhausted refuses one.
+    if (isDeployCommand(parsed)) {
+      const budget = this.teamProcess.deployBudget();
+      if (budget.block !== undefined) {
+        this.billing.refundCommand?.();
+        const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason: budget.block };
+        this.remember(options.owner, userMessage, refusal);
+        return refusal;
+      }
+      reasons.push(...budget.reasons);
+    }
     // Month 16: unattended work runs without a person only when the command is read-only,
     // and never when it is destructive, whatever the model said about it.
     if (options.unattended === true) {
@@ -1191,6 +1239,15 @@ export class VigylDaemon {
       return { status: 'rejected', command: call.tool, reason: 'Scheduled jobs and workflows never run destructive actions (' + call.tool + ' declares itself destructive).' };
     }
     const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons];
+    // Part 2 feature 96: the same error-budget reason for a deploy tool.
+    if (DEPLOY_TOOLS.has(call.tool)) {
+      const budget = this.teamProcess.deployBudget();
+      if (budget.block !== undefined) {
+        this.billing.refundCommand?.();
+        return { status: 'rejected', command: call.tool, reason: budget.block };
+      }
+      reasons.push(...budget.reasons);
+    }
     if (gate.needsApproval || reasons.length > 0) {
       this.counts.approvalsRequested += 1;
       const approval = this.createToolApproval(call, reasons, options.owner, options.delegates, this.approversFor(policy));
@@ -1734,6 +1791,15 @@ export class VigylDaemon {
     const grantClaim = this.grantApprovals.claim(approvalId, options.owner);
     if (grantClaim.ok) return this.finishGrant(grantClaim.approval, options.owner);
 
+    // Part 2 feature 91: sending a shift handover, from its own store.
+    const handoverClaim = this.teamProcess.handovers.approvals.claim(approvalId, options.owner);
+    if (handoverClaim.ok) {
+      const sent = this.teamProcess.handovers.finishSend(handoverClaim, options.owner);
+      if (sent.kind === 'text' && sent.ok) this.counts.approvalsGranted += 1;
+      auditApproval(this.auditState, 'approval_granted', options.owner, 'handover ' + handoverClaim.approval.subject.handoverId, sent.kind === 'text' && sent.ok ? 'success' : 'denied', { approvalRef: approvalRef(approvalId) });
+      return { status: 'tool_result', tool: 'handover', description: sent.title, text: sent.kind === 'text' ? sent.text : '', isError: !(sent.kind === 'text' && sent.ok) };
+    }
+
     const claim = this.approvals.claim(approvalId, options.owner);
     const commandTwoPerson = this.twoPersonOutcome(claim, approvalId, options.owner, this.approvals, (parsed) => ({
       target: parsed.command,
@@ -1746,7 +1812,7 @@ export class VigylDaemon {
       // Report the command store's failure: the tool store returning 'unknown'
       // for a command id is noise, but a genuinely expired tool token must
       // still say "expired", so a non-unknown tool failure wins.
-      const others = [toolClaim.failure, runbookClaim.failure, grantClaim.failure];
+      const others = [toolClaim.failure, runbookClaim.failure, grantClaim.failure, handoverClaim.failure];
       const other = others.find((failure) => failure !== 'unknown') ?? 'unknown';
       const failure = other === 'unknown' ? claim.failure : other;
       auditApproval(this.auditState, 'approval_granted', options.owner, approvalId, 'denied', { failure });
@@ -1779,7 +1845,7 @@ export class VigylDaemon {
     if (deniedTool) this.playbooks.denied(approvalId);
     const deniedCommand = this.approvals.deny(approvalId, options.owner);
     const deniedRunbook = this.runbooks.deny(approvalId, options.owner);
-    const deniedGrant = this.denyGrant(approvalId, options.owner);
+    const deniedGrant = this.denyGrant(approvalId, options.owner) || this.teamProcess.handovers.denySend(approvalId, options.owner);
     const deniedAutomation = this.scheduler.denyDraft(approvalId, options.owner) || this.workflows.deny(approvalId, options.owner);
     const denied = deniedTool || deniedCommand || deniedRunbook || deniedGrant || deniedAutomation;
     if (denied) this.counts.approvalsDenied += 1;
@@ -2149,6 +2215,8 @@ export class VigylDaemon {
     if (runbookStep !== undefined) return this.runbookStepRisk(runbookStep.subject.runbook.steps[runbookStep.subject.index]);
     const grant = this.grantApprovals.peek(approvalId);
     if (grant !== undefined) return this.grantRisk(grant.subject.scope);
+    // A handover's send only delivers a note to a teammate.
+    if (this.teamProcess.handovers.approvals.peek(approvalId) !== undefined) return 'write';
     const command = this.approvals.peek(approvalId);
     if (command !== undefined) return commandRisk(command.subject);
     return undefined;
@@ -2322,12 +2390,46 @@ export class VigylDaemon {
     }
   }
 
+  /** Part 2: a team-process command's answer, as a tool result or the handover's send approval. */
+  private async teamProcessCommand(text: string, options: HandleOptions): Promise<CommandResult> {
+    const outcome: TeamProcessResult = await this.teamProcess.command(text, options.owner, options.delegates ?? []);
+    if (outcome.kind === 'text') {
+      return { status: 'tool_result', tool: 'team', description: outcome.title, text: outcome.text, isError: !outcome.ok };
+    }
+    this.counts.approvalsRequested += 1;
+    auditApproval(this.auditState, 'approval_requested', options.owner, 'handover ' + outcome.approval.subject.handoverId, 'pending', { approvalRef: approvalRef(outcome.approval.id) });
+    return {
+      status: 'approval_required',
+      approvalId: outcome.approval.id,
+      command: '/handover send ' + outcome.approval.subject.handoverId,
+      description: outcome.title + String.fromCharCode(10) + outcome.text,
+      isDestructive: false,
+      expiresAt: outcome.approval.expiresAt,
+      reasons: [...outcome.approval.reasons],
+    };
+  }
+
+  /** What a shift handover lists as pending: the command and tool stores, by approval ref only. */
+  private pendingSummaries(): PendingSummary[] {
+    return [
+      ...this.approvals.list().map((a) => ({ ref: approvalRef(a.id), what: a.subject.command, requestedAt: a.requestedAt })),
+      ...this.toolApprovals.list().map((a) => ({ ref: approvalRef(a.id), what: a.subject.tool, requestedAt: a.requestedAt })),
+    ];
+  }
+
+  /** The war rooms, for the WebSocket server's `warroom` frames and the dashboard. */
+  get warRooms(): WarRoomService {
+    return this.teamProcess.warRooms;
+  }
+
   /**
    * `/incident ...` and `/seen-before ...` from any channel. The owner scopes
    * status-update approvals; nothing here reaches the shell or the session.
    */
   async incidentCommand(text: string, owner?: ChatKey): Promise<ToolCallResult> {
     const outcome = await runIncidentCommand(this.incidents, text, owner);
+    // An open war room shows the incident's status and timeline: send it again.
+    this.teamProcess.warRooms.refresh();
     return { status: 'tool_result', tool: 'incident', description: outcome.title, text: outcome.text, isError: !outcome.ok };
   }
 

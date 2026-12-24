@@ -70,6 +70,8 @@ export const AUDIT_EVENT_TYPES = [
   'schedule',
   'workflow_run',
   'workflow_step',
+  // Part 2 feature 91: a shift handover; detail.step is drafted, edited, send_requested, sent or send_refused.
+  'handover',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

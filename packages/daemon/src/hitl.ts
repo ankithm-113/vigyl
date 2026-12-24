@@ -385,6 +385,12 @@ export class ApprovalStore<TSubject = ParsedCommand> {
     return 'nobody';
   }
 
+  /** Everything still pending, oldest first, without consuming (for a shift handover). */
+  list(): PendingApproval<TSubject>[] {
+    this.expire();
+    return [...this.pending.values()].sort((a, b) => a.requestedAt - b.requestedAt);
+  }
+
   /** Look without consuming. */
   peek(id: string): PendingApproval<TSubject> | undefined {
     this.expire();

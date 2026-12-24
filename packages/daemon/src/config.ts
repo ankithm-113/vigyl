@@ -20,6 +20,8 @@ import { CertWatchConfigSchema } from './cert-watch';
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { vaultRefError } from './vault-refs';
 import { TwoPersonConfigSchema } from './two-person';
+import { SloConfigSchema } from './slo';
+import { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
 
 /**
  * Load .env into process.env.
@@ -1419,6 +1421,9 @@ export const VigylConfigSchema = z
 
     /** Part 2 (91-96): optional, read with defaults. */
     two_person: TwoPersonConfigSchema.optional(),
+    handover: HandoverConfigSchema.optional(),
+    impact: ImpactConfigSchema.optional(),
+    slo: SloConfigSchema.optional(),
 
     daemon: z
       .object({

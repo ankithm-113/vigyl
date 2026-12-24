@@ -48,6 +48,7 @@ import type { AnalysisOutcome, ApprovalRequiredResult, BillingStatus } from './d
 import type { InvestigationOutcome } from './investigate-command';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
 import { DeviceAlertLimiter, type AlertEvent, type AlertFeedLike, type AlertRecord } from './alerts';
+import type { WarRoomView } from './warroom';
 import {
   NO_INTERFACES,
   buildServerInfo,
@@ -141,6 +142,21 @@ export interface AgentStateEvent {
   id: 'agent_state';
   type: 'agent_state';
   payload: AgentState;
+}
+
+/**
+ * Part 2 feature 92: one war room's live view, sent to every team device
+ * whenever it changes (warroom.ts). Additive: older apps ignore the type.
+ */
+export interface WarRoomEvent {
+  id: 'warroom';
+  type: 'warroom';
+  payload: WarRoomView;
+}
+
+/** Where war-room changes come from (the daemon's WarRoomService). */
+export interface WarRoomFeedLike {
+  on(listener: (view: WarRoomView) => void): () => void;
 }
 
 export interface ServerEvent {
@@ -524,6 +540,8 @@ export interface WsDaemonLike {
   metrics?(): Promise<MetricsOutcome>;
   /** Log, health and escalation alerts for the app; absent means none are sent. */
   readonly alerts?: AlertFeedLike;
+  /** Part 2: war-room views for every team device; absent means none are sent. */
+  readonly warRooms?: WarRoomFeedLike;
 }
 
 export interface WsServerOptions {
@@ -623,6 +641,7 @@ export class VigylWebSocketServer {
   private keepalive?: NodeJS.Timeout;
   private agentListener?: (state: Readonly<AgentState>) => void;
   private stopAlerts?: () => void;
+  private stopWarRooms?: () => void;
   private readonly alertLimiter: DeviceAlertLimiter;
   /** Read or made on the first /server, then kept for this process. */
   private serverId?: string;
@@ -700,6 +719,8 @@ export class VigylWebSocketServer {
     }
     const alerts = this.daemon.alerts;
     if (alerts) this.stopAlerts = alerts.on((alert) => this.broadcastAlert(alert));
+    const warRooms = this.daemon.warRooms;
+    if (warRooms) this.stopWarRooms = warRooms.on((view) => this.broadcastWarRoom(view));
   }
 
   /**
@@ -1150,6 +1171,8 @@ export class VigylWebSocketServer {
     this.agentListener = undefined;
     this.stopAlerts?.();
     this.stopAlerts = undefined;
+    this.stopWarRooms?.();
+    this.stopWarRooms = undefined;
     this.alertLimiter.reset();
     for (const client of this.clients.values()) client.socket.close(1001, 'Server stopping');
     this.clients.clear();
@@ -1416,6 +1439,19 @@ export class VigylWebSocketServer {
     }
   }
 
+  /**
+   * A war room's view to every authenticated device still on file (the
+   * owner's and the team's). Only `clients` is used, so a socket that has
+   * not authenticated never gets one.
+   */
+  broadcastWarRoom(view: WarRoomView): void {
+    const event: WarRoomEvent = { id: 'warroom', type: 'warroom', payload: view };
+    for (const client of this.clients.values()) {
+      if (!this.devices.has(client.deviceId)) continue;
+      this.send(client.socket, event);
+    }
+  }
+
   /** Ping everyone; drop anyone who did not answer the last one. */
   private sweep(): void {
     for (const [key, client] of this.clients) {
@@ -1435,7 +1471,7 @@ export class VigylWebSocketServer {
     }
   }
 
-  private send(socket: DeviceSocket, event: ServerEvent | AgentStateEvent | AlertEvent): void {
+  private send(socket: DeviceSocket, event: ServerEvent | AgentStateEvent | AlertEvent | WarRoomEvent): void {
     // 1 === OPEN. Checked numerically so this file does not need the ws import
     // at module load.
     if (socket.readyState !== 1) return;
