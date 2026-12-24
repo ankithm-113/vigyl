@@ -1,15 +1,20 @@
 #!/usr/bin/env node
-/** GitLab MCP server: projects, merge requests, pipelines and job logs, plus approved retries and MR notes. */
+/**
+ * GitLab MCP server: projects, merge requests, pipelines and job logs, plus approved retries and MR notes.
+ * Month 12 CI self-heal adds gitlab_get_job and gitlab_get_file (read) and gitlab_create_mr (write):
+ * the fix goes on a NEW vigyl/ branch made from the failing commit, never onto an existing branch, and is never merged.
+ */
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 
 import {
-  bool, createHttpClient, lines, logResult, multiline, num, parseBaseUrl, positiveId, printable,
+  bool, CiError, createHttpClient, lines, logResult, multiline, num, parseBaseUrl, positiveId, printable,
   REQUEST_TIMEOUT_MS, safeSegment, shortText, startupMessage, str, tailLog, toolDefiner,
   type HttpClient,
 } from '../shared/ci-http';
 import type { Risk } from '../shared/risk';
+import { FIX_BRANCH_PREFIX, MAX_PR_FILE_BYTES, MAX_PR_FILES, MAX_READ_FILE_BYTES, isFullSha, isSafeRepoPath } from '../github/ci';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-gitlab';
@@ -25,6 +30,9 @@ export const TOOL_RISKS: Readonly<Record<string, Risk>> = Object.freeze({
   gitlab_retry_pipeline: 'write',
   gitlab_retry_job: 'write',
   gitlab_create_mr_note: 'write',
+  gitlab_get_job: 'read',
+  gitlab_get_file: 'read',
+  gitlab_create_mr: 'write',
 });
 
 /**
@@ -93,6 +101,22 @@ const jobLog = z.object({ project, job_id: positiveId, lines });
 const retryPipeline = z.object({ project, pipeline_id: positiveId });
 const retryJob = z.object({ project, job_id: positiveId });
 const mrNote = z.object({ project, mr_iid: positiveId, body: z.string().min(1).max(10_000).refine(multiline) });
+const getJob = z.object({ project, job_id: positiveId });
+const refName = z.string().min(1).max(255).refine(isRefName);
+const getFile = z.object({ project, path: z.string().refine(isSafeRepoPath), ref: refName });
+const createMr = z.object({
+  project,
+  source_branch: refName.refine((value) => value.startsWith(FIX_BRANCH_PREFIX) && value.length > FIX_BRANCH_PREFIX.length),
+  target_branch: refName,
+  start_sha: z.string().refine(isFullSha),
+  title: shortText(255),
+  description: z.string().max(60_000).refine(multiline).optional(),
+  commit_message: z.string().min(1).max(10_000).refine(multiline).optional(),
+  files: z.array(z.object({
+    path: z.string().refine(isSafeRepoPath),
+    content: z.string().refine((value) => Buffer.byteLength(value, 'utf8') <= MAX_PR_FILE_BYTES),
+  })).min(1).max(MAX_PR_FILES),
+}).refine((value) => value.source_branch !== value.target_branch);
 
 const PROJECT_HELP = 'project is a numeric id or a path like group/project';
 
@@ -271,6 +295,88 @@ export function registerGitlabTools(server: McpServer, api: HttpClient): void {
   }, async ({ project: p, mr_iid, body }) => {
     const n = obj(await api.json<unknown>({ method: 'POST', path: projectPath(p) + '/merge_requests/' + mr_iid + '/notes', json: { body } }));
     return dataResult('gitlab note created', { id: num(n.id), mr_iid, created_at: str(n.created_at, 40) });
+  });
+
+  tool('gitlab_get_job', {
+    title: 'Get a GitLab job',
+    description: 'One job: its name, status, failure reason, branch, commit and pipeline.',
+    schema: getJob,
+    invalid: 'Invalid request: ' + PROJECT_HELP + '; job_id is a positive integer.',
+  }, async ({ project: p, job_id }) => {
+    const j = obj(await api.json<unknown>({ method: 'GET', path: projectPath(p) + '/jobs/' + job_id }));
+    const commit = obj(j.commit);
+    const pipeline = obj(j.pipeline);
+    const sha = str(commit.id, 40);
+    return dataResult('gitlab job', {
+      id: num(j.id),
+      name: str(j.name, 255),
+      stage: str(j.stage, 100),
+      status: str(j.status, 40),
+      failure_reason: str(j.failure_reason, 100),
+      allow_failure: bool(j.allow_failure),
+      ref: str(j.ref, 255),
+      sha: sha !== undefined && isFullSha(sha) ? sha : undefined,
+      pipeline_id: num(pipeline.id),
+      web_url: str(j.web_url, 500),
+    });
+  });
+
+  tool('gitlab_get_file', {
+    title: 'Read a GitLab file at a commit',
+    description: 'One file of a project at a branch, tag or commit, up to ' + MAX_READ_FILE_BYTES / 1024 + ' kB.',
+    schema: getFile,
+    invalid: 'Invalid request: ' + PROJECT_HELP + '; path is inside the repository (not .git or .github); ref is a branch, tag or SHA.',
+  }, async ({ project: p, path, ref }) => {
+    const f = obj(await api.json<unknown>({
+      method: 'GET', path: projectPath(p) + '/repository/files/' + encodeURIComponent(path), query: { ref },
+    }));
+    const size = num(f.size);
+    if (size !== undefined && size > MAX_READ_FILE_BYTES) {
+      throw new CiError(path + ' is ' + size + ' bytes; the limit is ' + MAX_READ_FILE_BYTES + '.');
+    }
+    if (f.encoding !== 'base64' || typeof f.content !== 'string') throw new CiError('GitLab did not return the file content.');
+    const content = Buffer.from(f.content, 'base64').toString('utf8');
+    return dataResult('gitlab file', { project: String(p), path, ref, size: Buffer.byteLength(content, 'utf8'), content });
+  });
+
+  tool('gitlab_create_mr', {
+    title: 'Open a fix merge request',
+    description: 'Commit whole-file replacements on a NEW branch under vigyl/, made from start_sha, and open a merge request ' +
+      'into target_branch. Refuses a branch that already exists; never merges.',
+    schema: createMr,
+    invalid: 'Invalid request: ' + PROJECT_HELP + '; source_branch is a new branch under vigyl/ other than target_branch; ' +
+      'start_sha is a full SHA; 1-' + MAX_PR_FILES + ' files with paths inside the repository.',
+  }, async ({ project: p, source_branch, target_branch, start_sha, title, description, commit_message, files }) => {
+    // An existing branch is never written to: GitLab would commit on top of it.
+    let exists = true;
+    try {
+      await api.json<unknown>({ method: 'GET', path: projectPath(p) + '/repository/branches/' + encodeURIComponent(source_branch) });
+    } catch (error) {
+      if (error instanceof CiError && error.status === 404) exists = false;
+      else throw error;
+    }
+    if (exists) throw new CiError('The branch ' + source_branch + ' already exists; Vigyl only creates new branches.');
+    const commit = obj(await api.json<unknown>({ method: 'POST', path: projectPath(p) + '/repository/commits', json: {
+      branch: source_branch,
+      start_sha,
+      commit_message: commit_message ?? title,
+      actions: files.map((file) => ({ action: 'update', file_path: file.path, content: file.content })),
+    } }));
+    const mr = obj(await api.json<unknown>({ method: 'POST', path: projectPath(p) + '/merge_requests', json: {
+      source_branch,
+      target_branch,
+      title,
+      ...(description === undefined ? {} : { description }),
+      remove_source_branch: true,
+    } }));
+    return dataResult('gitlab merge request opened', {
+      iid: num(mr.iid),
+      url: str(mr.web_url, 500),
+      source_branch,
+      target_branch,
+      commit: str(commit.id, 40),
+      files: files.map((file) => file.path),
+    });
   });
 }
 
