@@ -38,6 +38,16 @@ const groups: Group[] = [
     ['dashboard.port', '8473', 'Local port from 1024 to 65535.', 'VIGYL_DASHBOARD_PORT'],
     ['dashboard.terminal', 'false', 'Allow requests and approvals in the local dashboard.', 'VIGYL_DASHBOARD_TERMINAL'],
   ]],
+  ['saml', 'SAML sign-in', [
+    ['saml.enabled', 'false', 'SSO into the dashboard. Works only while the licence plan is Enterprise. vigyl saml configure writes this block.'],
+    ['saml.idp.metadata_file', 'Unset', 'Absolute path to the IdP metadata XML. Use this or the three fields below, not both.'],
+    ['saml.idp.entry_point', 'Unset', 'IdP sign-in URL, https (plain http only for a test IdP on 127.0.0.1).'],
+    ['saml.idp.issuer', 'Unset', 'IdP entity ID.'],
+    ['saml.idp.cert_file', 'Unset', 'Absolute path to the IdP signing certificate (PEM).'],
+    ['saml.allowed_email_domains', '[]', 'Required when enabled. Exact email domains; subdomains do not match.'],
+    ['saml.required', 'false', 'true sends a visit without a session straight to the IdP. The vigyl dashboard link keeps working either way.'],
+    ['saml.session_hours', '8', 'SAML session length, from 1 to 24 hours.'],
+  ]],
   ['slack', 'Slack', [
     ['slack.enabled', 'false', 'Enable Socket Mode. Both tokens and at least one member are required.'],
     ['slack.bot_token', '""', 'Bot User OAuth Token. Store in .env.', 'SLACK_BOT_TOKEN'],

@@ -5,11 +5,11 @@ import { groups, pages, searchIndex } from './docs';
 import { search } from './docs/search';
 
 const topics = {
-  'getting-started': ['installation', 'phone-app', 'first-command'],
+  'getting-started': ['installation', 'phone-app', 'first-command', 'windows', 'arm'],
   configuration: ['config-file', 'environment'],
   agents: ['overview', 'supervisor', 'monitor', 'mcp-hub'],
   integrations: ['slack', 'datadog', 'pagerduty', 'github', 'firebase', 'database'],
-  features: ['self-healing', 'approvals', 'dashboard', 'webhooks', 'teams', 'plans-and-licences'],
+  features: ['self-healing', 'approvals', 'dashboard', 'desktop', 'webhooks', 'teams', 'saml', 'plans-and-licences'],
   reference: ['cli', 'troubleshooting'],
 };
 
@@ -92,4 +92,17 @@ test('the docs state the approval, webhook, terminal and plan limits', () => {
   for (const term of ['100 commands per month', '10 seats', 'unlimited seats', 'priority email support']) {
     assert.ok(feature('plans-and-licences').includes(term));
   }
+});
+
+test('the Month 8 pages state the desktop, SAML and platform limits', () => {
+  const doc = (slug: string) => JSON.stringify(pages.find(page => page.slug === slug)).toLowerCase();
+  for (const term of ['vigyl://open/terminal', 'never run a command', 'open anyway', 'smartscreen', 'no shell', 'no release']) {
+    assert.ok(doc('desktop').includes(term), term);
+  }
+  for (const term of ['enterprise', 'off by default', 'plain http on 127.0.0.1', 'allowed_email_domains', 'session_hours', '--no-required']) {
+    assert.ok(doc('saml').includes(term), term);
+  }
+  for (const term of ['no wsl', 'pwsh', 'powershell 5.1', 'not a service', 'install.ps1']) assert.ok(doc('windows').includes(term), term);
+  for (const term of ['not been through these steps', 'npm rebuild -g node-pty', '64-bit raspberry pi os']) assert.ok(doc('arm').includes(term), term);
+  assert.ok(doc('cli').includes('vigyl doctor --pty'));
 });

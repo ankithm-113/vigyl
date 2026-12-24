@@ -11,7 +11,7 @@ for (const file of readdirSync('out/docs', { recursive: true })) {
 }
 
 test('all exported docs pages share a complete sidebar with exactly one current page', () => {
-  assert.equal(docs.size, 24);
+  assert.equal(docs.size, 28);
   for (const [path, html] of docs) {
     const menu = html.match(/<nav [^>]*id="topics"[^>]*>(.*?)<[/]nav>/s)?.[1];
     assert.ok(menu, path);
