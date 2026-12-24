@@ -1,8 +1,9 @@
 import type Stripe from 'stripe';
 import type { DatabaseSync } from 'node:sqlite';
-import { planForPrice, type Config } from './config';
+import { MSP_ORGS_PER_UNIT, planForPrice, type Config } from './config';
 import { bySubscription, transaction, type License, type PaidPlan } from './db';
 import { deriveKey, hashKey } from './keys';
+import { pluginPurchase } from './marketplace';
 import { attachReferral, cancelReferral, createReferralCrediter, recordFirstInvoice, type ReferralStripe } from './referrals';
 
 // Stripe v23 has item-level period ends; older event payloads may have the
@@ -42,7 +43,7 @@ export interface Dependencies {
 }
 
 export const isPlan = (value: unknown): value is PaidPlan =>
-  value === 'pro' || value === 'team' || value === 'enterprise';
+  value === 'pro' || value === 'team' || value === 'enterprise' || value === 'msp';
 
 export function isEmail(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 254 || /[^!-~]/.test(value) ||
@@ -67,10 +68,12 @@ function period(subscription: Subscription): string {
 }
 
 // Enterprise stores 0, which means unlimited: /license/validate turns it into null.
+// An msp licence stores its client org limit: ten per unit of quantity.
 function seats(plan: PaidPlan, subscription: Subscription): number {
   if (plan === 'enterprise') return 0;
   const quantity = subscription.items.data[0]?.quantity;
-  return plan === 'team' ? 10 : quantity && Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 1;
+  const units = quantity && Number.isSafeInteger(quantity) && quantity > 0 ? quantity : 1;
+  return plan === 'team' ? 10 : plan === 'msp' ? MSP_ORGS_PER_UNIT * units : units;
 }
 
 function active(subscription: Subscription): number {
@@ -138,6 +141,13 @@ export function createWebhookHandler(deps: Dependencies) {
     switch (event.type) {
       case 'checkout.session.completed': {
         const session = event.data.object;
+        // A paid plugin (Month 16): a one-time session this server made. It
+        // only records the sale; no key, email or money moves here.
+        if (session.mode === 'payment') {
+          const record = pluginPurchase(db, config, session);
+          if (record) apply = (now) => { record(now); return undefined; };
+          break;
+        }
         if (session.mode !== 'subscription') break;
         const claimed = session.metadata?.plan;
         const email = session.customer_details?.email ?? session.customer_email ?? session.metadata?.email;

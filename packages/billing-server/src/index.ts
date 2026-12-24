@@ -4,7 +4,10 @@ import nodemailer from 'nodemailer';
 import { annualPrice, loadConfig, monthlyPrice, type Billing, type PaidPlan } from './config';
 import { byHash, openDatabase } from './db';
 import { hashKey, isLicenseKey } from './keys';
-import { createAdminHandler } from './admin';
+import { ADMIN_PATHS, createAdminHandler } from './admin';
+import { currentHolder, validationReply } from './holders';
+import { findPaidPlugin, hasPurchased, pluginCheckoutParams } from './marketplace';
+import { createMspHandler } from './msp';
 import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
 import { activatedPage, checkoutFailurePage, createPriceCache, html, pricingPage } from './pages';
 import { createPortalHandler, type PortalHooks } from './portal';
@@ -119,6 +122,10 @@ export function createServer(deps: Dependencies & PortalHooks) {
   const refField = (value: unknown) => referrals && isReferralCode(value) ? value : undefined;
   let redirects: number[] = [];
   const relayLimiter = createRelayLimiter();
+  // The same per-key and total limits as the relay, on their own counters.
+  const pluginLimiter = createRelayLimiter();
+  // MSP mode (Month 16): JSON under /account/msp, only with the portal configured.
+  const handleMsp = createMspHandler(deps, request => readBody(request, 4096));
 
   return httpServer(async (request, response) => {
     try {
@@ -135,9 +142,10 @@ export function createServer(deps: Dependencies & PortalHooks) {
         json(response, 200, { ok: true });
         return;
       }
+      if (handleMsp && await handleMsp(request, response)) return;
       if (handlePortal && await handlePortal(request, response)) return;
       if (request.method === 'GET') {
-        if (handleAdmin && path?.split('?', 1)[0] === '/admin/metrics') {
+        if (handleAdmin && ADMIN_PATHS.includes(path?.split('?', 1)[0] ?? '')) {
           handleAdmin(request, response);
           return;
         }
@@ -208,6 +216,43 @@ export function createServer(deps: Dependencies & PortalHooks) {
         json(response, 200, issueServerCredential(config.relaySigningKey, room, body.clientKey, clock().getTime()));
         return;
       }
+      // POST /checkout/plugin (Month 16): a one-time checkout for a paid
+      // plugin, for the licence whose key is in the body. The price id comes
+      // from the registry entry, never from the request. Absent (404) when no
+      // paid plugin is configured.
+      if (path === '/checkout/plugin' && request.method === 'POST' && config.paidPlugins.length) {
+        const body = parseObject(await readBody(request, 4096));
+        const plugin = findPaidPlugin(config, body.plugin);
+        if (!plugin || !isLicenseKey(body.key)) {
+          json(response, 400, { error: 'Send JSON: { plugin, key } naming a paid plugin' });
+          return;
+        }
+        const keyHash = hashKey(body.key);
+        const wait = pluginLimiter.take(keyHash, clock().getTime());
+        if (wait !== undefined) {
+          response.setHeader('Retry-After', wait);
+          json(response, 429, { error: 'Too many requests' });
+          return;
+        }
+        const holder = currentHolder(db, keyHash, clock().getTime());
+        if (!holder) {
+          json(response, 403, { error: 'Licence not valid' });
+          return;
+        }
+        if (hasPurchased(db, holder.ref, plugin.name)) {
+          json(response, 409, { error: 'This licence already has this plugin' });
+          return;
+        }
+        try {
+          const session = await stripe.checkout.sessions.create(pluginCheckoutParams(config, plugin, holder.ref));
+          const target = new URL(session.url ?? '');
+          if (target.protocol !== 'https:' || target.username || target.password) throw new Error();
+          json(response, 200, { url: target.href });
+        } catch {
+          json(response, 502, { error: 'Could not create checkout session' });
+        }
+        return;
+      }
       if (request.method !== 'POST' || !['/webhooks/stripe', '/license/validate', '/checkout'].includes(path ?? '')) {
         json(response, 404, { error: 'Not found' });
         return;
@@ -238,19 +283,13 @@ export function createServer(deps: Dependencies & PortalHooks) {
           json(response, 400, { valid: false });
           return;
         }
-        const license = byHash(db, hashKey(body.key));
-        if (!license || !license.active || !(Date.parse(license.valid_until) > clock().getTime())) {
+        // A subscription's licence or (Month 16) an MSP client org's.
+        const holder = currentHolder(db, hashKey(body.key), clock().getTime());
+        if (!holder) {
           json(response, 200, { valid: false });
           return;
         }
-        // The daemon accepts an optional string, not a nullable teamId. Seats
-        // are null for Enterprise only (stored 0, unlimited); PRO and TEAM
-        // replies are exactly what they were.
-        json(response, 200, {
-          valid: true, plan: license.plan, validUntil: license.valid_until,
-          seats: license.plan === 'enterprise' ? null : license.seats,
-          ...(license.team_id === null ? {} : { teamId: license.team_id }),
-        });
+        json(response, 200, validationReply(db, holder, clock()));
         return;
       }
 

@@ -146,7 +146,9 @@ test('metrics return only aggregate counts for active, expired and revoked licen
   assert.deepEqual(JSON.parse(body), {
     licences: { active: 4, inactive: 3 },
     // Enterprise seats are unlimited: reported as null, never summed.
-    by_plan: { pro: { active: 2, seats: 5 }, team: { active: 1, seats: 10 }, enterprise: { active: 1, seats: null } },
+    by_plan: { pro: { active: 2, seats: 5 }, team: { active: 1, seats: 10 }, enterprise: { active: 1, seats: null },
+      msp: { active: 0 } },
+    msp_orgs: { total: 0, active: 0 },
     expiring_within_7_days: 1, email_not_sent: 1, new_last_30_days: 5, stripe_events_last_24h: 1,
     generated_at: iso(0), note: 'Revenue is in the Stripe dashboard; prices live only in Stripe.',
   });
@@ -156,7 +158,7 @@ test('empty plans have zero seats and UTC cutoffs include the last millisecond',
   const { db, request } = await setup(t, key);
   const empty = await (await request(auth)).json() as { by_plan: object };
   assert.deepEqual(empty.by_plan, { pro: { active: 0, seats: 0 }, team: { active: 0, seats: 0 },
-    enterprise: { active: 0, seats: null } });
+    enterprise: { active: 0, seats: null }, msp: { active: 0 } });
   const insert = db.prepare(`
     INSERT INTO licenses (key_hash, subscription_id, email, plan, seats, valid_until, created_at)
     VALUES (?, ?, 'test@example.test', 'pro', 1, ?, ?)
@@ -170,7 +172,9 @@ test('empty plans have zero seats and UTC cutoffs include the last millisecond',
   event.run('c', iso(1));
   assert.deepEqual(await (await request(auth)).json(), {
     licences: { active: 2, inactive: 1 },
-    by_plan: { pro: { active: 2, seats: 2 }, team: { active: 0, seats: 0 }, enterprise: { active: 0, seats: null } },
+    by_plan: { pro: { active: 2, seats: 2 }, team: { active: 0, seats: 0 }, enterprise: { active: 0, seats: null },
+      msp: { active: 0 } },
+    msp_orgs: { total: 0, active: 0 },
     expiring_within_7_days: 1, email_not_sent: 2, new_last_30_days: 1, stripe_events_last_24h: 1,
     generated_at: iso(0), note: 'Revenue is in the Stripe dashboard; prices live only in Stripe.',
   });

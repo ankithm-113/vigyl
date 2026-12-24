@@ -4,6 +4,36 @@ import { z } from 'zod';
 
 const PlanSchema = z.enum(['free', 'pro', 'team', 'enterprise']);
 const IsoDateSchema = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
+
+// Printable text only, as the billing server checks it: no control characters.
+function printable(value: string): boolean {
+  if (value.trim() !== value) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || (code >= 127 && code < 160) || code === 0x2028 || code === 0x2029) return false;
+  }
+  return true;
+}
+
+function httpsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !!url.hostname && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+/** An MSP client org's branding (Month 16), from the licence reply. */
+const BrandingSchema = z.object({
+  display_name: z.string().min(1).max(80).refine(printable),
+  logo_url: z.string().max(512).refine(httpsUrl).optional(),
+  accent_color: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+});
+const OrgSchema = z.object({
+  id: z.string().min(1).max(100).regex(/^[A-Za-z0-9_-]+$/),
+  name: z.string().min(1).max(80).refine(printable),
+});
 const DetailsSchema = z.object({
   plan: PlanSchema,
   validUntil: IsoDateSchema,
@@ -11,6 +41,11 @@ const DetailsSchema = z.object({
   // TEAM reply with null seats is malformed, never a free upgrade.
   seats: z.number().int().positive().nullable().optional(),
   teamId: z.string().optional(),
+  // Month 16, all optional. A malformed value is dropped rather than failing
+  // the reply: a bad logo URL must never take a paid plan away.
+  org: OrgSchema.optional().catch(undefined),
+  branding: BrandingSchema.optional().catch(undefined),
+  plugins: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]{0,39}$/)).max(500).optional().catch(undefined),
 });
 const unlimitedOnlyForEnterprise = (details: { plan: Plan; seats?: number | null }): boolean =>
   details.seats !== null || details.plan === 'enterprise';
@@ -31,6 +66,9 @@ const UsageSchema = z.object({
 });
 
 export type Plan = z.infer<typeof PlanSchema>;
+export type Branding = z.infer<typeof BrandingSchema>;
+export type RefreshResult = 'valid' | 'invalid' | 'unavailable' | 'malformed' | 'none';
+export type PluginCheckout = { ok: true; url: string } | { ok: false; message: string };
 export type LicenseStatus = z.infer<typeof LicenseSchema>;
 export type UsageRecord = z.infer<typeof UsageSchema>;
 
@@ -165,6 +203,77 @@ export class BillingManager {
       ...(this.status.validUntil === undefined ? {} : { validUntil: this.status.validUntil }),
       ...(this.keyHint === undefined ? {} : { keyHint: this.keyHint }),
     };
+  }
+
+  /**
+   * The client org's branding when this server runs on an MSP client licence
+   * (Month 16), while its plan is in force; undefined otherwise.
+   */
+  branding(): Branding | undefined {
+    const branding = this.effectivePlan() === 'free' ? undefined : this.status.branding;
+    return branding === undefined ? undefined : { ...branding };
+  }
+
+  /** Paid plugins this licence has bought, while its plan is in force. */
+  purchasedPlugins(): string[] {
+    return this.effectivePlan() === 'free' ? [] : [...(this.status.plugins ?? [])];
+  }
+
+  /**
+   * Validate the saved key now, ignoring the day-long cache: a plugin bought a
+   * minute ago must be seen. Handles each outcome as start-up does.
+   */
+  async refresh(): Promise<RefreshResult> {
+    const key = this.savedKey();
+    if (key === undefined) return 'none';
+    const result = await this.validate(key);
+    if (result.kind === 'valid') {
+      this.saveLicense(key, result.status);
+    } else if (result.kind === 'invalid') {
+      fs.rmSync(this.licensePath, { force: true });
+      fs.rmSync(this.keyPath, { force: true });
+      this.status = this.freeStatus();
+      this.keyHint = undefined;
+    }
+    return result.kind;
+  }
+
+  /** A Stripe Checkout URL for a paid plugin, for the saved licence. Nothing is charged here. */
+  async pluginCheckout(plugin: string): Promise<PluginCheckout> {
+    const key = this.savedKey();
+    if (key === undefined) return { ok: false, message: 'Activate a licence first: vigyl license activate <key>' };
+    let reply: Response;
+    let data: unknown;
+    try {
+      reply = await this.request(`${this.options.billingUrl}/checkout/plugin`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ plugin, key }),
+        signal: AbortSignal.timeout(10_000),
+        redirect: 'error',
+      });
+      data = await reply.json();
+    } catch {
+      return { ok: false, message: 'Could not reach the billing server. Try again later.' };
+    }
+    const url = data && typeof data === 'object' ? (data as Record<string, unknown>).url : undefined;
+    if (reply.ok && typeof url === 'string' && httpsUrl(url)) return { ok: true, url };
+    switch (reply.status) {
+      case 409: return { ok: false, message: 'This licence has already bought ' + plugin + '.' };
+      case 403: return { ok: false, message: 'Your licence is not valid. Check it with: vigyl license status' };
+      case 400: return { ok: false, message: plugin + ' is not sold by this billing server.' };
+      case 404: return { ok: false, message: 'This billing server sells no plugins.' };
+      default: return { ok: false, message: 'Could not start the checkout. Try again later.' };
+    }
+  }
+
+  private savedKey(): string | undefined {
+    try {
+      const key = fs.readFileSync(this.keyPath, 'utf8').trim();
+      return validKey(key) ? key : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async activateLicense(key: string): Promise<ActivationResult> {

@@ -1063,6 +1063,16 @@ plugin
   });
 
 plugin
+  .command('buy')
+  .description("Print a Stripe Checkout link for a paid plugin, for this server's licence")
+  .argument('<name>', 'the plugin name')
+  .option('--registry <file>', 'use this registry file instead of the bundled one')
+  .action(async (name: string, options: { registry?: string }) => {
+    const { pluginBuy } = await import('./commands/plugin');
+    finish(await pluginBuy(name, options));
+  });
+
+plugin
   .command('list')
   .description('List installed plugins')
   .action(async () => {

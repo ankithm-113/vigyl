@@ -10,6 +10,7 @@ export interface License {
   email: string;
   plan: PaidPlan;
   // 0 means unlimited (Enterprise); PRO and TEAM always store 1 or more.
+  // For an msp licence it is the number of client orgs it may run.
   seats: number;
   team_id: string | null;
   valid_until: string;
@@ -28,7 +29,7 @@ function licensesTable(name: string, ifNotExists = false): string {
       subscription_id TEXT UNIQUE NOT NULL,
       customer_id TEXT,
       email TEXT NOT NULL,
-      plan TEXT NOT NULL CHECK(plan IN ('pro','team','enterprise')),
+      plan TEXT NOT NULL CHECK(plan IN ('pro','team','enterprise','msp')),
       seats INTEGER NOT NULL,
       team_id TEXT,
       valid_until TEXT NOT NULL,
@@ -99,9 +100,53 @@ export function openDatabase(path: string): DatabaseSync {
       amount_paid INTEGER NOT NULL,
       paid_at TEXT NOT NULL
     );
+    -- MSP mode (Month 16). A client org belongs to one msp licence. Its key is
+    -- derived from the org id and key_version like a subscription's, so only
+    -- the hash is stored and a rotation is a new version.
+    CREATE TABLE IF NOT EXISTS msp_orgs (
+      id TEXT PRIMARY KEY,
+      msp_subscription_id TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      logo_url TEXT,
+      accent_color TEXT,
+      seats INTEGER NOT NULL CHECK(seats >= 1),
+      key_hash TEXT UNIQUE NOT NULL,
+      key_version INTEGER NOT NULL DEFAULT 1,
+      active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS msp_orgs_owner ON msp_orgs (msp_subscription_id, active, created_at);
+    -- Counts only: successful validations of a client key per UTC day.
+    CREATE TABLE IF NOT EXISTS msp_validations (
+      org_id TEXT NOT NULL,
+      day TEXT NOT NULL,
+      count INTEGER NOT NULL,
+      PRIMARY KEY (org_id, day)
+    );
+    CREATE TABLE IF NOT EXISTS msp_rotations (
+      org_id TEXT NOT NULL,
+      at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS msp_rotations_org ON msp_rotations (org_id, at);
+    -- Paid plugins (Month 16). One row per paid Checkout Session. licence_ref
+    -- is sub:<subscription id> or org:<client org id>. The author and share
+    -- are copied from the registry at the sale, so a later registry change
+    -- never rewrites what is owed. No payment is ever made from this table.
+    CREATE TABLE IF NOT EXISTS plugin_purchases (
+      session_id TEXT PRIMARY KEY,
+      plugin TEXT NOT NULL,
+      licence_ref TEXT NOT NULL,
+      author TEXT NOT NULL,
+      share_bps INTEGER NOT NULL CHECK(share_bps BETWEEN 0 AND 10000),
+      amount INTEGER NOT NULL CHECK(amount >= 0),
+      currency TEXT NOT NULL,
+      purchased_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS plugin_purchases_ref ON plugin_purchases (licence_ref, plugin);
   `);
   try {
-    if (migrateLicensePlans(db)) console.log('Migrated the licenses table to accept the enterprise plan');
+    if (migrateLicensePlans(db)) console.log('Migrated the licenses table to accept the enterprise and msp plans');
   } catch (error) {
     db.close();
     throw error;
@@ -117,19 +162,20 @@ function licensesSql(db: DatabaseSync): string | undefined {
 
 /**
  * Databases made before Month 6 Day 6 have CHECK(plan IN ('pro','team')),
- * which refuses an Enterprise licence. SQLite cannot alter a CHECK, so the
+ * which refuses an Enterprise licence, and those made before Month 16 refuse
+ * an msp licence. SQLite cannot alter a CHECK, so the
  * table is rebuilt: inside one transaction, a new table with the current
  * definition gets every row, the old one is dropped, the new one renamed, and
  * the old table's own indexes and triggers are recreated. Any failure rolls
  * the whole thing back and the server does not start. Returns true only when
- * it changed something: a second start finds 'enterprise' and does nothing.
+ * it changed something: a second start finds 'msp' and does nothing.
  */
 export function migrateLicensePlans(db: DatabaseSync): boolean {
   const before = licensesSql(db);
-  if (before === undefined || before.includes("'enterprise'")) return false;
+  if (before === undefined || before.includes("'msp'")) return false;
   return transaction(db, () => {
     // Another process may have finished the same migration first.
-    if (licensesSql(db)?.includes("'enterprise'")) return false;
+    if (licensesSql(db)?.includes("'msp'")) return false;
     const columns = (db.prepare('PRAGMA table_info(licenses)').all() as { name: string }[]).map(column => column.name);
     const unknown = columns.filter(column => !(LICENSE_COLUMNS as readonly string[]).includes(column));
     if (unknown.length) throw new Error('Not migrating the licenses table: it has columns this version does not know');

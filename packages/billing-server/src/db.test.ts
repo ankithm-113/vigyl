@@ -105,10 +105,11 @@ test('an old database migrates once: every row and column kept, enterprise accep
   assert.deepEqual(OTHER_TABLES.map(table => schemaOf(db, table)), otherSchemas);
   // Same indexes by name, table and definition: the operator's one and the portal's.
   // The referral tables are new on this start, so their own indexes are extra.
-  const referralTables = ['referral_codes', 'referrals', 'first_invoices'];
+  const referralTables = ['referral_codes', 'referrals', 'first_invoices', 'msp_orgs', 'msp_validations',
+    'msp_rotations', 'plugin_purchases'];
   assert.deepEqual(indexes(db).filter(index => !referralTables.includes((index as { tbl_name: string }).tbl_name)),
     indexesBefore);
-  assert.ok(schemaOf(db, 'licenses')?.includes("CHECK(plan IN ('pro','team','enterprise'))"));
+  assert.ok(schemaOf(db, 'licenses')?.includes("CHECK(plan IN ('pro','team','enterprise','msp'))"));
   assert.equal(schemaOf(db, 'licenses_migrating'), undefined);
   // Constraints still hold after the rebuild.
   const insert = db.prepare(`INSERT INTO licenses (key_hash, subscription_id, email, plan, seats, valid_until)
@@ -142,6 +143,27 @@ test('a new database needs no migration and accepts enterprise from the start', 
   const memory = openDatabase(':memory:');
   assert.equal(migrateLicensePlans(memory), false);
   memory.close();
+});
+
+test('an Enterprise-era database migrates once more to accept msp, keeping every row', async t => {
+  const path = tempPath(t);
+  const setup = new DatabaseSync(path);
+  setup.exec(OLD_SCHEMA.replace("CHECK(plan IN ('pro','team'))", "CHECK(plan IN ('pro','team','enterprise'))"));
+  setup.prepare(`INSERT INTO licenses (key_hash, subscription_id, email, plan, seats, valid_until)
+    VALUES ('hash_e', 'sub_e', 'e@example.test', 'enterprise', 0, '2027-01-01')`).run();
+  assert.throws(() => setup.prepare(`INSERT INTO licenses (key_hash, subscription_id, email, plan, seats, valid_until)
+    VALUES ('hash_m', 'sub_m', 'm@example.test', 'msp', 10, '2027-01-01')`).run(), /CHECK/);
+  const before = dump(setup, 'licenses');
+  setup.close();
+  const logs: unknown[][] = [];
+  t.mock.method(console, 'log', (...args: unknown[]) => { logs.push(args); });
+  const db = openDatabase(path);
+  assert.equal(logs.length, 1);
+  assert.equal(dump(db, 'licenses'), before);
+  db.prepare(`INSERT INTO licenses (key_hash, subscription_id, email, plan, seats, valid_until)
+    VALUES ('hash_m', 'sub_m', 'm@example.test', 'msp', 10, '2027-01-01')`).run();
+  assert.equal(migrateLicensePlans(db), false);
+  db.close();
 });
 
 test('a licences table with an unknown column is refused and left exactly as it was', async t => {

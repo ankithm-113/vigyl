@@ -54,10 +54,32 @@ const hex = (value: string) => digest(value).toString('hex');
 // Equal-length digests make the comparison constant time for any inputs.
 const same = (a: string, b: string) => timingSafeEqual(digest(a), digest(b));
 
-interface Session {
+export interface Session {
   idHash: string;
   emails: string[];
   csrf: string;
+}
+
+// The session cookie's name, shared with the MSP API (msp.ts), which accepts
+// only a portal session.
+export function portalCookieName(config: { publicUrl: string }): string {
+  return isLocalDevUrl(config.publicUrl) ? 'vigyl_session' : '__Host-vigyl_session';
+}
+
+export function readPortalSession(db: Dependencies['db'], request: IncomingMessage, cookieName: string,
+    now: number): Session | undefined {
+  const id = readCookie(request, cookieName);
+  if (!id) return undefined;
+  const idHash = hex(id);
+  const row = db.prepare('SELECT emails, csrf FROM portal_sessions WHERE id_hash = ? AND expires_at > ?')
+    .get(idHash, now) as { emails: string; csrf: string } | undefined;
+  if (!row) return undefined;
+  return { idHash, emails: JSON.parse(row.emails) as string[], csrf: row.csrf };
+}
+
+/** Constant time for any two strings. */
+export function sameSecret(a: string, b: string): boolean {
+  return same(a, b);
 }
 
 function readCookie(request: IncomingMessage, name: string): string | undefined {
@@ -114,7 +136,7 @@ export function createPortalHandler(deps: Dependencies & PortalHooks, readForm: 
   const local = isLocalDevUrl(config.publicUrl);
   // The __Host- prefix makes the browser refuse a cookie set by a subdomain
   // or without Secure; plain http on localhost cannot use it.
-  const sessionCookie = local ? 'vigyl_session' : '__Host-vigyl_session';
+  const sessionCookie = portalCookieName(config);
   const stateCookie = local ? 'vigyl_oauth_state' : '__Host-vigyl_oauth_state';
   // The sign-in form posts to our own /auth/github, which answers 303 to
   // GitHub. Chrome applies form-action to every hop of a form's redirect
@@ -168,13 +190,7 @@ export function createPortalHandler(deps: Dependencies & PortalHooks, readForm: 
   }
 
   function session(request: IncomingMessage, now: number): Session | undefined {
-    const id = readCookie(request, sessionCookie);
-    if (!id) return undefined;
-    const idHash = hex(id);
-    const row = db.prepare('SELECT emails, csrf FROM portal_sessions WHERE id_hash = ? AND expires_at > ?')
-      .get(idHash, now) as { emails: string; csrf: string } | undefined;
-    if (!row) return undefined;
-    return { idHash, emails: JSON.parse(row.emails) as string[], csrf: row.csrf };
+    return readPortalSession(db, request, sessionCookie, now);
   }
 
   // Emails are ASCII (isEmail), so SQLite's lower() and toLowerCase() agree.

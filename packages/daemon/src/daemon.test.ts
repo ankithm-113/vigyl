@@ -791,6 +791,33 @@ describe('billing quota', () => {
     }
   });
 
+  it('an MSP client licence: billing status carries its branding (Month 16)', async () => {
+    const config = makeConfig({ billing: { url: 'https://billing.example', free_command_limit: 1, upgrade_url: 'https://vigyl.example/pricing' } });
+    const branding = { display_name: 'Acme Ops', logo_url: 'https://cdn.example.test/acme.png' };
+    const billing = new BillingManager({
+      stateDir: path.join(workspace, '.vigyl'), billingUrl: config.billing.url, freeLimit: 1,
+      fetch: async () => Response.json({ valid: true, plan: 'team', seats: 5, validUntil: '2099-01-01T00:00:00Z',
+        org: { id: 'org_AAAAAAAAAAAAAAAA', name: 'Acme Ops' }, branding }),
+    });
+    const daemon = new VigylDaemon(config, {
+      supervisor: new FakeSupervisor([]) as unknown as Supervisor, billing, stateDir: path.join(workspace, '.vigyl'),
+    });
+    await daemon.start();
+    try {
+      assert.deepEqual(daemon.billingStatus(), { plan: 'free', used: 0, limit: 1,
+        upgradeUrl: 'https://vigyl.example/pricing', checkoutUrl: 'https://billing.example/checkout' });
+      assert.equal((await billing.activateLicense('fixture-license_ab12')).success, true);
+      assert.deepEqual(daemon.billingStatus(), {
+        plan: 'team', used: 0, limit: null,
+        upgradeUrl: 'https://vigyl.example/pricing',
+        checkoutUrl: 'https://billing.example/checkout',
+        branding,
+      });
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   // Month 4 phone test: "show the current folder" came back as the refusal
   // no-op, which ran, showed Success exit 0, and used a free command.
   it('runs nothing for a refusal or a policy block, and gives the command back', async (t) => {
