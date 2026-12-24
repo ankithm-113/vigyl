@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { DatabaseSync } from 'node:sqlite';
 import { isValidAdminKey } from './config';
+import { payoutsReport } from './marketplace';
 import type { Dependencies } from './webhook';
 
 const MINUTE = 60_000;
@@ -13,6 +14,8 @@ function digest(key: string): Buffer {
 }
 
 type SendJson = (response: ServerResponse, status: number, body: object) => void;
+
+export const ADMIN_PATHS = ['/admin/metrics', '/admin/payouts'];
 
 export function createAdminHandler({ config, db, clock }: Dependencies, json: SendJson) {
   if (!isValidAdminKey(config.adminKey)) return;
@@ -44,7 +47,10 @@ export function createAdminHandler({ config, db, clock }: Dependencies, json: Se
       json(response, 401, { error: 'unauthorized' });
       return;
     }
-    json(response, 200, metrics(db, now));
+    // The same key and lockout for both reports. Payouts only reports what is
+    // owed: paying authors stays a manual step outside this server.
+    const path = request.url?.split('?', 1)[0];
+    json(response, 200, path === '/admin/payouts' ? payoutsReport(db, now) : metrics(db, now));
   };
 }
 
@@ -65,10 +71,14 @@ function metrics(db: DatabaseSync, now: Date) {
            count(*) FILTER (WHERE current AND plan = 'team') AS team_active,
            coalesce(sum(seats) FILTER (WHERE current AND plan = 'team'), 0) AS team_seats,
            count(*) FILTER (WHERE current AND plan = 'enterprise') AS enterprise_active,
+           count(*) FILTER (WHERE current AND plan = 'msp') AS msp_active,
            count(*) FILTER (WHERE current AND valid_until <= $week) AS expiring,
            count(*) FILTER (WHERE current AND email_sent = 0) AS unsent,
            count(*) FILTER (WHERE created_at BETWEEN $monthAgo AND $now) AS new_licences,
-           (SELECT count(*) FROM stripe_events WHERE processed_at BETWEEN $dayAgo AND $now) AS events
+           (SELECT count(*) FROM stripe_events WHERE processed_at BETWEEN $dayAgo AND $now) AS events,
+           (SELECT count(*) FROM msp_orgs) AS msp_orgs,
+           (SELECT count(*) FROM msp_orgs o JOIN licenses l ON l.subscription_id = o.msp_subscription_id
+             WHERE o.active = 1 AND l.plan = 'msp' AND l.active = 1 AND l.valid_until > $now) AS msp_orgs_active
     FROM licences
   `).get({ $now: generated, $week: offset(7), $monthAgo: offset(-30), $dayAgo: offset(-1) })!;
 
@@ -79,7 +89,11 @@ function metrics(db: DatabaseSync, now: Date) {
       team: { active: counts.team_active, seats: counts.team_seats },
       // Enterprise seats are unlimited (stored 0), so there is no sum to report.
       enterprise: { active: counts.enterprise_active, seats: null },
+      // An msp licence's seats are client orgs, counted below instead.
+      msp: { active: counts.msp_active },
     },
+    // Client orgs of MSP accounts: all of them, and those switched on under a current msp licence.
+    msp_orgs: { total: counts.msp_orgs, active: counts.msp_orgs_active },
     expiring_within_7_days: counts.expiring,
     email_not_sent: counts.unsent,
     new_last_30_days: counts.new_licences,
