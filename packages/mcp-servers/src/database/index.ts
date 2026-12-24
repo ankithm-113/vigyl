@@ -2,7 +2,9 @@
 /**
  * Database MCP server.
  *
- * Three tools: run a read query, check the connection, describe a table.
+ * Tools: run a read query, check the connection, describe a table; and the
+ * safe SQL console, slow-query detective, migration guard, snapshot and
+ * restore in console.ts (features 79-83).
  *
  * Read-only is enforced twice, and the second one is the real boundary:
  *
@@ -22,6 +24,8 @@ import { z } from 'zod';
 
 import { dataResult, errorResult } from '../shared/untrusted';
 import { withRisks, type Risk } from '../shared/risk';
+import { migrationReport, registerConsoleTools, type ConsoleOptions } from './console';
+import { formatMigrationReport } from './migration';
 import {
   DEFAULT_ROWS,
   MAX_ROWS,
@@ -107,10 +111,22 @@ export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
   db_query: 'read',
   db_health: 'read',
   db_schema: 'read',
+  // Features 79-81 and 83: the safe SQL console, slow-query detective, migration guard, snapshot and restore.
+  sql_query: 'read',
+  sql_explain: 'read',
+  sql_write_preview: 'read',
+  sql_write: 'destructive',
+  sql_slow_queries: 'read',
+  sql_index_advice: 'read',
+  migration_check: 'read',
+  db_snapshot: 'write',
+  db_snapshots: 'read',
+  db_restore: 'destructive',
 };
 
-export function registerDatabaseTools(server: McpServer, pool: DatabasePool): void {
+export function registerDatabaseTools(server: McpServer, pool: DatabasePool, options: ConsoleOptions = {}): void {
   const registerTool = withRisks(server.registerTool.bind(server) as unknown as RegisterTool, TOOL_RISKS);
+  registerConsoleTools(registerTool, pool, options);
 
   registerTool(
     'db_query',
@@ -319,7 +335,55 @@ export async function createPool(
   }) as unknown as DatabasePool;
 }
 
+/**
+ * `vigyl-mcp-database migration-check <file.sql> [--json]`: the migration guard
+ * as a command (what `vigyl migration check` runs). Sizes come from
+ * DATABASE_URL when it is set. Exit 0 when nothing would block a big table or
+ * is high risk, 2 when something is, 1 on an error.
+ */
+export async function migrationCheckCommand(
+  argv: readonly string[],
+  env: Record<string, string | undefined> = process.env,
+  write: (text: string) => void = (text) => process.stdout.write(text),
+): Promise<number> {
+  const json = argv.includes('--json');
+  const files = argv.filter((arg) => !arg.startsWith('--'));
+  if (files.length !== 1) {
+    process.stderr.write('usage: vigyl-mcp-database migration-check <file.sql> [--json]' + String.fromCharCode(10));
+    return 1;
+  }
+  const fs = await import('node:fs');
+  let text: string;
+  try {
+    if (fs.statSync(files[0]!).size > 2_000_000) throw new Error('over 2 MB');
+    text = fs.readFileSync(files[0]!, 'utf8');
+  } catch (error) {
+    process.stderr.write('Could not read ' + files[0] + ': ' + (error as Error).message + String.fromCharCode(10));
+    return 1;
+  }
+  let pool: DatabasePool | undefined;
+  if (env.DATABASE_URL?.trim()) {
+    try {
+      pool = await createPool(env);
+    } catch (error) {
+      process.stderr.write((error as Error).message + ' Table sizes are left out.' + String.fromCharCode(10));
+    }
+  }
+  try {
+    const report = await migrationReport(pool, text);
+    write((json ? JSON.stringify(report, null, 2) : formatMigrationReport(report, files[0]) +
+      (report.sizeError ? String.fromCharCode(10) + '  (table sizes unavailable: ' + report.sizeError + ')' : '')) + String.fromCharCode(10));
+    return report.high > 0 || report.blocking > 0 ? 2 : 0;
+  } finally {
+    await pool?.end().catch(() => undefined);
+  }
+}
+
 async function main(): Promise<void> {
+  if (process.argv[2] === 'migration-check') {
+    process.exitCode = await migrationCheckCommand(process.argv.slice(3));
+    return;
+  }
   const pool = await createPool();
   const server = new McpServer({ name: SERVER_NAME, version: VERSION });
   registerDatabaseTools(server, pool);
