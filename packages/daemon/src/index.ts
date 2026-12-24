@@ -356,6 +356,48 @@ export {
   type RollbackPlan,
 } from './deploy-watch';
 
+// Month 15: secrets gate, certificate + domain expiry, backup verification.
+export {
+  SECRETS_GATE_TOOLS,
+  SecretsGate,
+  SecretsGateConfigSchema,
+  blockReason,
+  findingsMessage,
+  parseGitleaksReport,
+  type GateVerdict,
+  type SecretFinding,
+  type SecretsGateConfig,
+} from './secrets-gate';
+
+export {
+  CertWatchConfigSchema,
+  CertWatcher,
+  RENEW_COMMAND,
+  certWatchPath,
+  fetchCertificate,
+  formatCertTable,
+  parseHostEntry,
+  rdapFetcher,
+  registeredDomain,
+  type CertInfo,
+  type CertRow,
+  type CertWatchConfig,
+  type ExpiryAlert,
+} from './cert-watch';
+
+export {
+  BackupVerifier,
+  BackupVerifyConfigSchema,
+  BackupVerifyError,
+  backupVerifyPath,
+  formatBackupRun,
+  scratchTarget,
+  type BackupJob,
+  type BackupRun,
+  type BackupVerifyConfig,
+  type CheckStep,
+} from './backup-verify';
+
 export {
   HARD_MAX_RETRIES,
   SelfHealingLoop,
