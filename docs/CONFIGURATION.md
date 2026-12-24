@@ -1446,6 +1446,18 @@ provider is validated against its schema, with one retry. See
 | `llm.offline` | `false` | checked at load and before every model call |
 | `llm.agents.supervisor`, `.analyzer`, `.investigate`, `.monitor` | the default | `"provider:model"` or `"provider"`; `monitor` is reserved (nothing calls a model for it yet) |
 | `llm.agents.reviewer` | the supervisor's model | the second opinion on destructive actions ([SECOND-OPINION.md](SECOND-OPINION.md)) |
+| `llm.budget.monthly_usd` | none (no cap) | estimated USD per calendar month; spend is counted either way ([LLM-BUDGET.md](LLM-BUDGET.md)) |
+| `llm.budget.warn_at` | `0.8` | one alert at this share of the cap |
+| `llm.budget.on_cap` | `"stop"` | `"local"` switches to `llm.budget.local` (or the `ollama` block) when it answers; `"stop"` refuses model calls |
+| `llm.budget.local` | the `ollama` block | `"ollama:<model>"` or `"lmstudio:<model>"` |
+| `llm.budget.prices` | built-in estimates | USD per million tokens by exact model name |
+
+```json
+"llm": { "budget": { "monthly_usd": 25, "warn_at": 0.8, "on_cap": "local", "local": "ollama:llama3.1:8b" } }
+```
+
+`vigyl llm spend` shows this month's estimate per agent. Pay-as-you-go command credits
+([CREDITS.md](CREDITS.md)) need no config here: activate the credits key with `vigyl license activate`.
 
 ## MCP servers from OpenAPI
 

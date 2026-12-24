@@ -77,6 +77,35 @@ The daemon keeps the branding with its cached licence and adds it to the app's `
 `branding` field, while the plan is in force. A malformed branding value is dropped, never the plan. Showing it
 in the app (logo and accent colour) is the app's part and comes later.
 
+## Client health board
+
+`GET /account/msp/board` (same sign-in) lists every client org of the session's MSP accounts with a status:
+
+| Status | When |
+|---|---|
+| red | never validated, no licence check for over 72 hours, or open incidents |
+| amber | no licence check for over 26 hours, or failed checks |
+| green | otherwise |
+| off | the org is switched off, past the MSP's org limit, or the MSP licence lapsed |
+
+Each entry also has the last validation time, the two counts and the renewal date (the MSP licence's
+`valid_until`). The counts come from the client's daemon: with every licence check of a **client org** key (at
+start-up and every 6 hours) it sends an optional `health_summary`:
+
+```json
+{ "key": "...", "health_summary": { "open_incidents": 0, "failed_checks": 2 } }
+```
+
+Open incidents are those not resolved; failed checks are services whose last probe failed. Only those two
+integers are read and stored: any other field (a hostname, a message) is dropped, and no hostname is ever
+collected. A daemon on any other licence sends no counts.
+
+### Monthly client report
+
+`GET /account/msp/report?month=2026-12&format=csv` (or `format=md`) downloads one row per client org: status and
+reason, last validation, the counts, validations and days seen in that month, key rotations in that month, and
+the renewal date. CSV cells that a spreadsheet would run as a formula are prefixed with `'`.
+
 ## Isolation
 
 - Every org lookup is scoped to the msp licences of the signed-in session's verified emails. An org id from
