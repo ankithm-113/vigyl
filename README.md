@@ -46,6 +46,13 @@ What works today:
   Helm ([docs/MCP-HELM.md](docs/MCP-HELM.md)), Terraform ([docs/MCP-TERRAFORM.md](docs/MCP-TERRAFORM.md))
   and Pulumi ([docs/MCP-PULUMI.md](docs/MCP-PULUMI.md)). Upgrades, applies and `pulumi up` run only a
   preview you approved. Not yet tested against real clusters or clouds.
+- **ArgoCD** (`vigyl-mcp-argocd`): application status, drift and history;
+  sync and rollback only with approval ([docs/ARGOCD.md](docs/ARGOCD.md)).
+  Not yet tested against a real ArgoCD.
+- **Kubernetes** (`vigyl-mcp-kubernetes`, wraps your `kubectl`): pods, logs,
+  events and rollouts; scale, restart, limit raises, apply and pod deletion
+  only with approval ([docs/KUBERNETES.md](docs/KUBERNETES.md)). Not yet
+  tested against a real cluster.
 - **Slack** (off by default) lets allow-listed members run commands and approve
   their own requests. We have yet to test it in a real workspace.
 - **Local dashboard:** `vigyl dashboard` gives you command history and output,

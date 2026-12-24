@@ -20,7 +20,9 @@
     "vigyl-mcp-docker": "dist/docker/index.js",
     "vigyl-mcp-helm": "dist/helm/index.js",
     "vigyl-mcp-terraform": "dist/terraform/index.js",
-    "vigyl-mcp-pulumi": "dist/pulumi/index.js"
+    "vigyl-mcp-pulumi": "dist/pulumi/index.js",
+    "vigyl-mcp-argocd": "dist/argocd/index.js",
+    "vigyl-mcp-kubernetes": "dist/kubernetes/index.js"
   },
   "files": [
     "dist",

@@ -119,6 +119,16 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'helm_rollback',
   'terraform_apply',
   'pulumi_up',
+  // Month 11: ArgoCD sync, prune and rollback are deploys.
+  'argocd_sync',
+  'argocd_sync_prune',
+  'argocd_rollback',
+  // Kubernetes: every tool that changes the cluster.
+  'k8s_scale',
+  'k8s_restart',
+  'k8s_patch_limits',
+  'k8s_apply',
+  'k8s_delete_pod',
 ]);
 
 export interface ToolGateVerdict {

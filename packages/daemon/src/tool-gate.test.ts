@@ -30,6 +30,14 @@ const WRITES = [
   'helm_rollback',
   'terraform_apply',
   'pulumi_up',
+  'argocd_sync',
+  'argocd_sync_prune',
+  'argocd_rollback',
+  'k8s_scale',
+  'k8s_restart',
+  'k8s_patch_limits',
+  'k8s_apply',
+  'k8s_delete_pod',
 ];
 
 const READS = [
@@ -40,6 +48,15 @@ const READS = [
   'pd_get_incident',
   'pd_get_oncall',
   'pd_list_services',
+  'argocd_list_apps',
+  'argocd_app_status',
+  'argocd_app_diff',
+  'argocd_app_history',
+  'k8s_list_pods',
+  'k8s_describe',
+  'k8s_logs',
+  'k8s_events',
+  'k8s_rollout_status',
 ];
 
 describe('toolGate', () => {
