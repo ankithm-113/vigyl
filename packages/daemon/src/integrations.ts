@@ -180,8 +180,9 @@ export async function probeMcpServer(
   let client: McpClientLike | undefined;
   let timer: NodeJS.Timeout | undefined;
   const deadline = new Promise<never>((_, reject) => {
+    // Not unref'd: the finally below always clears it, and an unref'd deadline
+    // let Node 22 end the event loop with the probe still pending (CI, v1.1.0).
     timer = setTimeout(() => reject(new Error('no answer within ' + timeoutMs + ' ms')), timeoutMs);
-    timer.unref?.();
   });
   deadline.catch(() => undefined);
   const pending = factory(config);
