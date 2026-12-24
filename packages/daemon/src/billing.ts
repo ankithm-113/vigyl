@@ -195,7 +195,7 @@ export class BillingManager {
       message: [
         `Free tier limit reached (${this.freeLimit} commands this month)` + (hadCredits ? ' and no command credits left.' : '.'),
         `Resets in ${this.daysUntilReset()} days.`,
-        'Upgrade at vigyl.dev/pricing, buy command credits at vigyl.dev/credits, or if you already have a key: vigyl license activate <key>',
+        'Upgrade at vigyl.dev/pricing, or if you already have a key: vigyl license activate <key>',
       ].join(String.fromCharCode(10)),
     };
   }
