@@ -67,7 +67,7 @@ import { MetricsService, type MetricsOutcome } from './metrics';
 import { handleAgentRequest, parseAgentCommand, type AgentRequest } from './custom-agents';
 import { audit, auditApproval, auditCommandResult, auditDaemonStarted } from './audit-log';
 
-export const DAEMON_VERSION = '0.7.0';
+export const DAEMON_VERSION = '1.0.0';
 
 export type CommandStatus =
   | 'completed'

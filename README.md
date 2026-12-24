@@ -22,7 +22,7 @@ vigyl  ▸ ▶ Running (attempt 1/4): npm run build
 
 ## Status
 
-**v0.7.0, early beta, in active development (build month 7).** Built and
+**v1.0.0, the first complete release (build months 1-10).** Built and
 tested, but young. Read [What is not proven yet](#what-is-not-proven-yet)
 before pointing it at anything you care about.
 
