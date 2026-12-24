@@ -363,7 +363,8 @@ describe('GitHub Action (bash, fakes)', { skip: isWindows ? 'bash action, POSIX 
 });
 
 describe('action.yml', () => {
-  const text = fs.readFileSync(path.join(ACTION, 'action.yml'), 'utf8');
+  // A Windows checkout may turn LF into CRLF; the checks are about content, not line endings.
+  const text = fs.readFileSync(path.join(ACTION, 'action.yml'), 'utf8').split(String.fromCharCode(13)).join('');
 
   it('is a composite action whose run lines never contain an expression', () => {
     assert.match(text, /using: 'composite'/);
