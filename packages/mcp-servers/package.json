@@ -42,7 +42,12 @@
     "vigyl-mcp-incidentio": "dist/incidentio/index.js",
     "vigyl-mcp-servicenow": "dist/servicenow/index.js",
     "vigyl-mcp-cost": "dist/cost/index.js",
-    "vigyl-mcp-reaper": "dist/reaper/index.js"
+    "vigyl-mcp-reaper": "dist/reaper/index.js",
+    "vigyl-mcp-redis": "dist/redis/index.js",
+    "vigyl-mcp-clickhouse": "dist/clickhouse/index.js",
+    "vigyl-mcp-elasticsearch": "dist/elasticsearch/index.js",
+    "vigyl-mcp-mysql": "dist/mysql/index.js",
+    "vigyl-mcp-mongodb": "dist/mongodb/index.js"
   },
   "files": [
     "dist",
