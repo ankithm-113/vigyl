@@ -365,7 +365,9 @@ or destructive runbook step asks a person whatever is set here.
 |---|---|
 | `OPENAI_API_KEY` | `openai.api_key` |
 | `ANTHROPIC_API_KEY` | `anthropic.api_key` |
-| `VIGYL_PROVIDER` | `provider` (`openai` or `anthropic`) |
+| `VIGYL_PROVIDER` | `provider` (`openai`, `anthropic`, `ollama`, `lmstudio`, `gemini` or `openai_compatible`) |
+| `GEMINI_API_KEY` | `gemini.api_key` (only from `.env`; a key in the config file is refused) |
+| the variable `openai_compatible.api_key_env` names | the OpenAI-compatible server's key (only from `.env`) |
 | `TELEGRAM_BOT_TOKEN` | `telegram.bot_token` |
 | `VIGYL_ALLOWED_CHAT_IDS` | `telegram.allowed_chat_ids` (comma-separated) |
 | `VIGYL_WORKSPACE` | `workspace_root` |
@@ -954,3 +956,46 @@ If `provider` is not set, Vigyl picks one in this order:
 Default models: `gpt-4o-mini` for OpenAI, `claude-haiku-4-5` for Anthropic.
 Both providers use schema-enforced structured output, so the model's reply
 always parses. `vigyl doctor` checks the key for whichever provider is active.
+
+## Local and other models, per agent, offline
+
+`provider` can also be `ollama`, `lmstudio`, `gemini` or `openai_compatible`,
+each with an optional block of its own. `llm.agents` gives the supervisor, the
+log analyzer and the investigator their own `"provider:model"`; `llm.offline`
+refuses every provider that is not on this machine. Every answer from every
+provider is validated against its schema, with one retry. See
+[MODELS.md](MODELS.md).
+
+```json
+{
+  "provider": "openai",
+  "openai": { "model": "gpt-4o-mini" },
+  "ollama": { "base_url": "http://127.0.0.1:11434", "model": "llama3.1" },
+  "lmstudio": { "base_url": "http://127.0.0.1:1234/v1", "model": "qwen2.5-7b-instruct" },
+  "gemini": { "model": "gemini-2.5-flash" },
+  "openai_compatible": { "base_url": "https://llm.example.com/v1", "model": "my-model", "api_key_env": "MY_LLM_KEY" },
+  "llm": {
+    "offline": false,
+    "agents": { "supervisor": "openai:gpt-4o-mini", "analyzer": "ollama:llama3.1:8b", "investigate": "openai" }
+  }
+}
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `ollama.base_url` | `http://127.0.0.1:11434` | https, or http to 127.0.0.1, localhost or [::1] only (all `base_url`s) |
+| `ollama.model` | `llama3.1` | any model you have pulled |
+| `lmstudio.base_url` | `http://127.0.0.1:1234/v1` | |
+| `lmstudio.model` | none | required when LM Studio is used, here or as `"lmstudio:<model>"` |
+| `gemini.model` | `gemini-2.5-flash` | key: `GEMINI_API_KEY` in `.env` |
+| `gemini.base_url` | `https://generativelanguage.googleapis.com/v1beta` | |
+| `openai_compatible.base_url`, `.model` | none | both required when it is used |
+| `openai_compatible.api_key_env` | none | the `.env` variable holding its key; never another service's variable |
+| `llm.offline` | `false` | checked at load and before every model call |
+| `llm.agents.supervisor`, `.analyzer`, `.investigate`, `.monitor` | the default | `"provider:model"` or `"provider"`; `monitor` is reserved (nothing calls a model for it yet) |
+
+## MCP servers from OpenAPI
+
+`vigyl mcp generate <spec> --name <n>` makes a server from an OpenAPI 3 file in
+a Vigyl checkout; see [MCP-GENERATE.md](MCP-GENERATE.md). The server reads
+`<NAME>_URL` and the variables named by `--auth` from its `env` block.

@@ -15,11 +15,15 @@ const groups: Group[] = [
     ['telegram.allowed_chat_ids', '[]', 'Integer chat IDs. An empty list rejects every chat.', 'VIGYL_ALLOWED_CHAT_IDS'],
   ]],
   ['model', 'Model provider', [
-    ['provider', 'openai', 'Choose openai or anthropic. With no explicit choice, the OpenAI key wins if both keys exist. A lone Anthropic key selects anthropic.', 'VIGYL_PROVIDER'],
+    ['provider', 'openai', 'Choose openai, anthropic, ollama, lmstudio, gemini or openai_compatible. With no explicit choice, the OpenAI key wins if both keys exist. A lone Anthropic key selects anthropic.', 'VIGYL_PROVIDER'],
     ['openai.api_key', 'Required for OpenAI', 'Keep the key private.', 'OPENAI_API_KEY'],
     ['openai.model', openaiDefault, 'Model used when OpenAI is active.'],
     ['anthropic.api_key', 'Required for Anthropic', 'Omit the provider block if unused.', 'ANTHROPIC_API_KEY'],
     ['anthropic.model', anthropicDefault, 'Model used when Anthropic is active.'],
+    ['ollama.model', 'llama3.1', 'Local Ollama model; ollama.base_url defaults to http://127.0.0.1:11434.'],
+    ['gemini.api_key', 'Required for Gemini', 'Set it only in the environment, never in the file.', 'GEMINI_API_KEY'],
+    ['llm.agents', 'Unset', 'Per-agent "provider:model" for supervisor, analyzer and investigate; unset agents use provider.'],
+    ['llm.offline', 'false', 'Refuse every model that is not on this machine, at load and before each call.'],
   ]],
   ['actions', 'Approvals and self-healing', [
     ['hitl.require_for', '["production", "env", "delete", "migrate", "push"]', 'Case-insensitive substrings checked against command, action and target.'],
