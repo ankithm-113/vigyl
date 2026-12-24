@@ -462,6 +462,8 @@ function compactId(at: Date): string {
 
 export interface ActiveRecording extends CommandRecording {
   readonly meta: RecordingMeta;
+  /** A terminal session has no exit code. */
+  finish(exitCode?: number): void;
 }
 
 class CastRecording implements ActiveRecording {
