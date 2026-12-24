@@ -13,6 +13,7 @@
  * Counts only. Nothing here reads a request's text, its shell command or its
  * output, so none of it can reach the page.
  */
+import { renderAnalyticsSection, type TeamAnalytics } from './analytics';
 import { DASHBOARD_OWNER, escapeHtml } from './dashboard-shared';
 import type { HistoryEntry } from './history';
 import { SAML_OWNER_PREFIX } from './saml';
@@ -46,6 +47,12 @@ export interface TeamUsageOptions {
   webhooks?: () => ReadonlyArray<{ id: string; name: string }>;
   /** The daemon's process-wide approval counters (VigylDaemon.stats). */
   approvals?: () => { approvalsRequested: number; approvalsGranted: number; approvalsDenied: number; uptimeMs: number };
+  /**
+   * Month 16: team analytics from the audit log and incidents (analytics.ts).
+   * With it, the approval columns are filled per sender and an Analytics
+   * section follows the table.
+   */
+  analytics?: () => TeamAnalytics | undefined;
   /** Clock (tests). */
   now?: () => number;
 }
@@ -206,13 +213,27 @@ export function renderTeamUsageBody(
       (limit === null ? 'unlimited' : escapeHtml(limit)) + ' (members and pending invites).';
   }
 
+  const analytics = options.analytics === undefined ? undefined : quiet(options.analytics, undefined);
+  const approvalsOf = new Map((analytics?.perPerson ?? []).map((person) => [person.owner, person]));
+  const approvalCells = (owner: string | undefined): string => {
+    if (analytics === undefined) return NOT_RECORDED + NOT_RECORDED + NOT_RECORDED;
+    const rows = owner === undefined ? [...approvalsOf.values()] : [approvalsOf.get(owner)].filter((row) => row !== undefined);
+    const sum = (pick: (row: (typeof rows)[number]) => number): number => rows.reduce((total, row) => total + pick(row), 0);
+    const tag = owner === undefined ? 'th' : 'td';
+    return (
+      '<' + tag + '>' + sum((row) => row.approvalsRequested) + '</' + tag + '>' +
+      '<' + tag + '>' + sum((row) => row.approvalsGranted) + '</' + tag + '>' +
+      '<' + tag + '>' + sum((row) => row.approvalsDenied) + '</' + tag + '>'
+    );
+  };
+
   const header =
     '<thead><tr><th>Sender</th><th>Requests</th><th>Commands run</th><th>Needed approval</th>' +
     '<th>Approved</th><th>Denied</th><th>Last active</th></tr></thead>';
   const body = usage.map(
     (row) =>
       '<tr><td>' + escapeHtml(row.label) + '</td><td>' + row.requests + '</td><td>' + row.commandsRun + '</td>' +
-      NOT_RECORDED + NOT_RECORDED + NOT_RECORDED +
+      approvalCells(row.owner) +
       '<td>' + (row.lastActive === undefined ? '-' : escapeHtml(localTime(row.lastActive))) + '</td></tr>',
   );
   const lastActive = usage.reduce<number | undefined>(
@@ -223,7 +244,7 @@ export function renderTeamUsageBody(
     '<tfoot><tr><th>Total (' + usage.length + (usage.length === 1 ? ' sender' : ' senders') + ')</th>' +
     '<th>' + usage.reduce((sum, row) => sum + row.requests, 0) + '</th>' +
     '<th>' + usage.reduce((sum, row) => sum + row.commandsRun, 0) + '</th>' +
-    NOT_RECORDED + NOT_RECORDED + NOT_RECORDED +
+    approvalCells(undefined) +
     '<th>' + (lastActive === undefined ? '-' : escapeHtml(localTime(lastActive))) + '</th></tr></tfoot>';
 
   const approvals = options.approvals === undefined ? undefined : quiet(options.approvals, undefined);
@@ -249,8 +270,12 @@ export function renderTeamUsageBody(
     '<p class="note">Requests: every history row (commands, refusals, tool answers, analyses). ' +
       'Commands run: rows where a shell command ran, whether it succeeded or failed. ' +
       'History keeps the most recent requests per sender (20 by default), so a busy sender&#39;s count covers only what is kept.</p>',
-    '<p class="note">Approval requests, approvals and denials are not written to the history, ' +
-      'so they are not recorded per sender.</p>',
+    analytics === undefined
+      ? '<p class="note">Approval requests, approvals and denials are not written to the history, ' +
+        'so they are not recorded per sender.</p>'
+      : '<p class="note">Needed approval, Approved and Denied: counted per sender from the audit log over the last ' +
+        escapeHtml(analytics.days) + ' days (Denied includes approvals refused at approve time by a policy).</p>',
     approvalNote,
+    analytics === undefined ? '' : renderAnalyticsSection(analytics),
   ].join(NL);
 }

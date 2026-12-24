@@ -60,6 +60,10 @@ export {
   AnomalyConfigSchema,
   type AnomalyConfig,
   AuditConfigSchema,
+  RecordingsConfigSchema,
+  type RecordingsConfig,
+  AnalyticsConfigSchema,
+  type AnalyticsConfig,
   type AuditConfig,
   DEFAULT_METRIC_QUERIES,
   MetricQuerySchema,
@@ -134,6 +138,7 @@ export {
   MAX_DETAIL_BYTES,
   audit,
   auditApproval,
+  approvalRef,
   auditDir,
   auditFileName,
   canonicalJson,
@@ -191,10 +196,51 @@ export { DASHBOARD_OWNER } from './dashboard-shared';
 export {
   TEAM_USAGE_PATH,
   TEAM_USAGE_WINDOW_DAYS,
+  ownerLabel,
   teamUsageAllowed,
   type TeamUsageOptions,
   type TeamUsageTeam,
 } from './team-usage';
+
+// Month 16: session recordings (feature 55) and team analytics (feature 56).
+export {
+  CAST_VERSION,
+  RECORDINGS_DIRNAME,
+  RecordingStore,
+  RedactingStream,
+  TerminalTextFilter,
+  castText,
+  isRecordingId,
+  parseCast,
+  recordingsDir,
+  replayEvents,
+  settledLength,
+  stripTerminalControls,
+  withRecordingContext,
+  type CastData,
+  type CastEvent,
+  type CastHeader,
+  type RecordingMeta,
+  type RecordingsSettings,
+} from './recordings';
+export {
+  RECORDING_PATHS,
+  RecordingsController,
+  type DashboardRecordingsSource,
+} from './dashboard-recordings';
+export {
+  DEFAULT_ANALYTICS_DAYS,
+  MAX_ANALYTICS_DAYS,
+  MIN_DATA_POINTS,
+  analyticsJson,
+  channelOf,
+  computeAnalytics,
+  formatAnalytics,
+  formatDuration,
+  median,
+  percentile,
+  type TeamAnalytics,
+} from './analytics';
 
 export {
   LogAnalysisError,
