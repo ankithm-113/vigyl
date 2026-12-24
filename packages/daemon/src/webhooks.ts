@@ -11,6 +11,11 @@
  * with X-Vigyl-Timestamp: <unix seconds>. The timestamp is inside the signed
  * text, so an old request cannot be re-sent with a fresh timestamp.
  *
+ * Month 12: an entry may have a `source`. "github" and "gitlab" entries take
+ * CI webhooks for CI self-heal instead of commands, verified the provider's
+ * way (ci-heal.ts): X-Hub-Signature-256 or X-Gitlab-Token, with the entry's
+ * secret. An entry without a source is the original kind.
+ *
  * The Month 6 guide kept the file in the home directory with the default
  * permissions, called the signature optional "for testing", and compared hex
  * strings of possibly different lengths. Each of those is fixed here.
@@ -36,6 +41,10 @@ const SECRET_PATTERN = new RegExp('^' + WEBHOOK_SECRET_PREFIX + '[0-9a-f]{48}$')
 const SIGNATURE_PATTERN = new RegExp('^sha256=([0-9a-fA-F]{64})$');
 const DIGITS_PATTERN = new RegExp('^[0-9]{1,12}$');
 
+/** What a webhook accepts: Vigyl-signed commands (the default) or a CI provider's failure events. */
+export type WebhookSource = 'vigyl' | 'github' | 'gitlab';
+export const WEBHOOK_SOURCES: readonly WebhookSource[] = ['vigyl', 'github', 'gitlab'];
+
 export interface WebhookRecord {
   id: string;
   name: string;
@@ -44,6 +53,8 @@ export interface WebhookRecord {
   enabled: boolean;
   /** ISO 8601. */
   createdAt: string;
+  /** Absent means 'vigyl'. */
+  source?: WebhookSource;
 }
 
 /** What may be shown: everything except the secret. */
@@ -73,6 +84,7 @@ const RecordSchema = z
     allowDestructive: z.boolean(),
     enabled: z.boolean(),
     createdAt: z.string(),
+    source: z.enum(WEBHOOK_SOURCES).optional(),
   })
   .strict();
 
@@ -87,6 +99,7 @@ function summarize(record: WebhookRecord): WebhookSummary {
     allowDestructive: record.allowDestructive,
     enabled: record.enabled,
     createdAt: record.createdAt,
+    ...(record.source === undefined ? {} : { source: record.source }),
   };
 }
 
@@ -105,7 +118,7 @@ export class WebhookStore {
   }
 
   /** Create a webhook. The returned record is the only time the secret leaves this module. */
-  create(name?: string): WebhookRecord {
+  create(name?: string, source: WebhookSource = 'vigyl'): WebhookRecord {
     const label = name === undefined || name.trim() === '' ? DEFAULT_WEBHOOK_NAME : name.trim();
     if (!validWebhookName(label)) {
       throw new Error('A webhook name is 1 to ' + MAX_WEBHOOK_NAME_CHARS + ' printable characters.');
@@ -118,10 +131,11 @@ export class WebhookStore {
       allowDestructive: false,
       enabled: true,
       createdAt: this.now().toISOString(),
+      ...(source === 'vigyl' ? {} : { source }),
     };
     records.push(record);
     this.save(records);
-    audit(path.dirname(this.file), { type: 'webhook_created', actor: 'owner', target: record.id, outcome: 'success', detail: { name: label } });
+    audit(path.dirname(this.file), { type: 'webhook_created', actor: 'owner', target: record.id, outcome: 'success', detail: { name: label, ...(source === 'vigyl' ? {} : { source }) } });
     return record;
   }
 

@@ -47,7 +47,8 @@ import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopRea
 import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
-import { DeployWatchConfigSchema, KubernetesConfigSchema, MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
+import { CiHealConfigSchema, DeployWatchConfigSchema, KubernetesConfigSchema, MetricsConfigSchema, resolveLlm, type VigylConfig } from './config';
+import { CiHealer, execResult, healKey, outcomeResult, parseCiCommand, parseGithubEvent, parseGitlabEvent, type CiFailureEvent } from './ci-heal';
 import { BillingManager } from './billing';
 import { loadOrCreateServerId, type DaemonServerFacts } from './server-identity';
 import { PagerDutyEscalation, escalationSummary, type EscalationOutcome, type GiveUpEvent } from './pagerduty-escalation';
@@ -263,6 +264,12 @@ export interface Escalator {
   escalate(event: GiveUpEvent): Promise<EscalationOutcome>;
 }
 
+/** Who is asked to approve a heal a CI webhook started (Month 12): the bot's private chats. */
+export interface CiApprovalRoute {
+  approvers(): readonly ApprovalDelegate[];
+  requestApproval(result: ApprovalRequiredResult, requestedBy: string): Promise<unknown>;
+}
+
 export class DaemonNotStartedError extends Error {
   constructor() {
     super('Daemon has not been started. Call start() first.');
@@ -322,6 +329,9 @@ export class VigylDaemon {
    */
   private readonly toolApprovals: ApprovalStore<McpToolCall>;
   private readonly mcp: McpHub;
+  /** CI failure self-heal (Month 12): its approvals are its own, claimed through approve()/deny(). */
+  private readonly ciHealer: CiHealer;
+  private ciRoute: CiApprovalRoute | undefined;
   private readonly agents = new AgentStateTracker();
   private readonly counts = {
     commandsRun: 0,
@@ -413,6 +423,14 @@ export class VigylDaemon {
     // Each tool call's outcome goes to .vigyl/integrations.json for `vigyl integrations` (Month 11).
     const health = createIntegrationHealthStore(config.workspace_root, config.mcp_servers ?? []);
     this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory, health } : { health });
+    this.ciHealer = new CiHealer({
+      config: () => this.config.ci_heal ?? CiHealConfigSchema.parse({}),
+      hub: this.mcp,
+      patcher: this.supervisor,
+      stateDir: path.join(config.workspace_root, '.vigyl'),
+      approvalTimeoutSeconds: config.hitl.timeout_seconds,
+      onExpired: (plan) => this.reportCi('Nobody approved the CI heal for ' + plan.repo + ' in time; nothing was done.'),
+    });
     this.metricsService = new MetricsService({
       // A config built by hand (tests, embedders) may lack the section: use the schema defaults.
       config: config.metrics?.datadog ?? MetricsConfigSchema.parse({}).datadog,
@@ -552,7 +570,7 @@ export class VigylDaemon {
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
     this.k8sTimer = undefined;
     this.playbooks.clear();
-    const dropped = this.approvals.clear() + this.toolApprovals.clear();
+    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear();
     await this.mcp.close();
     this.sessions.clearAll();
     // Nothing is running any more; the done flash timer must not outlive stop.
@@ -570,7 +588,7 @@ export class VigylDaemon {
       version: DAEMON_VERSION,
       workspaceRoot: this.security.workspaceRoot,
       model: resolveLlm(this.config).model,
-      pendingApprovals: this.approvals.size + this.toolApprovals.size,
+      pendingApprovals: this.approvals.size + this.toolApprovals.size + this.ciHealer.pendingCount,
       mcpServers: this.mcp.connectedServers,
       mcpTools: this.mcp.getToolManifest().map((tool) => tool.name),
       ...(this.startedAt === undefined ? {} : { startedAt: this.startedAt }),
@@ -653,6 +671,18 @@ export class VigylDaemon {
     // Month 11: "/k8s heal <namespace> [deployment]" runs a playbook; its writes ask.
     const k8s = parseK8sCommand(userMessage);
     if (k8s !== undefined) return this.runK8sCommand(k8s, userMessage, onProgress, options);
+    // Month 12: `/ci heal <provider> <id>` reads a failed CI job and asks before acting.
+    const ciCommand = parseCiCommand(userMessage);
+    if (ciCommand !== undefined) {
+      this.billing.recordCommand();
+      const ciResult = await this.ciHealer.command(ciCommand, {
+        ...(options.owner === undefined ? {} : { owner: options.owner }),
+        ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
+        onProgress,
+      });
+      if (ciResult.status === 'approval_required') this.counts.approvalsRequested += 1;
+      return ciResult;
+    }
 
     // Charge only accepted new requests, before either the tool router or
     // supervisor can call a model. Approval callbacks do not pass this gate.
@@ -1018,6 +1048,13 @@ export class VigylDaemon {
       return { status: 'busy', reason: 'A command is already running. Wait for it to finish.' };
     }
 
+    // A CI heal's approval runs its retry or pull request, nothing else.
+    const ci = await this.ciHealer.approve(approvalId, options.owner, onProgress);
+    if (ci !== undefined) {
+      if (ci.status !== 'rejected') this.counts.approvalsGranted += 1;
+      return execResult(ci);
+    }
+
     // Tool approvals live in their own store, so a token for "deploy to
     // production" can never be claimed as a tool call or the reverse.
     const toolClaim = this.toolApprovals.claim(approvalId, options.owner);
@@ -1060,6 +1097,10 @@ export class VigylDaemon {
 
   /** Discard a pending approval. Returns false if it was already gone. */
   deny(approvalId: string, options: HandleOptions = {}): boolean {
+    if (this.ciHealer.deny(approvalId, options.owner)) {
+      this.counts.approvalsDenied += 1;
+      return true;
+    }
     // Either store may hold it; denying is the same either way.
     const deniedTool = this.toolApprovals.deny(approvalId, options.owner);
     if (deniedTool) this.playbooks.denied(approvalId);
@@ -1067,6 +1108,60 @@ export class VigylDaemon {
     if (deniedTool || deniedCommand) this.counts.approvalsDenied += 1;
     if (deniedTool || deniedCommand) auditApproval(this.auditState, 'approval_denied', options.owner, approvalId, 'denied');
     return deniedTool || deniedCommand;
+  }
+
+  /** Where heals started by a CI webhook ask for approval (run.ts: the Telegram bot's private chats). */
+  setCiApprovalRoute(route: CiApprovalRoute | undefined): void {
+    this.ciRoute = route;
+  }
+
+  /**
+   * A verified CI webhook (webhook-server.ts). Answers at once; the heal runs
+   * after, as webhook:<id>, with the approval route's chats as the people who
+   * may approve. Ignored (and said why) when CI heal is off, the event is not
+   * a failure, the commit was already handled, or there is no one to ask.
+   */
+  handleCiWebhook(input: { source: 'github' | 'gitlab'; eventName: string | undefined; body: unknown; webhookId: string }): { accepted: boolean; reason?: string } {
+    if (!this.running) return { accepted: false, reason: 'the daemon is not running' };
+    const config = this.config.ci_heal ?? CiHealConfigSchema.parse({});
+    if (!config.enabled) return { accepted: false, reason: 'ci_heal is off' };
+    const parsed = input.source === 'github' ? parseGithubEvent(input.eventName, input.body) : parseGitlabEvent(input.eventName, input.body);
+    if (!parsed.ok) return { accepted: false, reason: parsed.reason };
+    const event = parsed.event;
+    if (event.sha !== undefined && this.ciHealer.state.get(healKey(event.provider, event.repo, event.sha)) !== undefined) {
+      return { accepted: false, reason: 'this commit was already handled' };
+    }
+    const route = this.ciRoute;
+    const delegates = route?.approvers() ?? [];
+    if (route === undefined || delegates.length === 0) {
+      logger.warn('CI webhook ignored: no one to ask for approval', { repo: event.repo });
+      return { accepted: false, reason: 'no one to ask for approval (Vigyl asks in the private Telegram chats of the owner)' };
+    }
+    const allowance = this.billing.checkCommandAllowed();
+    if (!allowance.allowed) return { accepted: false, reason: 'the command limit is reached' };
+    this.billing.recordCommand();
+    void this.runCiWebhook(event, input.webhookId, route, delegates).catch((err: unknown) => {
+      logger.warn('CI webhook heal failed', { reason: err instanceof Error ? err.message : String(err) });
+    });
+    return { accepted: true };
+  }
+
+  private async runCiWebhook(event: CiFailureEvent, webhookId: string, route: CiApprovalRoute, delegates: readonly ApprovalDelegate[]): Promise<void> {
+    const outcome = await this.ciHealer.heal(event, { owner: 'webhook:' + webhookId, delegates });
+    if (outcome.status === 'approval_required') {
+      this.counts.approvalsRequested += 1;
+      const result = outcomeResult(outcome);
+      if (result.status !== 'approval_required') return;
+      this.reportCi('CI failed on ' + event.repo + '. Waiting for approval: ' + outcome.plan.summary);
+      void route.requestApproval(result, 'CI heal (' + event.provider + ' ' + event.repo + ')').catch(() => undefined);
+      return;
+    }
+    if (outcome.status !== 'skipped') this.reportCi(event.repo + ': ' + outcome.message);
+  }
+
+  /** A CI heal line for the app's alert list. */
+  private reportCi(text: string): void {
+    this.alerts.publish({ source: 'escalation', level: 'info', title: 'CI heal', text });
   }
 
   /** Inspect a pending approval without consuming it. */

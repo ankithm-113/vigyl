@@ -59,6 +59,10 @@ const WRITES = [
   'og_ack_alert', 'og_add_note', 'og_close_alert',
   'iio_create_incident', 'iio_update_status',
   'sn_create_incident', 'sn_add_work_note', 'sn_resolve_incident',
+  // Month 12: CI self-heal writes.
+  'rerun_failed_jobs',
+  'create_pull_request',
+  'gitlab_create_mr',
 ];
 
 const READS = [

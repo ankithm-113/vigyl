@@ -75,9 +75,14 @@ function noSuchWebhook(id: string | undefined): number {
   return 1;
 }
 
-export function webhookCreate(name: string | undefined, options: WebhookCommandOptions = {}): number {
+export function webhookCreate(name: string | undefined, options: WebhookCommandOptions & { source?: string } = {}): number {
   if (name !== undefined && name.trim() !== '' && !validWebhookName(name)) {
     console.error(chalk.red('✗ A webhook name is 1 to 64 printable characters.'));
+    return 1;
+  }
+  const source = (options.source ?? 'vigyl').trim().toLowerCase();
+  if (source !== 'vigyl' && source !== 'github' && source !== 'gitlab') {
+    console.error(chalk.red('✗ --source is vigyl, github or gitlab.'));
     return 1;
   }
   const found = withConfig(options);
@@ -86,7 +91,7 @@ export function webhookCreate(name: string | undefined, options: WebhookCommandO
 
   let record;
   try {
-    record = store.create(name);
+    record = store.create(name, source);
   } catch (err) {
     console.error(chalk.red('✗ Could not write the webhook file: ' + (err as Error).message));
     return 1;
@@ -103,6 +108,18 @@ export function webhookCreate(name: string | undefined, options: WebhookCommandO
   console.log(chalk.gray('  Anyone holding it can send requests to Vigyl on this machine.'));
   console.log(chalk.gray('  Stored in ' + webhooksPath(config.workspace_root)));
   console.log('');
+  if (source === 'github' || source === 'gitlab') {
+    // A CI webhook (Month 12): the provider signs it its own way; see docs/CI-HEAL.md.
+    console.log(chalk.white('  This webhook takes ' + source + ' CI events for CI heal (ci_heal in vigyl.config.json).'));
+    console.log(chalk.gray(source === 'github'
+      ? '  In GitHub: Settings > Webhooks > Add webhook. Payload URL: the URL above (over https), content type' + NL +
+        '  application/json, Secret: the secret above, events: Workflow runs (and/or Check suites).'
+      : '  In GitLab: Settings > Webhooks. URL: the URL above (over https), Secret token: the secret above,' + NL +
+        '  trigger: Pipeline events.'));
+    console.log(chalk.gray('  Every heal asks for approval. Setup: docs/CI-HEAL.md'));
+    console.log('');
+    return 0;
+  }
 
   if (!config.webhooks.enabled) {
     console.log(chalk.yellow('  The webhook server is off. Set "webhooks": { "enabled": true } in vigyl.config.json'));
@@ -151,7 +168,8 @@ function row(webhook: WebhookSummary): string {
     '  ' + (webhook.enabled ? chalk.green('enabled ') : chalk.yellow('disabled')) +
     '  ' + (webhook.allowDestructive ? chalk.red('destructive allowed') : chalk.gray('approval refused  ')) +
     '  ' + chalk.gray(webhook.createdAt) +
-    '  ' + webhook.name
+    '  ' + webhook.name +
+    (webhook.source === undefined || webhook.source === 'vigyl' ? '' : chalk.cyan('  [' + webhook.source + ' CI]'))
   );
 }
 

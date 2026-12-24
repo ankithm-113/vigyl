@@ -588,6 +588,8 @@ export {
   WEBHOOK_SIGNATURE_HEADER,
   WEBHOOK_TIMESTAMP_HEADER,
   WebhookStore,
+  WEBHOOK_SOURCES,
+  type WebhookSource,
   isWebhookId,
   signWebhookPayload,
   validWebhookName,
@@ -612,7 +614,27 @@ export {
   type WebhookCommands,
   type WebhookLookup,
   type WebhookServerOptions,
+  type CiWebhookHandler,
+  type CiWebhookInput,
+  MAX_CI_WEBHOOK_BODY_BYTES,
 } from './webhook-server';
+
+export {
+  CI_FIX_BRANCH_PREFIX,
+  CiHealer,
+  classifyCiLog,
+  parseCiCommand,
+  parseGithubEvent,
+  parseGitlabEvent,
+  repoAllowed,
+  signGithubPayload,
+  verifyGithubSignature,
+  verifyGitlabToken,
+  type CiCategory,
+  type CiFailureEvent,
+  type CiPlan,
+  type CiProvider,
+} from './ci-heal';
 
 export {
   API_KEYS_FILENAME,

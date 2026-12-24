@@ -26,7 +26,7 @@ describe('GitLab config', () => {
     const { tools } = await setup({});
     checkRisks(tools, TOOL_RISKS);
     assert.deepEqual(Object.entries(TOOL_RISKS).filter(([, r]) => r !== 'read').map(([n]) => n).sort(),
-      ['gitlab_create_mr_note', 'gitlab_retry_job', 'gitlab_retry_pipeline']);
+      ['gitlab_create_mr', 'gitlab_create_mr_note', 'gitlab_retry_job', 'gitlab_retry_pipeline']);
   });
 
   it('defaults to gitlab.com over https and refuses http to anything but loopback', () => {

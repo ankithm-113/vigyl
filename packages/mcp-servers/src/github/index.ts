@@ -3,7 +3,9 @@
  * GitHub MCP server.
  *
  * Five tools: three that read (open PRs, CI status, recent commits) and two
- * that act (trigger a workflow, open an issue).
+ * that act (trigger a workflow, open an issue). Month 12 adds four for CI
+ * self-heal (ci.ts): get_job_log and get_file_content read,
+ * rerun_failed_jobs and create_pull_request write.
  *
  * The two that act are marked `readOnlyHint: false` in their MCP annotations,
  * which is the hook the daemon's approval gate keys off — a model asking to
@@ -20,6 +22,7 @@ import { z } from 'zod';
 
 import { dataResult, errorResult } from '../shared/untrusted';
 import { withRisks, type Risk } from '../shared/risk';
+import { registerGitHubCiTools, type GitHubCiApi } from './ci';
 import {
   DEFAULT_COMMITS,
   DEFAULT_PER_PAGE,
@@ -57,16 +60,17 @@ type RegisterTool = (
 export interface GitHubApi {
   pulls: {
     list(params: Record<string, unknown>): Promise<{ data: PullRequest[] }>;
-  };
+  } & GitHubCiApi['pulls'];
   checks: {
     listForRef(params: Record<string, unknown>): Promise<{ data: { check_runs: CheckRun[] } }>;
   };
   repos: {
     listCommits(params: Record<string, unknown>): Promise<{ data: Commit[] }>;
-  };
+  } & GitHubCiApi['repos'];
   actions: {
     createWorkflowDispatch(params: Record<string, unknown>): Promise<unknown>;
-  };
+  } & GitHubCiApi['actions'];
+  git?: GitHubCiApi['git'];
   issues: {
     create(params: Record<string, unknown>): Promise<{ data: { number: number; html_url: string } }>;
   };
@@ -121,6 +125,11 @@ export const TOOL_RISKS: Readonly<Record<string, Risk>> = {
   recent_commits: 'read',
   trigger_workflow: 'destructive',  // runs real CI and can deploy: cannot be taken back
   create_issue: 'write',  // opens a public issue; not destructive, still approved
+  // Month 12, CI self-heal (ci.ts).
+  get_job_log: 'read',
+  get_file_content: 'read',
+  rerun_failed_jobs: 'write',  // runs CI again; a person approves it
+  create_pull_request: 'write',  // a new vigyl/ branch and a PR; never merges
 };
 
 export function registerGitHubTools(
@@ -399,6 +408,16 @@ export function registerGitHubTools(
       }
     },
   );
+
+  registerGitHubCiTools({
+    register: registerTool,
+    api,
+    target,
+    writesAllowed: () => writesAllowed(env),
+    writesDisabled: WRITES_DISABLED,
+    describeError: describeGitHubError,
+    repoShape,
+  });
 }
 
 /**

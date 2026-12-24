@@ -653,6 +653,7 @@ export class TelegramInterface {
     this.installAnalyzeCommand();
     this.installAgentCommand();
     this.installK8sCommand();
+    this.installCiCommand();
     this.installApprovalButtons();
     this.installNaturalLanguage();
     this.installErrorHandler();
@@ -883,6 +884,24 @@ export class TelegramInterface {
       const presenter = new ProgressPresenter(ctx);
       try {
         const result = await this.daemon.handleCommand(`/k8s ${ctx.match.trim()}`, (line) => presenter.push(line), {
+          owner: ctx.chat.id,
+        });
+        await this.send(ctx, result);
+      } catch (err) {
+        await this.reportUnexpected(ctx, err);
+      } finally {
+        presenter.dispose();
+      }
+    });
+  }
+
+  /** /ci heal <provider> <id> (Month 12): the same handleCommand route as /agent. */
+  private installCiCommand(): void {
+    this.bot.command('ci', async (ctx) => {
+      await ctx.replyWithChatAction('typing').catch(() => undefined);
+      const presenter = new ProgressPresenter(ctx);
+      try {
+        const result = await this.daemon.handleCommand(`/ci ${ctx.match.trim()}`, (line) => presenter.push(line), {
           owner: ctx.chat.id,
         });
         await this.send(ctx, result);
@@ -1202,6 +1221,7 @@ const HELP = `<b>Vigyl command reference</b>
 /analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
 /agent &lt;name&gt; &lt;request&gt; — ask one of your custom agents (vigyl agent list)
 /k8s heal &lt;namespace&gt; [deployment] — run a Kubernetes playbook (changes ask first)
+/ci heal &lt;github|gitlab&gt; &lt;run or job id&gt; — read a failed CI job and propose a fix (asks first)
 
 Anything destructive shows Approve / Deny buttons.
 If a build fails, I will try to fix it and run it again.`;

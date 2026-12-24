@@ -21,6 +21,13 @@
  *     the daemon decides: commands go through daemon.handleCommand, so the
  *     command policy, the approval store, the free tier, self-heal and
  *     history are the same as from Telegram.
+ *
+ * Month 12: a webhook whose source is "github" or "gitlab" takes that
+ * provider's CI events for CI self-heal (ci-heal.ts). Its body is verified the
+ * provider's way (X-Hub-Signature-256 HMAC, or X-Gitlab-Token compared in
+ * constant time) before it is parsed; a body that fails is dropped with 401
+ * and logged without any of its content. A verified event is handed to the
+ * `ci` option and answered 202 at once: the heal itself asks a person.
  */
 import * as http from 'http';
 import type { CommandResult } from './daemon';
@@ -28,6 +35,16 @@ import { summarizeResult, validCommandText, MAX_COMMAND_CHARS } from './dashboar
 import { logger } from './logger';
 import type { ProgressReporter } from './self-heal';
 import { isLoopbackHost } from './ws-server';
+import {
+  GITHUB_DELIVERY_HEADER,
+  GITHUB_EVENT_HEADER,
+  GITHUB_SIGNATURE_HEADER,
+  GITLAB_EVENT_HEADER,
+  GITLAB_EVENT_UUID_HEADER,
+  GITLAB_TOKEN_HEADER,
+  verifyGithubSignature,
+  verifyGitlabToken,
+} from './ci-heal';
 import {
   WEBHOOK_SIGNATURE_HEADER,
   WEBHOOK_TIMESTAMP_HEADER,
@@ -44,6 +61,17 @@ export interface WebhookCommands {
   approve(approvalId: string, onProgress: ProgressReporter, options: { owner: string }): Promise<CommandResult>;
   deny(approvalId: string, options: { owner: string }): boolean;
 }
+
+/** A verified CI event (Month 12), for the daemon's CI heal. */
+export interface CiWebhookInput {
+  source: 'github' | 'gitlab';
+  /** X-GitHub-Event or X-Gitlab-Event. */
+  eventName: string | undefined;
+  body: unknown;
+  webhookId: string;
+}
+
+export type CiWebhookHandler = (input: CiWebhookInput) => { accepted: boolean; reason?: string };
 
 /** Where the server looks webhooks up. WebhookStore has it. */
 export interface WebhookLookup {
@@ -65,11 +93,17 @@ export interface WebhookServerOptions {
   toleranceSeconds?: number;
   /** Clock in ms, for tests. */
   now?: () => number;
+  /** Takes verified github/gitlab events (Month 12). Without it they are acknowledged and ignored. */
+  ci?: CiWebhookHandler;
 }
 
 export const DEFAULT_WEBHOOK_PORT = 8474;
 export const WEBHOOK_PATH_PREFIX = '/webhook/';
 export const MAX_WEBHOOK_BODY_BYTES = 8 * 1024;
+/** A workflow_run payload is tens of kB; GitLab pipeline hooks list every job. */
+export const MAX_CI_WEBHOOK_BODY_BYTES = 512 * 1024;
+/** How long a CI delivery id is remembered, so a redelivery is not handled twice. */
+const CI_DELIVERY_TTL_MS = 60 * 60 * 1000;
 export const WEBHOOK_TOLERANCE_SECONDS = 300;
 export const WEBHOOK_RESPONSE_TIMEOUT_MS = 25_000;
 const DEFAULT_REQUESTS_PER_MINUTE = 30;
@@ -120,12 +154,13 @@ function headerValue(value: string | string[] | undefined): string | undefined {
 
 type BodyResult = { ok: true; body: Buffer } | { ok: false; status: number; message: string };
 
-function readBody(req: http.IncomingMessage): Promise<BodyResult> {
+function readBody(req: http.IncomingMessage, max = MAX_WEBHOOK_BODY_BYTES): Promise<BodyResult> {
+  const tooLarge = 'Request body too large (' + Math.round(max / 1024) + ' KB at most).';
   return new Promise((resolve) => {
     const declared = Number(req.headers['content-length'] ?? '0');
-    if (Number.isFinite(declared) && declared > MAX_WEBHOOK_BODY_BYTES) {
+    if (Number.isFinite(declared) && declared > max) {
       req.resume();
-      resolve({ ok: false, status: 413, message: 'Request body too large (8 KB at most).' });
+      resolve({ ok: false, status: 413, message: tooLarge });
       return;
     }
     const chunks: Buffer[] = [];
@@ -134,9 +169,9 @@ function readBody(req: http.IncomingMessage): Promise<BodyResult> {
     req.on('data', (chunk: Buffer) => {
       if (settled) return;
       size += chunk.length;
-      if (size > MAX_WEBHOOK_BODY_BYTES) {
+      if (size > max) {
         settled = true;
-        resolve({ ok: false, status: 413, message: 'Request body too large (8 KB at most).' });
+        resolve({ ok: false, status: 413, message: tooLarge });
         return;
       }
       chunks.push(chunk);
@@ -319,6 +354,11 @@ export class WebhookServer {
    * replay all give the same 401), then the body, the rate limit and busy.
    */
   private async post(req: http.IncomingMessage, res: http.ServerResponse, id: string): Promise<void> {
+    const ciRecord = this.store.find(id);
+    if (ciRecord !== undefined && (ciRecord.source === 'github' || ciRecord.source === 'gitlab')) {
+      await this.postCi(req, res, ciRecord, ciRecord.source);
+      return;
+    }
     if (!isJsonContentType(headerValue(req.headers['content-type']))) {
       req.resume();
       this.send(res, 415, { error: 'content_type', message: 'Send application/json.' });
@@ -391,7 +431,8 @@ export class WebhookServer {
       timestampHeader !== undefined &&
       verifyWebhookSignature(record?.secret ?? DUMMY_SECRET, timestampHeader, body, signature);
     const fresh = timestamp !== undefined && Math.abs(this.now() / 1000 - timestamp) <= this.toleranceSeconds;
-    if (record === undefined || !record.enabled || !valid || !fresh || signature === undefined) {
+    const ciSource = record?.source === 'github' || record?.source === 'gitlab';
+    if (record === undefined || ciSource || !record.enabled || !valid || !fresh || signature === undefined) {
       logger.warn('Webhook request refused', { webhookId: record === undefined ? 'unknown' : record.id });
       return undefined;
     }
@@ -406,6 +447,65 @@ export class WebhookServer {
       return undefined;
     }
     return record;
+  }
+
+  /**
+   * A github/gitlab webhook (Month 12): verify first, then acknowledge and
+   * hand the event on. The body is never logged; a failure says only which
+   * webhook refused it.
+   */
+  private async postCi(req: http.IncomingMessage, res: http.ServerResponse, record: WebhookRecord, source: 'github' | 'gitlab'): Promise<void> {
+    if (!isJsonContentType(headerValue(req.headers['content-type']))) {
+      req.resume();
+      this.send(res, 415, { error: 'content_type', message: 'Send application/json (in GitHub, set the content type to application/json).' });
+      return;
+    }
+    const body = await readBody(req, MAX_CI_WEBHOOK_BODY_BYTES);
+    if (!body.ok) {
+      this.send(res, body.status, { error: 'body', message: body.message }, { Connection: 'close' });
+      return;
+    }
+    const verified = record.enabled && (source === 'github'
+      ? verifyGithubSignature(record.secret, body.body, headerValue(req.headers[GITHUB_SIGNATURE_HEADER]))
+      : verifyGitlabToken(record.secret, headerValue(req.headers[GITLAB_TOKEN_HEADER])));
+    if (!verified) {
+      logger.warn('CI webhook refused: verification failed', { webhookId: record.id, source });
+      this.send(res, 401, UNAUTHORIZED);
+      return;
+    }
+    const delivery = headerValue(req.headers[source === 'github' ? GITHUB_DELIVERY_HEADER : GITLAB_EVENT_UUID_HEADER]);
+    const deliveryKey = delivery !== undefined && delivery.length > 0 && delivery.length <= 100 ? record.id + ':delivery:' + delivery : undefined;
+    this.pruneSeen();
+    if (deliveryKey !== undefined && this.seen.has(deliveryKey)) {
+      this.send(res, 200, { status: 'duplicate', message: 'This delivery was already received.' });
+      return;
+    }
+    if (!this.rateAllowed(res, record.id)) return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body.body.toString('utf8'));
+    } catch {
+      this.send(res, 400, { error: 'json', message: 'The body is not valid JSON.' });
+      return;
+    }
+    if (deliveryKey !== undefined && this.seen.size < MAX_SEEN_SIGNATURES) this.seen.set(deliveryKey, this.now() + CI_DELIVERY_TTL_MS);
+    const eventName = headerValue(req.headers[source === 'github' ? GITHUB_EVENT_HEADER : GITLAB_EVENT_HEADER]);
+    const handler = this.options.ci;
+    if (handler === undefined) {
+      this.send(res, 200, { status: 'ignored', reason: 'CI heal is not running on this daemon.' });
+      return;
+    }
+    let reply: { accepted: boolean; reason?: string };
+    try {
+      reply = handler({ source, eventName, body: parsed, webhookId: record.id });
+    } catch (err) {
+      logger.warn('CI webhook handler failed', { webhookId: record.id, reason: err instanceof Error ? err.message : String(err) });
+      this.send(res, 500, { error: 'internal', message: 'Internal error.' });
+      return;
+    }
+    logger.info('CI webhook received', { webhookId: record.id, source, accepted: reply.accepted });
+    if (reply.accepted) this.send(res, 202, { status: 'accepted' });
+    else this.send(res, 200, { status: 'ignored', ...(reply.reason === undefined ? {} : { reason: reply.reason }) });
   }
 
   private remember(id: string, req: http.IncomingMessage): void {

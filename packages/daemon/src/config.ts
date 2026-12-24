@@ -363,6 +363,35 @@ export const KubernetesConfigSchema = z
 
 export type KubernetesConfig = z.infer<typeof KubernetesConfigSchema>;
 
+/** "owner/repo", "github:owner/repo" or "gitlab:group/project": 2-20 path segments of letters, digits, . _ -. */
+function isCiHealRepoEntry(value: string): boolean {
+  let rest = value.trim();
+  for (const prefix of ['github:', 'gitlab:']) if (rest.toLowerCase().startsWith(prefix)) rest = rest.slice(prefix.length);
+  const parts = rest.split('/');
+  if (parts.length < 2 || parts.length > 20) return false;
+  return parts.every((part) => part !== '' && part !== '.' && part !== '..' && part.length <= 100 &&
+    [...part].every((c) => (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c === '.' || c === '_' || c === '-'));
+}
+
+/**
+ * CI failure self-heal (Month 12, ci-heal.ts). Off by default; only the config
+ * file turns it on. A repository must be in `repos` before Vigyl reads its
+ * logs or proposes anything, every retry and pull request is approved by a
+ * person, each commit is healed once, and at most max_open_prs Vigyl pull
+ * requests may be open per repository.
+ */
+export const CiHealConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    repos: z
+      .array(z.string().min(1).max(300).refine(isCiHealRepoEntry, { error: 'must be owner/repo, github:owner/repo or gitlab:group/project' }))
+      .default([]),
+    max_open_prs: z.number().int().min(1).max(20).default(3),
+  })
+  .strict();
+
+export type CiHealConfig = z.infer<typeof CiHealConfigSchema>;
+
 /** Printable text only: no control characters, line separators or lone surrogates. */
 function isPrintableText(value: string): boolean {
   for (const char of value) {
@@ -747,6 +776,9 @@ export const VigylConfigSchema = z
     analyze: AnalyzeConfigSchema.prefault({}),
 
     escalation: EscalationConfigSchema.prefault({}),
+
+    // Optional rather than prefaulted: hand-built configs (tests, embedders) need not name it; readers use the defaults.
+    ci_heal: CiHealConfigSchema.optional(),
 
     metrics: MetricsConfigSchema.prefault({}),
 

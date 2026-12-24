@@ -241,6 +241,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   // points as the dashboard terminal, so the approval store, billing and
   // history apply; a failure to bind is logged and survived.
   let webhooks: WebhookServer | undefined;
+  daemon.setCiApprovalRoute({
+    approvers: () => bot.approverChatIds().map((owner) => ({ owner })),
+    requestApproval: (result, requestedBy) => bot.requestApproval(result, requestedBy),
+  });
   if (config.webhooks.enabled) {
     webhooks = await startWebhookServer({
       host: config.webhooks.host,
@@ -251,6 +255,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         approve: (approvalId, onProgress, options) => daemon.approve(approvalId, onProgress, options),
         deny: (approvalId, options) => daemon.deny(approvalId, options),
       },
+      // Month 12: github/gitlab webhooks feed CI heal (ci_heal.enabled), which asks in the private chats.
+      ci: (input) => daemon.handleCiWebhook(input),
     });
     if (webhooks === undefined) {
       console.error(chalk.yellow(`⚠ Webhook server did not start on ${config.webhooks.host}:${config.webhooks.port} (see the log).`));
