@@ -111,7 +111,9 @@ describe('buildCheckCommand', () => {
     fs.rmSync(outside, { recursive: true, force: true });
   });
 
-  it('builds each allow-listed command from its arguments, quoted', () => {
+  // The nine check commands are POSIX shell commands; on Windows they are refused
+  // and the hypothesis is inconclusive, so their exact form is checked elsewhere.
+  it('builds each allow-listed command from its arguments, quoted', { skip: process.platform === 'win32' }, () => {
     assert.equal(buildCheckCommand('disk_usage', {}, context).command, "'df' '-h'");
     assert.equal(buildCheckCommand('uptime', undefined, context).command, "'uptime'");
     assert.deepEqual(buildCheckCommand('listening_ports', {}, context).argv, ['ss', '-tln']);
