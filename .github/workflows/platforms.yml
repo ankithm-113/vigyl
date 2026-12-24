@@ -274,7 +274,7 @@ jobs:
           const started = Date.now();
           const shell = process.env.ComSpec || 'cmd.exe';
           console.log('spawning', shell);
-          const p = pty.spawn(shell, ['/d', '/s', '/c', 'echo vigyl-pty-ok'], { cols: 80, rows: 24, cwd: process.cwd(), env: process.env, useConptyDll: true });
+          const p = pty.spawn(shell, ['/d', '/s', '/c', 'echo vigyl-pty-ok'], { cols: 80, rows: 24, cwd: process.cwd(), env: process.env });
           let out = '';
           p.onData((d) => { out += d; });
           p.onExit((e) => { console.log('exit', JSON.stringify(e), 'after', Date.now() - started, 'ms; marker seen:', out.includes('vigyl-pty-ok')); process.exit(0); });
