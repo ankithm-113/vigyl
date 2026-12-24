@@ -626,6 +626,16 @@ describe('SAML sign-in through the dashboard', () => {
     assert.equal((await postAcs(s.port, b64(signedFor(s.port, second, { assertionId })), second.relayState)).status, 403);
   });
 
+  it('a sign-in request is single use: a second, different signed response to it is refused', async () => {
+    const s = await startServer();
+    const started = await startLogin(s.port);
+    const one = b64(signedFor(s.port, started, { assertionId: '_a' + randomBytes(16).toString('hex') }));
+    assert.equal((await postAcs(s.port, one, started.relayState)).status, 303);
+    // A fresh assertion id, so the replay cache cannot be what refuses it: only the used-up request can.
+    const other = b64(signedFor(s.port, started, { assertionId: '_a' + randomBytes(16).toString('hex'), email: 'mallory@example.com' }));
+    assert.equal((await postAcs(s.port, other, started.relayState)).status, 403);
+  });
+
   it('refuses an unknown request id, and one that answers a different pending request', async () => {
     const s = await startServer();
     const a = await startLogin(s.port);
