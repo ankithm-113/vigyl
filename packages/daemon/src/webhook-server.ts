@@ -100,17 +100,17 @@ export interface WebhookServerOptions {
    * own authentication; none is added unless its feature is enabled.
    */
   routes?: Readonly<Record<string, WebhookRoute>>;
+  /**
+   * Routes outside /webhook/<id> that read the request themselves (Month 14:
+   * /whatsapp/webhook, /email/inbound). Each verifies its own sender.
+   */
+  rawRoutes?: readonly RawWebhookRoute[];
 }
 
 /** What an extra route receives, and what it answers. */
 export interface WebhookRouteRequest {
   headers: http.IncomingHttpHeaders;
   body: Buffer;
-  /**
-   * Routes outside /webhook/<id> that read the request themselves (Month 14:
-   * /whatsapp/webhook, /email/inbound). Each verifies its own sender.
-   */
-  rawRoutes?: readonly RawWebhookRoute[];
 }
 
 /** A route that handles the whole request, method and body included. */
