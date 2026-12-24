@@ -219,3 +219,95 @@ jobs:
 
           as_user npm rebuild -g node-pty --allow-scripts=node-pty
           as_user vigyl doctor --pty
+
+  # Windows has its own job: npm's global layout differs (vigyl.cmd beside node_modules, no bin/ or lib/), and the
+  # steps run in PowerShell. node-pty ships a win32-x64 prebuild, so nothing is compiled. Paths are built with
+  # Join-Path so the file needs no backslashes.
+  windows:
+    name: windows-x64
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Use npm 11
+        run: |
+          npm install -g npm@^11.5.1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --version
+
+      - name: Machine
+        run: |
+          [System.Environment]::OSVersion.VersionString
+          node -p "process.platform + ' ' + process.arch + ' Node ' + process.versions.node"
+          Get-Command pwsh, cmd -ErrorAction SilentlyContinue | Format-Table Name, Source -AutoSize
+
+      - name: Install
+        run: |
+          npm ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem (Join-Path 'node_modules' 'node-pty' 'prebuilds') -Directory | Select-Object -ExpandProperty Name
+
+      - name: Build
+        run: |
+          npx turbo run build --filter=@vigylx/daemon --filter=@vigylx/cli --filter=@vigylx/slm --filter=@vigylx/mcp-servers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # One package at a time with each count printed: the runner can drop a file's output and still report 0
+      # failures, so the numbers are what to compare with a local run.
+      - name: Test
+        timeout-minutes: 15
+        run: |
+          $failed = 0
+          $summary = @('## Tests on windows-x64', '')
+          foreach ($pkg in 'daemon', 'cli', 'slm', 'mcp-servers') {
+            $log = "test-$pkg.log"
+            npm test -w "packages/$pkg" *> $log
+            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+            Write-Host "::group::@vigylx/$pkg"
+            Get-Content $log -Tail 60
+            Write-Host '::endgroup::'
+            $counts = (Select-String -Path $log -Pattern '^(# |ℹ )(tests|pass|fail) [0-9]+' | ForEach-Object { $_.Line -replace '^(# |ℹ )', '' }) -join ' '
+            $summary += "- @vigylx/${pkg}: $counts"
+            Write-Host "@vigylx/${pkg}: $counts"
+          }
+          $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          exit $failed
+
+      - name: Pack the four public packages
+        run: |
+          $packs = Join-Path $env:RUNNER_TEMP 'packs'
+          New-Item -ItemType Directory -Force -Path $packs | Out-Null
+          foreach ($pkg in 'daemon', 'slm', 'mcp-servers', 'cli') {
+            npm pack -w "packages/$pkg" --pack-destination $packs | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Get-ChildItem $packs | Format-Table Name, Length -AutoSize
+
+      # As a user does it: a fresh global prefix and a PATH with only that prefix, node and Windows itself.
+      - name: Global install, vigyl --version and the PTY self-test
+        run: |
+          $prefix = Join-Path $env:RUNNER_TEMP 'global'
+          New-Item -ItemType Directory -Force -Path $prefix | Out-Null
+          $nodeDir = Split-Path (Get-Command node).Source
+          $system32 = Join-Path $env:SystemRoot 'System32'
+          $env:NPM_CONFIG_PREFIX = $prefix
+          $env:Path = (@($prefix, $nodeDir, $system32, $env:SystemRoot, (Join-Path $system32 'WindowsPowerShell' 'v1.0'), (Split-Path (Get-Command pwsh).Source)) -join [System.IO.Path]::PathSeparator)
+          Set-Location $env:RUNNER_TEMP
+          $tgz = (Get-ChildItem (Join-Path $env:RUNNER_TEMP 'packs') -Filter '*.tgz').FullName
+          npm install -g @tgz 2>&1 | Tee-Object -FilePath install.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Select-String -Path install.log -Pattern 'install-scripts|allow-scripts' | ForEach-Object { $_.Line }
+          $expected = node -p "require(process.env.GITHUB_WORKSPACE + '/packages/cli/package.json').version"
+          $actual = vigyl --version
+          Write-Host "vigyl --version: $actual"
+          if ($actual -ne $expected) { Write-Host "::error::vigyl --version printed $actual, expected $expected"; exit 1 }
+          vigyl doctor --pty
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
