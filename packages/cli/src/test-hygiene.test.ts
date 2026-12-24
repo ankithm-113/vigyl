@@ -31,6 +31,8 @@ test('every file-mode assertion in a test skips on Windows', () => {
     const lines = readFileSync(file, 'utf8').split(String.fromCharCode(10));
     lines.forEach((line, index) => {
       if (!MODE.test(line)) return;
+      // A helper that returns the mode is not an assertion; its callers are.
+      if (line.trim().startsWith('return ')) return;
       if (GUARD.test(lines.slice(Math.max(0, index - 6), index + 1).join(' '))) return;
       let start = index;
       while (start > 0 && !TEST_START.test(' ' + lines[start])) start -= 1;

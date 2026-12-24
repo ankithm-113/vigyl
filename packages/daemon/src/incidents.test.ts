@@ -21,7 +21,7 @@ function store(): IncidentStore {
 }
 
 function mode(file: string): number {
-  if (process.platform !== 'win32') return fs.statSync(file).mode & 0o777;
+  return fs.statSync(file).mode & 0o777;
 }
 
 describe('the incident store', () => {
