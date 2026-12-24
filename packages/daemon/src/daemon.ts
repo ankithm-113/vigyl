@@ -132,7 +132,7 @@ import {
 import { GrantError, GrantStore, parseGrantCommand, type GrantCommand, type GrantRequest } from './grants';
 import { TeamManager } from './team';
 
-export const DAEMON_VERSION = '1.3.0';
+export const DAEMON_VERSION = '1.6.0';
 
 export type CommandStatus =
   | 'completed'

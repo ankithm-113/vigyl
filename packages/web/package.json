@@ -1,6 +1,6 @@
 {
   "name": "@vigylx/web",
-  "version": "1.3.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Vigyl landing page. A static Next.js site; never published to npm.",
   "license": "AGPL-3.0-only",

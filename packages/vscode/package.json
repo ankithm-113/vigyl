@@ -2,7 +2,7 @@
   "name": "vigyl-vscode",
   "displayName": "Vigyl",
   "description": "Your local Vigyl daemon in the sidebar: status, recent commands, approvals waiting for a person, and run a request. It never approves.",
-  "version": "1.3.0",
+  "version": "1.6.0",
   "private": true,
   "publisher": "vigylx",
   "license": "AGPL-3.0-only",

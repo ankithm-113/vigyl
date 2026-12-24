@@ -22,7 +22,7 @@ inputs:
   version:
     description: 'check: the exact @vigylx/cli version npx runs. Pinned; change it on purpose.'
     required: false
-    default: '1.3.0'
+    default: '1.6.0'
   doctor:
     description: 'check: which doctor checks. pty (Node and the terminal layer, no config), offline (everything but network checks), full.'
     required: false
