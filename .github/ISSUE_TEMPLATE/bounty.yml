@@ -1,0 +1,60 @@
+name: Bounty
+description: A paid task with a fixed price, paid when the pull request is merged. See CONTRIBUTING.md (Bounties).
+title: "[bounty] "
+labels: ["bounty"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Bounties follow the rules in CONTRIBUTING.md, section Bounties. The payout method is decided by the
+        maintainer when the pull request is merged; nothing is paid automatically.
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Tier
+      options:
+        - "$15: read-only MCP server (at most 5 tools), from the scaffold"
+        - "$30: MCP server with write tools, tests and docs"
+        - "$50: channel adapter"
+        - "$75: runbook pack (5 runbooks, tested)"
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Service or channel
+      description: What it integrates with, for example Loki or Mattermost.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Tools or runbooks
+      description: Each tool with its risk tag (read, write or destructive), or each runbook with what it checks.
+      placeholder: |
+        loki_query (read): run a LogQL query over a time range
+        loki_labels (read): list label names
+    validations:
+      required: true
+  - type: textarea
+    id: permissions
+    attributes:
+      label: Least-privilege scopes
+      description: The smallest token scopes or roles it needs. This goes on the docs page.
+    validations:
+      required: true
+  - type: checkboxes
+    id: requirements
+    attributes:
+      label: Requirements
+      options:
+        - label: Built from `vigyl mcp scaffold` (or `vigyl mcp generate`)
+          required: true
+        - label: Every tool has a risk tag
+          required: true
+        - label: Tests and a docs page with the scope list
+          required: true
+        - label: AGPL-compatible, and every commit has a DCO `Signed-off-by` line
+          required: true
+        - label: No telemetry and no secrets in logs or errors
+          required: true

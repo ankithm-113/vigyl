@@ -12,7 +12,7 @@ LICENSE_KEY_SECRET, SMTP_HOST, SMTP_USER, SMTP_PASS.
 Optional: SMTP_PORT, MAIL_FROM, PUBLIC_URL, DB_PATH, PORT, STRIPE_PRICE_PRO_ANNUAL,
 STRIPE_PRICE_TEAM_ANNUAL, STRIPE_PRICE_ENTERPRISE, STRIPE_PRICE_ENTERPRISE_ANNUAL,
 WEB_ORIGINS, ADMIN_KEY, GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, STRIPE_REFERRAL_COUPON,
-RELAY_SIGNING_KEY.
+RELAY_SIGNING_KEY, STRIPE_PRICE_MSP, PLUGIN_REGISTRY_PATH.
 
 Prices are never in this code. Every STRIPE_PRICE_* value is a Stripe price id
 (price_...); the amount, currency and interval shown on /pricing are read from
@@ -70,6 +70,38 @@ refused the same way rather than trimmed. The other tables are not touched. Late
 starts find 'enterprise' and do nothing. Back up the database file before the first
 start of this version all the same.
 
+## MSP mode
+
+`STRIPE_PRICE_MSP` (optional) is the monthly Stripe price of the `msp` plan: 10 client
+orgs per unit of quantity ($199 a month in Stripe, not in this code). Without it the plan
+is not offered and `POST /checkout` with plan "msp" returns 400. It must differ from every
+other `STRIPE_PRICE_*`. An msp licence stores its client org limit in `seats`.
+
+The MSP API is JSON under `/account/msp` and exists only with the customer portal
+(`GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`): a portal session whose verified emails
+include the msp licence's email is the only way in. Writes need `X-CSRF-Token`. Client org
+keys are derived from `LICENSE_KEY_SECRET` and the org id, stored as hashes only, and mailed
+to the msp licence's email; no response ever carries one. A client key validates through
+`/license/validate` with plan "team", its own seats and `org` + `branding`. The licences
+table is migrated once more at start-up to accept the msp plan (the same rebuild as for
+Enterprise below). See docs/MSP.md.
+
+## Paid plugins
+
+`PLUGIN_REGISTRY_PATH` (optional) is the path to `plugins/registry.json`. Its paid entries
+(`price_cents`, `stripe_price`, `author`, `author_payout_share`) are read once at start-up;
+an invalid file, or a plugin price id shared with another plugin or a plan, turns plugin
+sales off with a warning and nothing else. With paid plugins configured:
+
+- `POST /checkout/plugin` `{ plugin, key }` creates a one-time Checkout Session for the
+  entry's own price, metadata `plugin=<name>`; 403 for a key that is not valid, 409 when the
+  licence already has it, 404 when no paid plugin is configured.
+- The signed webhook records a paid session against the licence; `/license/validate` then
+  lists it in `plugins`.
+- `GET /admin/payouts` (same admin key and lockout as metrics) reports, per author and
+  currency, sales, gross and amount owed at each sale's recorded share. It moves no money:
+  payouts are manual. See docs/MARKETPLACE.md.
+
 ## Licence validation
 
 POST /license/validate with JSON { "key": "vgl_..." } returns:
@@ -77,7 +109,9 @@ POST /license/validate with JSON { "key": "vgl_..." } returns:
 - 200 { "valid": true, "plan": "pro" | "team" | "enterprise", "seats": number | null,
   "validUntil": ISO date, "teamId"?: string } for an active, unexpired key (teamId only
   when set). seats is null for Enterprise only (unlimited); PRO and TEAM always get an
-  integer of 1 or more, exactly as before;
+  integer of 1 or more, exactly as before. An msp licence answers as TEAM with 10 seats; an
+  MSP client org's key as TEAM with its own seats plus "org" and "branding". "plugins" (the
+  paid plugins bought on that licence) is present only when there is at least one;
 - 200 { "valid": false } for an unknown, revoked or expired key;
 - 400 { "valid": false } for a malformed key or body.
 
