@@ -8,7 +8,11 @@
  * Supervisor looking for the wrong thing and burns a retry.
  */
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as path from 'path';
+import { fileURLToPath } from 'url';
 import { logger } from './logger';
+import { SecurityLayer, isContained } from './security';
 import type { AgentStateReporter } from './agent-state';
 
 export const ERROR_TYPES = [
@@ -256,6 +260,12 @@ const RULES: readonly ClassificationRule[] = [
       /cannot read propert(?:y|ies) .+ of (?:undefined|null)/i,
       /\bNullPointerException\b/,
       /\bpanicked at\b/,
+      // Node's "formatPrice is not defined" and a call on something that is
+      // not callable: a typo or a missing import in the user's own code, so a
+      // patch can fix them. Both used to fall through to unknown, which carries
+      // no file, so self-heal had nothing to read (Month 5 Day 8).
+      /ReferenceError: /,
+      /TypeError: .+ is not a (?:function|constructor)/,
     ],
   },
   {
@@ -298,11 +308,28 @@ const LOCATION_PATTERNS: readonly RegExp[] = [
   /File "(.+?)", line (\d+)/,
   // Node stack frame: at Foo (/path/to/file.js:12:5)
   /\bat .*?\(([^()]+?):(\d+):(\d+)\)/,
+  // Node stack frame with no function name: at /path/to/file.js:12:5, and the
+  // ESM form at file:///path/to/file.mjs:12:5. Paths with spaces are fine here.
+  /^[ ]*at (?:async )?((?:[A-Za-z]:)?[^()]+?):([0-9]+):([0-9]+)(?![0-9])/,
   // Bare path with line:col, including Windows drive letters
   /(?:^|[\s(])((?:[A-Za-z]:)?[^\s:()]+\.[A-Za-z]\w*):(\d+):(\d+)/,
   // Bare path with line only
   /(?:^|[\s(])((?:[A-Za-z]:)?[^\s:()]+\.[A-Za-z]\w*):(\d+)(?![\d:])/,
+  // The header Node prints above the caret for an ES module: file:///x.mjs:2
+  /^[ ]*(file:[/][^ ()]+[.][A-Za-z0-9]+):([0-9]+)(?![0-9:])/,
 ];
+
+const BACKSLASH = String.fromCharCode(92);
+
+/** ESM stacks name files as file:// URLs; everything downstream wants a path. */
+function fromFileUrl(file: string): string | undefined {
+  if (!file.startsWith('file:')) return file;
+  try {
+    return fileURLToPath(file);
+  } catch {
+    return undefined;
+  }
+}
 
 function toPositiveInt(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
@@ -329,8 +356,10 @@ export function extractLocation(line: string): ExtractedLocation | undefined {
     const match = pattern.exec(line);
     if (match === null) continue;
 
-    const file = match[1];
-    if (file === undefined || file.trim() === '') continue;
+    const raw = match[1];
+    if (raw === undefined || raw.trim() === '') continue;
+    const file = fromFileUrl(raw.trim());
+    if (file === undefined) continue;
 
     const lineNumber = toPositiveInt(match[2]);
     const column = toPositiveInt(match[3]);
@@ -352,8 +381,23 @@ export function extractLocation(line: string): ExtractedLocation | undefined {
  * once('failure') listener to get at this, which only worked because
  * EventEmitter happens to dispatch synchronously.
  */
-export function classifyError(lines: readonly string[], exitCode: number): ErrorContext {
+export interface ClassifyOptions {
+  /**
+   * The workspace the command ran in. When given, a location is reported only
+   * for an existing file inside it (canonicalized, then the same isContained
+   * check SecurityLayer uses), and is reported workspace-relative with forward
+   * slashes. Without it, locations are reported as printed.
+   */
+  workspaceRoot?: string;
+}
+
+export function classifyError(
+  lines: readonly string[],
+  exitCode: number,
+  options: ClassifyOptions = {},
+): ErrorContext {
   const rawLines = [...lines];
+  const accept = locationFilter(options.workspaceRoot);
 
   for (const rule of RULES) {
     for (let index = rawLines.length - 1; index >= 0; index--) {
@@ -365,7 +409,7 @@ export function classifyError(lines: readonly string[], exitCode: number): Error
       const matched = rule.patterns.some((pattern) => pattern.test(line));
       if (!matched) continue;
 
-      const location = findLocation(rawLines, index);
+      const location = findLocation(rawLines, index, accept);
       return {
         type: rule.type,
         message: line.trim(),
@@ -397,17 +441,90 @@ export function classifyError(lines: readonly string[], exitCode: number): Error
  * Better to report no location and let the raw lines speak.
  */
 export function isLikelyUserFile(file: string): boolean {
-  if (file.startsWith('node:')) return false;
-  if (file.startsWith('internal/')) return false;
-  if (/[\/]node_modules[\/]/.test(file)) return false;
+  // Forward slashes first: the old character-class check had lost its
+  // backslash on save, so a Windows node_modules frame counted as user code.
+  const forward = file.split(BACKSLASH).join('/');
+  if (forward.startsWith('node:')) return false;
+  if (forward.startsWith('internal/')) return false;
+  if (forward.startsWith('node_modules/') || forward.includes('/node_modules/')) return false;
   return true;
 }
-/** Look for a location on the matched line first, then nearby, then anywhere. */
-function findLocation(lines: readonly string[], matchedIndex: number): ExtractedLocation | undefined {
+
+type LocationFilter = (location: ExtractedLocation) => ExtractedLocation | undefined;
+
+function locationFilter(workspaceRoot: string | undefined): LocationFilter {
+  if (workspaceRoot === undefined) {
+    return (location) => (isLikelyUserFile(location.file) ? location : undefined);
+  }
+  const root = new SecurityLayer(workspaceRoot).workspaceRoot;
+  return (location) => {
+    if (!isLikelyUserFile(location.file)) return undefined;
+    const file = location.file;
+    // Absolute on the other platform (a drive path on POSIX): path.resolve
+    // would treat it as a relative name inside the workspace.
+    if (!path.isAbsolute(file) && (path.win32.isAbsolute(file) || path.posix.isAbsolute(file))) {
+      return undefined;
+    }
+    let canonical: string;
+    try {
+      canonical = fs.realpathSync.native(path.resolve(root, file));
+      if (!fs.statSync(canonical).isFile()) return undefined;
+    } catch {
+      return undefined; // not on disk, so not something a patch can edit
+    }
+    if (!isContained(root, canonical)) return undefined;
+    return { ...location, file: path.relative(root, canonical).split(path.sep).join('/') };
+  };
+}
+
+const STACK_FRAME = /^[ ]*at /;
+
+/**
+ * A JS error followed by its stack: the first acceptable frame is where the
+ * error was raised in the user's code, so it wins over anything nearby. Then
+ * the "file:line" header Node prints above the source line and caret.
+ */
+function findInStack(
+  lines: readonly string[],
+  matchedIndex: number,
+  accept: LocationFilter,
+): ExtractedLocation | undefined {
+  for (let index = matchedIndex + 1; index < lines.length; index++) {
+    const line = lines[index];
+    if (line === undefined || !STACK_FRAME.test(line)) break;
+    const frame = extractLocation(line);
+    const accepted = frame === undefined ? undefined : accept(frame);
+    if (accepted !== undefined) return accepted;
+  }
+  for (let index = matchedIndex - 1; index >= Math.max(0, matchedIndex - 4); index--) {
+    const line = lines[index]?.trim();
+    if (line === undefined || line === '') continue;
+    const header = extractLocation(line);
+    if (header?.line === undefined || header.column !== undefined) continue;
+    if (!line.endsWith(':' + String(header.line))) continue;
+    const accepted = accept(header);
+    if (accepted !== undefined) return accepted;
+  }
+  return undefined;
+}
+
+/** Look for a location on the matched line first, then its stack, then nearby, then anywhere. */
+function findLocation(
+  lines: readonly string[],
+  matchedIndex: number,
+  accept: LocationFilter,
+): ExtractedLocation | undefined {
   const matchedLine = lines[matchedIndex];
   if (matchedLine !== undefined) {
     const onMatch = extractLocation(matchedLine);
-    if (onMatch !== undefined && isLikelyUserFile(onMatch.file)) return onMatch;
+    const accepted = onMatch === undefined ? undefined : accept(onMatch);
+    if (accepted !== undefined) return accepted;
+  }
+
+  const next = lines[matchedIndex + 1];
+  if (next !== undefined && STACK_FRAME.test(next)) {
+    const inStack = findInStack(lines, matchedIndex, accept);
+    if (inStack !== undefined) return inStack;
   }
 
   for (let offset = 1; offset <= 3; offset++) {
@@ -416,7 +533,8 @@ function findLocation(lines: readonly string[], matchedIndex: number): Extracted
       const line = lines[index];
       if (line === undefined) continue;
       const nearby = extractLocation(line);
-      if (nearby !== undefined && isLikelyUserFile(nearby.file)) return nearby;
+      const accepted = nearby === undefined ? undefined : accept(nearby);
+      if (accepted !== undefined) return accepted;
     }
   }
 
@@ -424,7 +542,8 @@ function findLocation(lines: readonly string[], matchedIndex: number): Extracted
     const line = lines[index];
     if (line === undefined) continue;
     const anywhere = extractLocation(line);
-    if (anywhere !== undefined && isLikelyUserFile(anywhere.file)) return anywhere;
+    const accepted = anywhere === undefined ? undefined : accept(anywhere);
+    if (accepted !== undefined) return accepted;
   }
   return undefined;
 }
@@ -512,22 +631,26 @@ export class Monitor extends EventEmitter {
    * Classify the current buffer without emitting anything or resetting.
    * This is what the self-healing loop should call.
    */
-  classify(exitCode: number, contextLines: number = DEFAULT_CONTEXT_LINES): ErrorContext {
-    if (!this.agentState) return this.classifyImpl(exitCode, contextLines);
+  classify(
+    exitCode: number,
+    contextLines: number = DEFAULT_CONTEXT_LINES,
+    options: ClassifyOptions = {},
+  ): ErrorContext {
+    if (!this.agentState) return this.classifyImpl(exitCode, contextLines, options);
     // Classifying takes over from watching (the run is over): begin it first,
     // then end watching, so the screen goes watching -> classifying -> idle.
     const classifying = this.agentState.begin('monitor', 'classifying');
     this.release();
     try {
-      return this.classifyImpl(exitCode, contextLines);
+      return this.classifyImpl(exitCode, contextLines, options);
     } finally {
       classifying();
     }
   }
 
-  private classifyImpl(exitCode: number, contextLines: number): ErrorContext {
+  private classifyImpl(exitCode: number, contextLines: number, options: ClassifyOptions): ErrorContext {
     const window = this.buffer.slice(-Math.max(1, contextLines));
-    return classifyError(window, exitCode);
+    return classifyError(window, exitCode, options);
   }
 
   /**

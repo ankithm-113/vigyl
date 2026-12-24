@@ -216,7 +216,66 @@ describe('sandbox enforcement on patch targets', () => {
     await makeLoop(executor, supervisor).runWithHealing('npm run build', noop);
 
     assert.equal(supervisor.calls, 1);
-    assert.match(supervisor.lastCodeContext, /outside the workspace/);
+    // The monitor no longer reports a location outside the workspace at all;
+    // readForContext still refuses one if it ever got through.
+    assert.match(supervisor.lastCodeContext, /No file context available/);
+    assert.ok(!supervisor.lastCodeContext.includes('ORIGINAL-KEYS'));
+  });
+});
+
+describe('a Node ReferenceError reaches the patch step', () => {
+  function referenceError(cartPath: string): string {
+    return [
+      cartPath + ':5',
+      '  return formatPrice(sum);',
+      '  ^',
+      '',
+      'ReferenceError: formatPrice is not defined',
+      '    at total (' + cartPath + ':5:3)',
+      '    at Object.<anonymous> (' + path.join(workspace, 'app.js') + ':2:23)',
+      '    at Module._compile (node:internal/modules/cjs/loader:1781:14)',
+      '',
+      'Node.js v22.24.0',
+      '',
+    ].join(NL);
+  }
+
+  it('shows the model the throwing file and line, and applies its patch', async () => {
+    const cart = path.join(workspace, 'lib', 'cart.js');
+    fs.mkdirSync(path.dirname(cart), { recursive: true });
+    fs.writeFileSync(cart, 'function total(items) {' + NL + '  let sum = 0;' + NL + '  return formatPrice(sum);' + NL + '}' + NL);
+    fs.writeFileSync(path.join(workspace, 'app.js'), "require('./lib/cart');" + NL);
+
+    const executor = new FakeExecutor();
+    executor.enqueue(1, referenceError(cart));
+    executor.enqueue(0, 'Total: 5' + NL);
+    const supervisor = new FakeSupervisor([
+      { filePath: 'lib/cart.js', contents: 'fixed', explanation: 'Return the number.' },
+    ]);
+
+    const result = await makeLoop(executor, supervisor).runWithHealing('node app.js', noop);
+
+    assert.equal(supervisor.calls, 1);
+    assert.match(
+      supervisor.lastCodeContext,
+      /File: lib[/]cart[.]js [(]where the error was detected, error reported on line 5[)]/,
+    );
+    assert.ok(supervisor.lastCodeContext.includes('return formatPrice(sum);'));
+    assert.equal(result.success, true);
+    assert.equal(result.patches.length, 1);
+    assert.equal(result.patches[0]?.resolvedPath, fs.realpathSync.native(cart));
+    assert.equal(fs.readFileSync(cart, 'utf-8'), 'fixed' + NL);
+  });
+
+  it('does not point the model at a frame outside the workspace', async () => {
+    const executor = new FakeExecutor();
+    executor.enqueue(1, referenceError(outsideFile));
+    const supervisor = new FakeSupervisor([undefined]);
+
+    const result = await makeLoop(executor, supervisor).runWithHealing('node app.js', noop);
+
+    assert.equal(result.errorType, 'runtime_error');
+    assert.match(supervisor.lastCodeContext, /No file context available/);
     assert.ok(!supervisor.lastCodeContext.includes('ORIGINAL-KEYS'));
   });
 });
