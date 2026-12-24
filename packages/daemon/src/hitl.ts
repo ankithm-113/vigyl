@@ -65,6 +65,32 @@ export interface ApprovalDelegate {
 export type ApproverCheck = (claimer: ApprovalOwner | undefined) => boolean;
 
 /**
+ * Part 2 feature 93: an approval that needs two different people
+ * (two-person.ts decides which ones). Set at create time and never removed,
+ * so claim() can only finish it through the two-person path.
+ */
+export interface TwoPersonRequirement {
+  /** The two-person rule that matched, for the record. */
+  ruleId: string;
+  /** Each approver must pass this as well (a role); throwing counts as no. */
+  approverCheck?: ApproverCheck;
+  /** The whole approval expires this long after the request. */
+  timeoutMs: number;
+}
+
+/** One of the two yeses: who and when. */
+export interface ApprovalVote {
+  by: ApprovalOwner;
+  at: number;
+}
+
+export interface TwoPersonState {
+  requirement: TwoPersonRequirement;
+  /** Set by the first approval; the second must be someone else. */
+  first?: ApprovalVote;
+}
+
+/**
  * What is waiting for a yes.
  *
  * Generic because Month 2 added a second thing that needs approval: an MCP
@@ -83,13 +109,33 @@ export interface PendingApproval<TSubject = ParsedCommand> {
   delegates?: readonly ApprovalDelegate[];
   /** Month 15: when set, only a claimer who passes it may approve (see ApproverCheck). */
   approvers?: ApproverCheck;
+  /** Feature 93: two different approvers are needed (see claimTwoPerson). */
+  twoPerson?: TwoPersonState;
 }
 
-export type ClaimFailure = 'unknown' | 'expired' | 'wrong_owner';
+/**
+ * 'partial': a two-person approval took its first yes and is still pending.
+ * 'requester': the requester tried to approve a two-person approval.
+ * 'same_approver': the first approver tried to give the second yes too.
+ * Every caller that does not know these treats them as "not claimed".
+ */
+export type ClaimFailure = 'unknown' | 'expired' | 'wrong_owner' | 'partial' | 'requester' | 'same_approver';
 
 export type ClaimResult<TSubject = ParsedCommand> =
-  | { ok: true; approval: PendingApproval<TSubject> }
-  | { ok: false; failure: ClaimFailure };
+  | { ok: true; approval: PendingApproval<TSubject>; votes?: readonly ApprovalVote[] }
+  | { ok: false; failure: ClaimFailure; first?: ApprovalVote };
+
+function sameOwner(a: ApprovalOwner, b: ApprovalOwner): boolean {
+  return String(a) === String(b);
+}
+
+function passes(check: ApproverCheck, claimer: ApprovalOwner | undefined): boolean {
+  try {
+    return check(claimer) === true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Decide whether a command needs a human, and say why.
@@ -143,6 +189,7 @@ export class ApprovalStore<TSubject = ParsedCommand> {
     owner?: ApprovalOwner,
     delegates: readonly ApprovalDelegate[] = [],
     approvers?: ApproverCheck,
+    twoPerson?: TwoPersonRequirement,
   ): PendingApproval<TSubject> {
     this.expire();
 
@@ -155,10 +202,12 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       subject,
       reasons,
       requestedAt: now,
-      expiresAt: now + this.timeoutMs,
+      // Two people need longer than one; their own window replaces the store's.
+      expiresAt: now + (twoPerson === undefined ? this.timeoutMs : Math.max(0, twoPerson.timeoutMs)),
       ...(owner === undefined ? {} : { owner }),
       ...(others.length === 0 ? {} : { delegates: others.map((d) => ({ ...d })) }),
       ...(approvers === undefined ? {} : { approvers }),
+      ...(twoPerson === undefined ? {} : { twoPerson: { requirement: { ...twoPerson } } }),
     };
 
     this.pending.set(approval.id, approval);
@@ -202,6 +251,9 @@ export class ApprovalStore<TSubject = ParsedCommand> {
 
     this.expire();
 
+    // Feature 93: never the single-approver rule below for these.
+    if (approval.twoPerson !== undefined) return this.claimTwoPerson(approval, approval.twoPerson, owner);
+
     const who = this.whoMayAct(approval, owner);
     if (who === 'nobody') {
       logger.warn('Approval claimed by a different owner', {
@@ -221,6 +273,60 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       ...(who === 'delegate' ? { by: 'delegate', delegate: owner } : {}),
     });
     return { ok: true, approval };
+  }
+
+  /**
+   * One yes towards a two-person approval (feature 93). The approver must be
+   * a named person, never the requester, never an API key (claim() refused
+   * that already), and allowed to act: the rule's approverCheck when it has
+   * one (that replaces the delegate rule, as a policy's approvers do), else
+   * a delegate of the request; a policy's own approvers check always applies.
+   * The first yes is recorded and the approval stays pending; the second,
+   * from someone else, consumes it. A refused yes leaves it untouched.
+   */
+  private claimTwoPerson(
+    approval: PendingApproval<TSubject>,
+    state: TwoPersonState,
+    owner: ApprovalOwner | undefined,
+  ): ClaimResult<TSubject> {
+    const id = approval.id;
+    const first = state.first === undefined ? undefined : { ...state.first };
+    const refuse = (failure: ClaimFailure): ClaimResult<TSubject> => {
+      logger.warn('Two-person approval refused', { approvalId: id, failure, got: owner });
+      return first === undefined ? { ok: false, failure } : { ok: false, failure, first };
+    };
+    if (owner === undefined) return refuse('wrong_owner');
+    if (approval.owner !== undefined && sameOwner(owner, approval.owner)) return refuse('requester');
+    if (!this.mayGiveTwoPersonYes(approval, state, owner)) return refuse('wrong_owner');
+    const vote: ApprovalVote = { by: owner, at: Date.now() };
+    // A first approver who has lost the right to act since (removed from the
+    // team, role lowered) no longer counts: this yes becomes the first one.
+    if (state.first !== undefined && !sameOwner(state.first.by, owner) && !this.mayGiveTwoPersonYes(approval, state, state.first.by)) {
+      logger.warn('Two-person approval: the first approver may no longer act; their yes is dropped', { approvalId: id, first: state.first.by });
+      state.first = undefined;
+    }
+    if (state.first === undefined) {
+      state.first = vote;
+      logger.info('Two-person approval: first yes recorded', { approvalId: id, by: owner, rule: state.requirement.ruleId });
+      return { ok: false, failure: 'partial', first: { ...vote } };
+    }
+    if (sameOwner(state.first.by, owner)) return refuse('same_approver');
+    this.pending.delete(id);
+    logger.info('Approval granted by two people', {
+      approvalId: id,
+      command: this.describe(approval.subject),
+      first: state.first.by,
+      second: owner,
+    });
+    return { ok: true, approval, votes: [{ ...state.first }, vote] };
+  }
+
+  private mayGiveTwoPersonYes(approval: PendingApproval<TSubject>, state: TwoPersonState, owner: ApprovalOwner): boolean {
+    if (approval.approvers !== undefined && !passes(approval.approvers, owner)) return false;
+    const check = state.requirement.approverCheck;
+    if (check !== undefined) return passes(check, owner);
+    if (approval.approvers !== undefined) return true;
+    return this.whoMayActUnrestricted(approval, owner) !== 'nobody';
   }
 
   /** Discard without running. Returns false if it was not the caller's to deny. */
@@ -277,6 +383,12 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       if (allowed) return 'delegate';
     }
     return 'nobody';
+  }
+
+  /** Everything still pending, oldest first, without consuming (for a shift handover). */
+  list(): PendingApproval<TSubject>[] {
+    this.expire();
+    return [...this.pending.values()].sort((a, b) => a.requestedAt - b.requestedAt);
   }
 
   /** Look without consuming. */

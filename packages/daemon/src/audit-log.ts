@@ -75,6 +75,8 @@ export const AUDIT_EVENT_TYPES = [
   'memory_changed',
   'second_opinion',
   'policy_suggestion',
+  // Part 2 feature 91: a shift handover; detail.step is drafted, edited, send_requested, sent or send_refused.
+  'handover',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

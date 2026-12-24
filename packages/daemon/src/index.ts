@@ -1423,3 +1423,21 @@ export {
 } from './ports';
 export { buildServiceGraph, discoverServiceGraph, renderAsciiMap, renderSvgMap, type MapEdge, type MapNode, type ServiceGraph } from './service-map';
 export { HealthHistory, forecastAll, formatForecasts, linearRegression, type Forecast } from './forecast';
+
+// Part 2 (91-96): team and incident process.
+export { TwoPersonConfigSchema, matchTwoPerson, type TwoPersonConfig, type TwoPersonRule } from './two-person';
+export {
+  SloConfigSchema,
+  evaluateSlos,
+  formatSloReport,
+  formatSloStatus,
+  loadSlos,
+  readSloStatusCache,
+  type SloConfig,
+  type SloStatus,
+} from './slo';
+export { formatScorecard, formatTrends, readFollowUps, scorecard, scorecardsFrom, teamTrends, type Scorecard, type TeamTrends } from './scorecards';
+export { WarRoomService, formatWarRoom, type WarRoomView } from './warroom';
+export { HandoverService, renderHandover, type HandoverRecord } from './handover';
+export { estimateImpact, formatImpact, type ImpactEstimate } from './impact';
+export { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';

@@ -647,6 +647,39 @@ holds one value, `minutes_per_heal`: with it above 0, `vigyl analytics` and the
 Team usage page show an "estimated time saved" line labelled as that
 assumption; see [ANALYTICS.md](ANALYTICS.md).
 
+## Team and incident process
+
+Four optional blocks (part 2, features 91-96), all read with defaults:
+
+```json
+{
+  "two_person": {
+    "timeout_minutes": 15,
+    "environment": "production",
+    "rules": [{ "id": "prod-deletes", "commands": ["*kubectl delete*"], "approver_role": "admin" }]
+  },
+  "handover": { "enabled": true, "polish": false, "check_seconds": 60 },
+  "impact": {
+    "source": "prometheus",
+    "error_rate_query": "...",
+    "error_rate_unit": "fraction",
+    "traffic_query": "...",
+    "step_seconds": 60
+  },
+  "slo": { "low_budget_percent": 25, "block_when_exhausted": false, "sample_seconds": 60 }
+}
+```
+
+| Block | Default | See |
+|---|---|---|
+| `two_person` | no rules: every approval has one approver | [TWO-PERSON.md](TWO-PERSON.md) |
+| `handover` | drafts on every shift end; no model polish | [HANDOVER.md](HANDOVER.md) |
+| `impact` | none: `/impact` answers "not enough data" | [IMPACT.md](IMPACT.md) |
+| `slo` | 25% low line, never blocks | [SLO.md](SLO.md); the SLOs themselves are in `.vigyl/slos.json` |
+
+War rooms ([WAR-ROOM.md](WAR-ROOM.md)) and scorecards ([SCORECARDS.md](SCORECARDS.md))
+need no configuration.
+
 ## Environment variables
 
 | Variable | Overrides |

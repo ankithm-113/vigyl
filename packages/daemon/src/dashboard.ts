@@ -55,6 +55,7 @@ import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
 import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard-workflows';
 import { RecordingsController, type DashboardRecordingsSource } from './dashboard-recordings';
 import { HEALTH_MAP_PATH, HEALTH_PATH, renderHealthBody, type DashboardHealthSource } from './dashboard-health';
+import { WARROOM_PATH, renderWarRoomBody, warRoomRefreshHead, type WarRoomView } from './warroom';
 import {
   TEAM_USAGE_PATH,
   TEAM_USAGE_SCAN_LIMIT,
@@ -145,6 +146,8 @@ export interface DashboardOptions {
   recordings?: DashboardRecordingsSource;
   /** Part 2: the /health page (snapshot, service map, uptime, forecasts). Without it /health answers 404. */
   health?: DashboardHealthSource;
+  /** Part 2: the open war rooms, read on each request (warroom.ts). Without it /warroom answers 404. */
+  warRooms?: { views(): WarRoomView[] };
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -254,6 +257,7 @@ export function renderHistoryPage(
   workflowsLink = false,
   recordingsLink = false,
   healthLink = false,
+  warRoomsLink = false,
 ): string {
   const devices = source.devices?.() ?? [];
   const rows = visibleCommands(source, scope)
@@ -289,6 +293,7 @@ export function renderHistoryPage(
     workflowsLink ? '<p><a href="/workflows">Workflows &rarr;</a></p>' : '',
     recordingsLink ? '<p><a href="/recordings">Recordings &rarr;</a></p>' : '',
     healthLink ? '<p><a href="' + HEALTH_PATH + '">Server health &rarr;</a></p>' : '',
+    warRoomsLink ? '<p><a href="' + WARROOM_PATH + '">War rooms &rarr;</a></p>' : '',
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
@@ -885,7 +890,7 @@ export class DashboardServer {
         this.send(
           res,
           200,
-          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined, this.options.health !== undefined && session.email === undefined),
+          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined, this.options.health !== undefined && session.email === undefined, this.options.warRooms !== undefined),
           {},
           pageHeaders,
         );
@@ -905,6 +910,11 @@ export class DashboardServer {
           })(),
           res,
         );
+        return;
+      }
+      if (url.pathname === WARROOM_PATH && this.options.warRooms !== undefined) {
+        const body = (scope === undefined ? '' : signedInBar(scope.viewer)) + renderWarRoomBody(this.options.warRooms.views());
+        this.send(res, 200, page('Vigyl war rooms', body, warRoomRefreshHead()), {}, pageHeaders);
         return;
       }
       if (url.pathname === TEAM_USAGE_PATH && this.options.teamUsage !== undefined) {

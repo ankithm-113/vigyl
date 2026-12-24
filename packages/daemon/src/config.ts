@@ -21,6 +21,9 @@ import { BuiltinHealthConfigSchema } from './builtin-health-config';
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { DataMaskConfigSchema } from './data-mask';
 import { vaultRefError } from './vault-refs';
+import { TwoPersonConfigSchema } from './two-person';
+import { SloConfigSchema } from './slo';
+import { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
 
 /**
  * Load .env into process.env.
@@ -1449,6 +1452,12 @@ export const VigylConfigSchema = z
     builtin_health: BuiltinHealthConfigSchema.optional(),
     /** Part 2 feature 84: masking personal data in tool results, alerts and prompts (on by default). */
     data_mask: DataMaskConfigSchema.optional(),
+
+    /** Part 2 (91-96): optional, read with defaults. */
+    two_person: TwoPersonConfigSchema.optional(),
+    handover: HandoverConfigSchema.optional(),
+    impact: ImpactConfigSchema.optional(),
+    slo: SloConfigSchema.optional(),
 
     daemon: z
       .object({
