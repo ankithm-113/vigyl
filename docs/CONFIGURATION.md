@@ -221,6 +221,47 @@ Short spikes are kept out of the window, so they do not widen the spread they
 are judged by; a new level that lasts 10 readings is learned. Anomaly alerts go
 where health alerts go: the chats that sent `/monitor on`.
 
+## Investigation
+
+`/investigate` and `vigyl investigate` ([INVESTIGATE.md](INVESTIGATE.md)) are on
+by default. They only ever run read tools and the fixed list of read commands;
+these settings bound how much and how long:
+
+```json
+"investigate": {
+  "enabled": true,
+  "max_hypotheses": 5,
+  "max_checks_per_hypothesis": 3,
+  "max_parallel_checks": 4,
+  "check_timeout_seconds": 20,
+  "total_timeout_seconds": 120,
+  "window_minutes": 30,
+  "analyze_logs": true,
+  "change_sources": [
+    { "tool": "vercel_deployments", "args": { "projectId": "prj_..." } },
+    { "tool": "argocd_app_history", "args": { "name": "web" } },
+    { "tool": "recent_commits", "kind": "commit" }
+  ]
+}
+```
+
+| Field | Default | Range | Meaning |
+|---|---|---|---|
+| `enabled` | `true` | | `false` refuses every investigation |
+| `max_hypotheses` | 5 | 1-5 | causes the model may propose |
+| `max_checks_per_hypothesis` | 3 | 1-5 | checks per cause |
+| `max_parallel_checks` | 4 | 1-4 | checks running at once |
+| `check_timeout_seconds` | 20 | 2-120 | one check, and one change source |
+| `total_timeout_seconds` | 120 | 10-600 | all checks together; later ones are skipped |
+| `window_minutes` | 30 | 5-1440 | how far before the incident changes and alerts are looked for |
+| `analyze_logs` | `true` | | with `--service`, run the log analyzer on it (one more model call) |
+| `change_sources` | `[]` | up to 20 | deploy and commit list calls; empty means GitHub `recent_commits` only |
+
+Each `change_sources` entry is a tool, its arguments, and optionally `kind`
+(`deploy`, `commit`, `config` or `scale`; tools with "commit" in the name
+default to `commit`, the rest to `deploy`). A source naming a tool that is not
+read-only is refused when it would run, and the refusal is in the audit log.
+
 ## Audit log
 
 Always on. See [AUDIT.md](AUDIT.md) for what is recorded, the entry format,

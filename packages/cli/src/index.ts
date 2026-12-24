@@ -125,6 +125,17 @@ program
   });
 
 program
+  .command('investigate <title>')
+  .usage('"<incident title>" [--service <name>] [--json]')
+  .description('Find likely root causes of an incident with read-only checks (nothing is changed)')
+  .option('--service <name>', 'the systemd unit or pm2 process involved')
+  .option('--json', 'print the result as JSON')
+  .action(async (title: string, options: { service?: string; json?: boolean }) => {
+    const { investigateCommand } = await import('./commands/investigate');
+    finish(await investigateCommand(title, options));
+  });
+
+program
   .command('dashboard')
   .description('Print the login link for the local dashboard and terminal (127.0.0.1 only)')
   .option('--open', 'also open the link in the default browser')
