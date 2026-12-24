@@ -826,6 +826,56 @@ policyCommand
     finish(policyTest(command, flags));
   });
 
+// `vigyl release-notes` and `vigyl freeze ...` (part 2, features 86 and 88).
+program
+  .command('release-notes')
+  .description('Release notes in markdown from the commits and merged pull requests in a range')
+  .argument('<range>', 'from..to, for example v1.2.0..v1.3.0 (tags, branches or commits)')
+  .option('--github <owner/repo>', 'read pull request titles and labels from GitHub (GITHUB_TOKEN if set)')
+  .option('--gitlab <group/project>', 'read merge request titles and labels from GitLab (GITLAB_TOKEN, GITLAB_URL)')
+  .option('--polish', 'let the configured model reword the entries (marked as a draft; facts stay from git)')
+  .option('--out <file>', 'write the markdown to a file instead of stdout')
+  .option('--dir <path>', 'the git repository (default: the current directory)')
+  .action(async (range: string, flags: { github?: string; gitlab?: string; polish?: boolean; out?: string; dir?: string }) => {
+    const { releaseNotes } = await import('./commands/dev-workflow');
+    finish(await releaseNotes(range, flags));
+  });
+
+const freezeCommand = program
+  .command('freeze')
+  .description('Deploy freeze windows in .vigyl/freezes.json: deploys inside one are refused without an admin-approved override');
+
+freezeCommand
+  .command('list')
+  .description('List the freezes and say whether one is on now')
+  .action(async () => {
+    const { freezeList } = await import('./commands/dev-workflow');
+    finish(freezeList());
+  });
+
+freezeCommand
+  .command('add')
+  .description('Add a one-time (--start/--end) or weekly (--weekly-from/--weekly-to) freeze')
+  .requiredOption('--reason <text>', 'why: shown when a deploy is refused')
+  .option('--tz <zone>', 'IANA time zone of the times (default UTC)')
+  .option('--start <local>', 'one-time start, YYYY-MM-DDTHH:MM in --tz')
+  .option('--end <local>', 'one-time end, YYYY-MM-DDTHH:MM in --tz')
+  .option('--weekly-from <day time>', 'weekly start, for example "Fri 16:00"')
+  .option('--weekly-to <day time>', 'weekly end, for example "Mon 08:00"')
+  .action(async (flags: { reason?: string; tz?: string; start?: string; end?: string; weeklyFrom?: string; weeklyTo?: string }) => {
+    const { freezeAdd } = await import('./commands/dev-workflow');
+    finish(freezeAdd(flags));
+  });
+
+freezeCommand
+  .command('remove')
+  .description('Remove a freeze by its id (fz_...)')
+  .argument('<id>', 'the freeze id from vigyl freeze list')
+  .action(async (id: string) => {
+    const { freezeRemove } = await import('./commands/dev-workflow');
+    finish(freezeRemove(id));
+  });
+
 // `vigyl compliance export` (Month 15): evidence for SOC 2 / ISO 27001 reviews.
 program
   .command('compliance')
