@@ -550,6 +550,26 @@ describe('workspace-scoped locations', () => {
     }
   });
 
+  it('skips a frame that names a directory inside the workspace, for the next real file', () => {
+    const { base, ws } = makeTree();
+    try {
+      // lib/ exists as a directory; only lib/cart.js is a file to patch.
+      const result = classifyError(
+        [
+          'ReferenceError: formatPrice is not defined',
+          '    at weird (' + path.join(ws, 'lib') + ':1:1)',
+          '    at total (' + path.join(ws, 'lib', 'cart.js') + ':5:3)',
+        ],
+        1,
+        { workspaceRoot: ws },
+      );
+      assert.equal(result.file, 'lib/cart.js');
+      assert.equal(result.line, 5);
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it('reports no location when every candidate is outside the workspace', () => {
     const { base, ws, outside } = makeTree();
     try {
