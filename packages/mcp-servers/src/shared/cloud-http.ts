@@ -119,7 +119,8 @@ export function errorStrings(body: unknown): string[] {
   };
   if (!body || typeof body !== 'object') return out;
   const o = body as Record<string, unknown>;
-  for (const key of ['errors', 'error', 'message', 'detail']) if (key in o) add(o[key]);
+  // Jira puts its sentences in errorMessages, next to a per-field errors object.
+  for (const key of ['errorMessages', 'errors', 'error', 'message', 'detail']) if (key in o) add(o[key]);
   return out;
 }
 
