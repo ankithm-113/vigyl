@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** incident.io MCP server: open incidents, one incident, severities and statuses, plus approved declare and status change. */
+import { SERVER_VERSION } from '../shared/version';
 import { randomUUID } from 'node:crypto';
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
@@ -12,7 +13,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-incidentio';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export const INCIDENTIO_BASE = 'https://api.incident.io';
 export const MAX_INCIDENTS = 50;

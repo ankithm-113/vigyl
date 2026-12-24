@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** ServiceNow MCP server: incidents by encoded query and one incident with its last notes, plus approved create, work note and resolve. */
+import { SERVER_VERSION } from '../shared/version';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -11,7 +12,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-servicenow';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export const MAX_INCIDENTS = 50;
 export const MAX_QUERY = 500;

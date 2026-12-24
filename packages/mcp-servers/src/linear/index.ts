@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Linear MCP server: issue search and issues with their last comments, plus approved create, comment and state change. */
+import { SERVER_VERSION } from '../shared/version';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -10,7 +11,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-linear';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export const LINEAR_BASE = 'https://api.linear.app';
 export const GRAPHQL_PATH = '/graphql';

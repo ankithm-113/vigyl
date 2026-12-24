@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Opsgenie MCP server: open alerts, one alert and who is on call, plus approved acknowledge, note and close. */
+import { SERVER_VERSION } from '../shared/version';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -10,7 +11,7 @@ import type { Risk } from '../shared/risk';
 import { dataResult } from '../shared/untrusted';
 
 const SERVER_NAME = 'vigyl-opsgenie';
-const VERSION = '1.0.0';
+const VERSION = SERVER_VERSION;
 
 export const OPSGENIE_HOSTS: Readonly<Record<string, string>> = Object.freeze({
   us: 'https://api.opsgenie.com',
