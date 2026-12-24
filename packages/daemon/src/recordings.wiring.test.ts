@@ -38,6 +38,9 @@ const PARSE = {
 };
 
 /** Answers the model's calls in order: first the parse, then patches. */
+// Feature 63 rates each parse and patch with a second call, which takes the next answer.
+const RATED = { confidence: 0.9, why: 'test rating' };
+
 function scripted(answers: unknown[]): Supervisor {
   const provider: LlmProvider = {
     name: 'anthropic',
@@ -96,7 +99,7 @@ function store(): RecordingStore {
 describe('recordings in the daemon', () => {
   it('records each attempt under the owner and returns the last recording id', async () => {
     const fix = { canFix: true, filePath: 'fail.js', contents: 'console.log("fixed");', explanation: 'stop throwing' };
-    const daemon = new VigylDaemon(withRecordings(makeConfig(), true), { supervisor: scripted([PARSE, fix]), stateDir: path.join(workspace, '.vigyl') });
+    const daemon = new VigylDaemon(withRecordings(makeConfig(), true), { supervisor: scripted([PARSE, RATED, fix, RATED]), stateDir: path.join(workspace, '.vigyl') });
     await daemon.start();
     let result;
     try {
