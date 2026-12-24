@@ -11,6 +11,7 @@ import { useConnectionStore } from '../stores/connectionStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 import { paywallVisible, usePaywallStore } from '../stores/paywallStore';
 import { PaywallScreen } from './PaywallScreen';
+import { AlertBanner } from '../components/AlertBanner';
 
 /** Each returns false when the action was refused (nothing was sent). */
 export interface HomeActions {
@@ -59,6 +60,8 @@ export function HomeScreen({ actions }: { actions: HomeActions }) {
         </View>
         <StatusBadge status={status} />
       </View>
+
+      <AlertBanner />
 
       {status === 'unauthorized' && (
         <Text style={styles.unauthorized}>

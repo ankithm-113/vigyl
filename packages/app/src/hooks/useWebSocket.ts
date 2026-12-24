@@ -13,6 +13,7 @@ import type { ServerInfoActions } from '../lib/serverInfo';
 import type { TeamActions } from '../lib/teamProtocol';
 import type { BillingActions } from '../lib/billing';
 import { usePaywallStore } from '../stores/paywallStore';
+import { useAlertStore } from '../stores/alertStore';
 
 export function createAppController(): ConnectionController {
   return createConnectionController({
@@ -20,6 +21,7 @@ export function createAppController(): ConnectionController {
     commands: useCommandStore,
     connection: useConnectionStore,
     paywall: usePaywallStore,
+    alerts: useAlertStore,
     createClient: (workspace, getCredentials) =>
       new VIGYLWSClient(workspace, { getCredentials, randomBytes: secureRandomBytes }),
     // Fire and forget: the notifier catches its own errors and dedupes by key.

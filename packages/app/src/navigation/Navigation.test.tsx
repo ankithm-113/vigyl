@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useCommandStore } from '../stores/commandStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
+import { useAlertStore } from '../stores/alertStore';
 import { Navigation } from './index';
 
 jest.mock('expo-haptics', () => ({
@@ -141,4 +142,19 @@ test('HISTORY lists command text and status newest first', async () => {
   expect(screen.getAllByText(/command$/).map(node => node.props.children)).toEqual(['second command', 'first command']);
   expect(screen.getByLabelText('Error')).toHaveTextContent('✗');
   expect(screen.getByLabelText('Success')).toHaveTextContent('✓');
+});
+
+test('AGENTS opens the Alerts list, and an error alert shows its banner on CMD', async () => {
+  selectOffice();
+  useAlertStore.setState(useAlertStore.getInitialState());
+  useAlertStore.getState().setWorkspace(office.id);
+  await render(<Navigation actions={actions} />);
+  await act(async () => {
+    useAlertStore.getState().add(office.id, { id: 'a1', source: 'log', level: 'error', title: 'Log errors: api', text: 'ERROR boom', at: '2026-12-24T10:00:00.000Z' });
+  });
+  expect(screen.getByTestId('alert-banner')).toBeTruthy();
+  await fireEvent.press(screen.getByTestId('tab-agents'));
+  await fireEvent.press(await screen.findByRole('button', { name: 'Open alerts, 1 recent' }));
+  expect(await screen.findByTestId('alert-row-a1')).toBeTruthy();
+  expect(screen.getByText('ERROR boom')).toBeTruthy();
 });

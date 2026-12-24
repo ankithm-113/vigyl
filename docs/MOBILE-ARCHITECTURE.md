@@ -138,6 +138,32 @@ Already built and tested, no daemon changes needed:
 | approve or deny | `hitl_request` carries `approvalId`, `reasons`, `expiresAt`; reply `approve` / `deny` |
 | know the connection is alive | `ping` every 30s; the server drops anything that misses one |
 | provision a device | `vigyl device add` prints id and secret once |
+| see alerts (added later) | `alert` frames, below; `/alerts` for the last 50 |
+
+### Alert frames
+
+Log watcher, health and PagerDuty escalation alerts also reach the app (they
+still go to Telegram chats with /monitor on and the Slack notify channel):
+
+```
+{ id, type: 'alert', payload: { source: 'log' | 'health' | 'escalation',
+  level: 'info' | 'warning' | 'error' | 'critical',
+  title (<= 80), text (<= 500, redacted, no control bytes but newlines), at (ISO) } }
+```
+
+- Sent to every authenticated device on file (the owner's and the team's),
+  never to a socket that has not authenticated.
+- At most 20 per device per minute; the rest become one `N more alerts`
+  summary at the end of that minute. The watcher's per-file cap and the
+  health cooldowns still apply first.
+- `hello` carries `features: ['alerts']` when the server has them. Only then
+  does the app send `/alerts`, answered like `/server` (outside the command
+  runner, history and billing) with
+  `success` / `data: { status: 'alerts', alerts: [{ id, ...payload }] }`, newest
+  first, at most 50.
+- The app's parser refuses any unknown field, source or level, and oversized
+  text. An error or critical alert shows a banner on CMD and AGENTS; the list
+  is under AGENTS > ALERTS. No push notifications (they need the APK).
 | multiple servers | each is a device on that daemon; the app stores one secret per workspace |
 
 **Approvals are already scoped to the device**, so one phone cannot approve

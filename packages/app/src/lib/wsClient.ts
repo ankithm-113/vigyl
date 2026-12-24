@@ -4,6 +4,9 @@ import { AuthConfigError, buildAuthHeaders, makeNonce, type DeviceCredentials, t
 import { validateEndpoint, type Workspace } from './storage';
 import { isOnCallName } from './oncallProtocol';
 import { parseBillingStatus, type BillingStatus } from './billing';
+import { parseAlertFrame, type AlertEvent } from './alertsProtocol';
+
+export type { AlertEvent } from './alertsProtocol';
 
 export type { Workspace } from './storage';
 
@@ -21,7 +24,7 @@ type ProtocolEvent<T extends ServerEvent['type']> = T extends ServerEvent['type'
 export type AgentStateEvent = { id: 'agent_state'; type: 'agent_state'; payload: AgentState };
 /** Days 19-21: a free-tier refusal, structured. Not terminal: the request's error follows. */
 export type BillingLimitEvent = { id: string; type: 'billing_limit'; payload: BillingStatus & { message: string } };
-export type WSEvent = ProtocolEvent<Exclude<ServerEvent['type'], 'billing_limit'>> | AgentStateEvent | BillingLimitEvent;
+export type WSEvent = ProtocolEvent<Exclude<ServerEvent['type'], 'billing_limit'>> | AgentStateEvent | BillingLimitEvent | AlertEvent;
 export type TerminalEvent = ProtocolEvent<'success' | 'error' | 'hitl_request'>;
 
 interface Events {
@@ -33,6 +36,7 @@ interface Events {
   error: (event: ProtocolEvent<'error'>) => void;
   agent_state: (event: AgentStateEvent) => void;
   billing_limit: (event: BillingLimitEvent) => void;
+  alert: (event: AlertEvent) => void;
   connected: () => void;
   disconnected: () => void;
   unauthorized: () => void;
@@ -90,6 +94,8 @@ export function parseServerEvent(raw: unknown): WSEvent | null {
         !['idle', 'calling', 'done'].includes(p.mcpGuy as string)) return null;
     return value as AgentStateEvent;
   }
+  // Log, health and escalation alerts: exactly the known fields and values.
+  if (value.type === 'alert') return parseAlertFrame(value);
   if (value.type === 'billing_limit') {
     // Everything the paywall may open is checked here, before anyone sees it.
     const status = parseBillingStatus(p);
@@ -106,6 +112,8 @@ export function parseServerEvent(raw: unknown): WSEvent | null {
   if (p.description !== undefined && typeof p.description !== 'string') return null;
   if (p.command !== undefined && typeof p.command !== 'string') return null;
   if (p.serverTime !== undefined && (typeof p.serverTime !== 'number' || !Number.isFinite(p.serverTime))) return null;
+  if (p.features !== undefined && (!Array.isArray(p.features) || p.features.length > 16 ||
+      !p.features.every(f => typeof f === 'string' && f.length > 0 && f.length <= 32))) return null;
   if (value.type === 'hitl_request') {
     if (!p.approvalId || !Array.isArray(p.reasons)) return null;
     if (p.onCall !== undefined || p.requestedBy !== undefined) {
@@ -289,6 +297,7 @@ export class VIGYLWSClient extends EventEmitter<Events> {
       case 'progress': this.emit('progress', event); break;
       case 'agent_state': this.emit('agent_state', event); break;
       case 'billing_limit': this.emit('billing_limit', event); break;
+      case 'alert': this.emit('alert', event); break;
       case 'success':
       case 'error':
       case 'hitl_request': {

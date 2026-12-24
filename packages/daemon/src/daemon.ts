@@ -62,6 +62,7 @@ import {
   type LogAnalysisResult,
 } from './log-analyzer';
 import { LogWatcher, type LogAlert } from './log-watcher';
+import { AlertFeed, escalationAlertInput, healthAlertInput, logAlertInput } from './alerts';
 import { MetricsService, type MetricsOutcome } from './metrics';
 
 export const DAEMON_VERSION = '0.7.0';
@@ -311,6 +312,14 @@ export class VigylDaemon {
   private readonly logs: CommandLogStore;
   private readonly commands: HistoryStore;
   private readonly monitor: HealthMonitor;
+  /**
+   * Alerts for the phone app (log watcher, health, escalation): the last 50,
+   * and the WebSocket server's listener. They also keep going to Telegram and
+   * Slack as before.
+   */
+  readonly alerts = new AlertFeed((err) => {
+    logger.warn('Alert listener failed', { reason: err instanceof Error ? err.message : String(err) });
+  });
   private onHealthAlert: ((chatIds: readonly number[], alerts: readonly HealthAlert[]) => void) | undefined;
   private readonly selfHealListeners: Array<(event: SelfHealEvent) => void> = [];
   private readonly logAlertListeners: Array<(alert: LogAlert) => void> = [];
@@ -380,7 +389,7 @@ export class VigylDaemon {
     this.logs = new CommandLogStore(path.join(stateDir, 'logs', 'commands'));
     // Sibling of logs/, so all runtime state lives under one directory.
     this.commands = new HistoryStore(path.join(stateDir, 'history.json'));
-    this.monitor = new HealthMonitor({
+    this.monitor = new AppAlertingHealthMonitor((due) => this.publishHealthAlerts(due), {
       workspaceRoot: this.security.workspaceRoot,
       intervalSeconds: config.monitor.interval_seconds,
       cooldownSeconds: config.monitor.cooldown_seconds,
@@ -961,6 +970,7 @@ export class VigylDaemon {
     const summary = escalationSummary(event.command);
     const chatIds = this.monitor.subscribedChatIds;
     if (chatIds.length > 0) this.onHealthAlert?.(chatIds, [{ metric: 'escalation', message: summary }]);
+    this.alerts.publish(escalationAlertInput(summary));
     for (const listener of [...this.escalationListeners]) {
       try {
         listener(summary);
@@ -970,8 +980,18 @@ export class VigylDaemon {
     }
   }
 
-  /** Log alerts go where health alerts go: the chats that sent /monitor on. */
+  /** Health alerts the throttle let through, for the app; Telegram is unchanged. */
+  private publishHealthAlerts(due: readonly HealthAlert[]): void {
+    for (const alert of due) this.alerts.publish(healthAlertInput(alert));
+  }
+
+  /** Log alerts go where health alerts go: the chats that sent /monitor on, and the app. */
   private deliverLogAlerts(alerts: readonly LogAlert[]): void {
+    const files = this.config.analyze?.watch?.files ?? [];
+    for (const alert of alerts) {
+      const file = files.find((f) => f.path === alert.path && f.name === alert.name);
+      this.alerts.publish(logAlertInput(alert, file?.level === 'warning' ? 'warning' : 'error'));
+    }
     const chatIds = this.monitor.subscribedChatIds;
     if (chatIds.length > 0) {
       this.onHealthAlert?.(
@@ -1150,4 +1170,30 @@ export class VigylDaemon {
     }
   }
 
+}
+
+/**
+ * The health monitor notifies Telegram only when a chat sent /monitor on, so
+ * an owner on the app alone heard nothing. Every check's throttled alerts
+ * (the same cooldowns) also go to the app through `onDue`.
+ */
+class AppAlertingHealthMonitor extends HealthMonitor {
+  constructor(
+    private readonly onDue: (due: readonly HealthAlert[]) => void,
+    options: ConstructorParameters<typeof HealthMonitor>[0],
+  ) {
+    super(options);
+  }
+
+  override async runCheck(): Promise<HealthAlert[]> {
+    const due = await super.runCheck();
+    if (due.length > 0) {
+      try {
+        this.onDue(due);
+      } catch (err) {
+        logger.warn('Health alerts for the app failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return due;
+  }
 }
