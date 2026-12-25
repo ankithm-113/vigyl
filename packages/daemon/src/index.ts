@@ -30,6 +30,7 @@ export {
   isConfigLoaded,
   loadConfig,
   loadDotenv,
+  knowledgeCredentials,
   resetConfig,
   resolveLlm,
   resolveAllLlms,
@@ -1834,3 +1835,53 @@ export { runRedTeam, generateVariants, attacksFor, redTeamFailed, writeFinding, 
 export { createAgentProvider, routedProvider, shouldFallBack, abEligible, FALLBACK_KINDS } from './model-routing';
 export { TelemetryConfigSchema, TracesConfigSchema, RedTeamConfigSchema, type TelemetryConfig, type TracesConfig, type RedTeamConfig } from './observability-config';
 export { modelChainSpecs, resolveModelSpec } from './config';
+// Part 3 features 149-154: memory, context and knowledge.
+export {
+  LayeredMemory,
+  MEMORY_LAYERS,
+  SERVER_SCOPE,
+  formatMemoryItems,
+  isMemoryLayer,
+  layerOfId,
+  ownerScope,
+  resolveScope,
+  teamScope,
+  type MemoryItem,
+  type MemoryLayer,
+  type MemoryScope,
+  type MemoryTeam,
+} from './layered-memory';
+export { compactLines, compactText, configureCompaction, compactionEnabled, type CompactOptions, type CompactResult } from './compactor';
+export {
+  KnowledgeError,
+  KnowledgeStore,
+  answerFromKnowledge,
+  citation,
+  formatAnswer,
+  type KnowledgeCredentials,
+  type KnowledgeDoc,
+  type KnowledgeHit,
+} from './knowledge';
+export {
+  buildRepoGraph,
+  fileFacts,
+  formatFileFacts,
+  formatGraphSummary,
+  formatSuspects,
+  rankSuspects,
+  type GitRunner as RepoGitRunner,
+  type RepoGraph,
+  type Suspect,
+} from './repo-graph';
+export {
+  buildInfraGraph,
+  findNode,
+  formatImpact as formatInfraImpact,
+  formatInfraSummary,
+  impactOf,
+  renderInfraSvg,
+  toJson as infraGraphJson,
+  type InfraGraph,
+  type InfraNode,
+} from './infra-graph';
+export { anthropicSystem, configurePromptCache, promptCacheEnabled } from './llm';

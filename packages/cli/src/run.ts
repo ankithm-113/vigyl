@@ -227,6 +227,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       health: daemon.health,
       // Part 3 feature 123: a tool's MCP App page at /mcp-app, sandboxed, token session only.
       mcpApps: { page: (tool: string) => daemon.mcpAppPage(tool) },
+      // Part 3: /memory (every layer and team) and /infra (the infrastructure graph), token session only.
+      knowledge: { memory: () => daemon.memoryScopes(), infraGraph: () => daemon.infraGraph() },
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),

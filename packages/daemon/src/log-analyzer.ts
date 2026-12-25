@@ -28,6 +28,7 @@ import { logger, redactSecrets } from './logger';
 import { isContained } from './security';
 import { FENCE_CLOSE, FENCE_OPEN, fence } from './supervisor';
 import type { CommandAllowance } from './billing';
+import { compactLines, compactionEnabled } from './compactor';
 
 // ---------------------------------------------------------------------------
 // Contract types (shared with the CLI; change both sides or neither)
@@ -504,6 +505,22 @@ const SYSTEM_PROMPT = [
 ].join(NL);
 
 function buildUserPrompt(source: string, lines: readonly string[], errors: number, warnings: number): string {
+  const total = lines.reduce((sum, line) => sum + line.length + 1, 0);
+  if (compactionEnabled() && total > MAX_PROMPT_CHARS) {
+    // Feature 150: too large for the prompt. The error lines and first lines
+    // are kept with the newest, repeats folded, and the gaps marked.
+    const compacted = compactLines(lines, { maxLines: lines.length, maxChars: MAX_PROMPT_CHARS, tailLines: 100 });
+    return [
+      'Log source:',
+      fence(source),
+      '',
+      `Counted locally: ${lines.length} lines, ${errors} error lines, ${warnings} warning lines.` +
+        ` Compacted to ${compacted.stats.keptLines} lines; the markers in brackets say what was left out.`,
+      '',
+      'Log lines, oldest first:',
+      fence(compacted.text),
+    ].join(NL);
+  }
   // Newest lines win when the log is too large for the prompt.
   const kept: string[] = [];
   let size = 0;

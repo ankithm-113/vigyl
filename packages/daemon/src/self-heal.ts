@@ -24,7 +24,7 @@ import { guidanceForModel, readRepoGuidance } from './repo-guidance';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from './logger';
-import { Monitor, type ErrorContext, type ErrorType } from './monitor';
+import { Monitor, classifyError, type ErrorContext, type ErrorType } from './monitor';
 import { SecurityError, SecurityLayer } from './security';
 import type { Executor } from './executor';
 import { SupervisorError } from './supervisor';
@@ -33,6 +33,7 @@ import type { VigylConfig } from './config';
 import type { AgentStateReporter } from './agent-state';
 import { LOW_CONFIDENCE } from './confidence';
 import { InjectionScope, currentInjectionScope, injectionReason, withInjectionScope } from './injection-shield';
+import { compactLines, compactionEnabled } from './compactor';
 
 /** Absolute ceiling on retries. Config may lower this; nothing may raise it. */
 export const HARD_MAX_RETRIES = 3;
@@ -189,6 +190,17 @@ export class SelfHealingLoop {
     this.agentState = reporter;
   }
 
+  private suspects?: (lines: readonly string[]) => Promise<string | undefined>;
+
+  /**
+   * Part 3 feature 152: on a failure the loop could not fix, name the likely
+   * files and their owners from the repo graph (one progress line). Never
+   * part of a prompt, and a failing hook changes nothing.
+   */
+  attachSuspects(hook: (lines: readonly string[]) => Promise<string | undefined>): void {
+    this.suspects = hook;
+  }
+
   constructor(executor: Executor, supervisor: Supervisor, config: VigylConfig) {
     this.executor = executor;
     this.supervisor = supervisor;
@@ -214,6 +226,19 @@ export class SelfHealingLoop {
    * callers (Telegram, the CLI) need to report the reason either way.
    */
   async runWithHealing(command: string, onProgress: ProgressReporter): Promise<HealResult> {
+    const result = await this.runLoop(command, onProgress);
+    if (!result.success && this.suspects !== undefined && result.stoppedBecause !== 'disabled') {
+      try {
+        const text = await this.suspects(result.output.split(String.fromCharCode(10)));
+        if (text !== undefined && text.trim() !== '') onProgress(text);
+      } catch {
+        // The report is a courtesy.
+      }
+    }
+    return result;
+  }
+
+  private async runLoop(command: string, onProgress: ProgressReporter): Promise<HealResult> {
     const patches: AppliedPatch[] = [];
     const seenFailures = new Set<string>();
     const totalRuns = this.maxRetries + 1;
@@ -260,9 +285,19 @@ export class SelfHealingLoop {
 
       // workspaceRoot: the location must be a file inside the workspace, so a
       // stack frame in a global tool or outside the sandbox is never the target.
-      const context = monitor.classify(result.exitCode, this.config.self_heal.context_lines, {
+      let context = monitor.classify(result.exitCode, this.config.self_heal.context_lines, {
         workspaceRoot: this.security.workspaceRoot,
       });
+      // Feature 150: the error scrolled out of the last context_lines lines
+      // (cleanup output after it, say). Classify the compacted whole output
+      // instead, which keeps every error line. Only when the window found
+      // nothing, so a classification that worked before is never changed.
+      const budget = this.config.self_heal.context_lines;
+      if (compactionEnabled() && context.type === 'unknown' && monitor.lines.length > budget) {
+        const compacted = compactLines(monitor.lines, { maxLines: budget, tailLines: Math.max(1, Math.floor(budget / 2)), workspaceRoot: this.security.workspaceRoot });
+        const second = classifyError(compacted.lines.filter((line) => !line.startsWith('[vigyl: ')), result.exitCode, { workspaceRoot: this.security.workspaceRoot });
+        if (second.type !== 'unknown') context = { ...second, rawLines: context.rawLines };
+      }
       lastContext = context;
       onProgress(
         `✗ Failed (exit ${result.exitCode}) — ${context.type}: ${truncate(context.message, 160)}`,
@@ -299,7 +334,7 @@ export class SelfHealingLoop {
         // in a scope of their own; hits are passed up to the request's scope.
         const parent = currentInjectionScope();
         const shield = new InjectionScope((hit) => parent?.record(hit));
-        const proposal = await withInjectionScope(shield, () => this.requestPatch(context, code));
+        const proposal = await withInjectionScope(shield, () => this.requestPatch(context, code, [...monitor.lines]));
         // Suspicious content can only add "a person should look": self-heal has
         // nobody to ask mid-run, so, as for a low-confidence fix, it stops.
         if (shield.suspicious) {
@@ -373,8 +408,15 @@ export class SelfHealingLoop {
   private async requestPatch(
     context: ErrorContext,
     code: CodeContext,
+    allLines: readonly string[] = context.rawLines,
   ): Promise<UnvalidatedPatch | undefined | 'rate_limited'> {
-    const errorText = context.rawLines.slice(-this.config.self_heal.context_lines).join('\n');
+    const budget = this.config.self_heal.context_lines;
+    // Feature 150: when the output is longer than the budget, the error lines,
+    // workspace frames and first lines are kept too, not only the last N.
+    // Output within the budget reaches the model exactly as before.
+    const errorText = compactionEnabled() && allLines.length > budget
+      ? compactLines(allLines, { maxLines: budget, tailLines: Math.max(1, Math.floor(budget / 2)), workspaceRoot: this.security.workspaceRoot }).text
+      : context.rawLines.slice(-budget).join('\n');
 
     try {
       // Part 3, feature 131: the workspace's AGENTS.md (and CLAUDE.md, .cursorrules), fenced for the model.

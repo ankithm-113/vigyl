@@ -57,6 +57,7 @@ import { RecordingsController, type DashboardRecordingsSource } from './dashboar
 import { LLM_USAGE_PATH, WHY_PATH, renderLlmUsageBody, renderWhyBody, renderWhyList, type DashboardWhySource } from './dashboard-why';
 import type { UsageReport } from './llm-usage';
 import { HEALTH_MAP_PATH, HEALTH_PATH, renderHealthBody, type DashboardHealthSource } from './dashboard-health';
+import { INFRA_JSON_PATH, INFRA_PATH, MEMORY_PATH, infraJson, renderInfraBody, renderMemoryBody, type DashboardMemorySource } from './dashboard-memory';
 import { WARROOM_PATH, renderWarRoomBody, warRoomRefreshHead, type WarRoomView } from './warroom';
 import { MCP_APP_PATH, renderMcpAppBody, type McpAppPage } from './mcp-ui';
 import {
@@ -160,6 +161,8 @@ export interface DashboardOptions {
   why?: DashboardWhySource;
   /** Part 3: model cost and latency at /llm, for the token session only. Without it /llm answers 404. */
   llmUsage?: () => UsageReport;
+  /** Part 3: /memory and /infra, for the token session only. Without it both answer 404. */
+  knowledge?: DashboardMemorySource;
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -919,6 +922,23 @@ export class DashboardServer {
             }
             const [snapshot, graph, uptime] = await Promise.all([health.snapshot(), health.serviceGraph(), health.uptimeText()]);
             this.send(res, 200, page('Vigyl health', renderHealthBody(snapshot, graph, uptime, health.forecastText())), {}, pageHeaders);
+          })(),
+          res,
+        );
+        return;
+      }
+      // Part 3 (features 149, 153): memory and the infrastructure graph, for the operator's token session only.
+      const knowledge = this.options.knowledge;
+      if ((url.pathname === MEMORY_PATH || url.pathname === INFRA_PATH || url.pathname === INFRA_JSON_PATH) && knowledge !== undefined && session.email === undefined) {
+        if (url.pathname === MEMORY_PATH) {
+          this.send(res, 200, page('Vigyl memory', renderMemoryBody(knowledge.memory())), {}, pageHeaders);
+          return;
+        }
+        this.runAsync(
+          (async () => {
+            const graph = await knowledge.infraGraph();
+            if (url.pathname === INFRA_JSON_PATH) this.send(res, 200, infraJson(graph), { 'Content-Type': 'application/json; charset=utf-8' }, pageHeaders);
+            else this.send(res, 200, page('Vigyl infrastructure', renderInfraBody(graph)), {}, pageHeaders);
           })(),
           res,
         );

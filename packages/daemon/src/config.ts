@@ -41,6 +41,33 @@ import { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config'
  * dotenv never overwrites a variable that is already set, so a real
  * environment variable still wins over the file.
  */
+/**
+ * Part 3 feature 151: the knowledge connectors' credentials, read from .env by
+ * the names knowledge.* gives (config.ts is the only place process.env is read).
+ * A name that is unset or empty gives undefined.
+ */
+export function knowledgeCredentials(config: Pick<VigylConfig, 'knowledge'>): {
+  notion?: string;
+  confluence?: { baseUrl: string; email: string; token: string };
+  google?: string;
+} {
+  const read = (name: string): string | undefined => {
+    const value = process.env[name];
+    return value === undefined || value.trim() === '' ? undefined : value.trim();
+  };
+  const knowledge = config.knowledge;
+  const notion = read(knowledge?.notion_token_env ?? 'NOTION_TOKEN');
+  const google = read(knowledge?.google_token_env ?? 'GOOGLE_DRIVE_TOKEN');
+  const confluence = knowledge?.confluence;
+  const email = confluence === undefined ? undefined : read(confluence.email_env);
+  const token = confluence === undefined ? undefined : read(confluence.token_env);
+  return {
+    ...(notion === undefined ? {} : { notion }),
+    ...(google === undefined ? {} : { google }),
+    ...(confluence === undefined || email === undefined || token === undefined ? {} : { confluence: { baseUrl: confluence.base_url, email, token } }),
+  };
+}
+
 export function loadDotenv(): void {
   dotenv.config();
 }
@@ -1213,6 +1240,8 @@ export const VigylConfigSchema = z
         offline: z.boolean().default(false),
         /** Part 2 feature 113: an estimated monthly spend cap (llm-budget.ts). */
         budget: LlmBudgetSchema.optional(),
+        /** Part 3 feature 154: mark the stable system prompt for Anthropic prompt caching. */
+        prompt_cache: z.boolean().default(true),
         /** Per-agent "provider:model"; an agent left out uses `provider` and its block. */
         agents: z
           .object({
@@ -1579,6 +1608,52 @@ export const VigylConfigSchema = z
         enabled: z.boolean().default(true),
         /** Learn facts from successful commands and fixes; /remember works either way. */
         learn: z.boolean().default(true),
+        /**
+         * Part 3 feature 149: memory scoped per team. A member sees and changes
+         * their team's memory only; a caller in no team gets a private scope.
+         * Left out: one server-wide scope, as before.
+         */
+        teams: z
+          .array(
+            z
+              .object({
+                id: z.string().regex(new RegExp('^[a-z0-9][a-z0-9_-]{0,39}$'), 'lower-case letters, digits, - and _ (up to 40)'),
+                /** Owner ids: a Telegram chat id, "app:<device id>", "slack:<user id>". */
+                members: z.array(z.string().min(1).max(200)).max(500),
+                /** Incidents for these services also go into this team's episodic memory. */
+                services: z.array(z.string().min(1).max(200)).max(200).optional(),
+              })
+              .strict(),
+          )
+          .max(50)
+          .refine((teams) => new Set(teams.map((team) => team.id)).size === teams.length, 'team ids must be unique')
+          .optional(),
+      })
+      .strict()
+      .optional(),
+    /** Part 3 feature 150: compact long output before it reaches a model. Optional, read with defaults (on). */
+    context: z
+      .object({
+        compaction: z.boolean().default(true),
+      })
+      .strict()
+      .optional(),
+    /** Part 3 feature 151: knowledge ingestion. Tokens are read from .env by the names given here. */
+    knowledge: z
+      .object({
+        /** Use ingested knowledge in answers (vigyl knowledge ask, investigate). */
+        enabled: z.boolean().default(true),
+        notion_token_env: z.string().refine(isEnvName, 'must be an environment variable name').default('NOTION_TOKEN'),
+        confluence: z
+          .object({
+            /** https://your-site.atlassian.net/wiki */
+            base_url: z.string().url().refine((value) => value.startsWith('https://'), 'must be https'),
+            email_env: z.string().refine(isEnvName, 'must be an environment variable name').default('CONFLUENCE_EMAIL'),
+            token_env: z.string().refine(isEnvName, 'must be an environment variable name').default('CONFLUENCE_TOKEN'),
+          })
+          .strict()
+          .optional(),
+        google_token_env: z.string().refine(isEnvName, 'must be an environment variable name').default('GOOGLE_DRIVE_TOKEN'),
       })
       .strict()
       .optional(),

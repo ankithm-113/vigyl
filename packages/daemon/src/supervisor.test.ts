@@ -170,7 +170,9 @@ describe('Supervisor.parseCommand', () => {
     const supervisor = new Supervisor(CONFIG, {
       client: stubClient((request) => {
         // The first call is the parse; the second is the confidence rating (feature 63).
-        if (system === '') system = request.system;
+        // Part 3 feature 154: Anthropic gets the same text as one cached block.
+        const sent = (request as { system?: unknown }).system;
+        if (system === '') system = typeof sent === 'string' ? sent : (sent as Array<{ text: string }>).map((block) => block.text).join('');
         return okResponse(VALID_COMMAND);
       }),
     });

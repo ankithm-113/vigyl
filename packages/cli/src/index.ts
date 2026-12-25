@@ -1081,21 +1081,146 @@ const memoryCommand = program
   .command('memory')
   .description('What Vigyl remembers about this server (.vigyl/memory.json)');
 
+// Part 3 feature 149: --layer (short, episodic, semantic) and --team pick the layer and the team scope.
 memoryCommand
   .command('list')
-  .description('List every remembered fact with its id')
-  .action(async () => {
-    const { memoryList } = await import('./commands/smart');
-    finish(memoryList());
+  .description('List what is remembered, with ids (facts by default; --layer episodic for past incidents)')
+  .option('--layer <layer>', 'short, episodic or semantic')
+  .option('--team <id>', 'a team from memory.teams (default: the server scope)')
+  .action(async (flags: { layer?: string; team?: string }) => {
+    if (flags.layer === undefined && flags.team === undefined) {
+      const { memoryList } = await import('./commands/smart');
+      finish(memoryList());
+      return;
+    }
+    const { memoryListLayered } = await import('./commands/knowledge');
+    finish(memoryListLayered(flags));
+  });
+
+memoryCommand
+  .command('show')
+  .description('Show one item')
+  .argument('<id>', 'the id from vigyl memory list')
+  .option('--layer <layer>', 'short, episodic or semantic (default: from the id)')
+  .option('--team <id>', 'a team from memory.teams')
+  .action(async (id: string, flags: { layer?: string; team?: string }) => {
+    const { memoryShow } = await import('./commands/knowledge');
+    finish(memoryShow(id, flags));
+  });
+
+memoryCommand
+  .command('edit')
+  .description('Change one item: a fact, or a past incident (--field title, root_cause or fix)')
+  .argument('<id>', 'the id from vigyl memory list')
+  .argument('<text>', 'the new text')
+  .option('--layer <layer>', 'short, episodic or semantic (default: from the id)')
+  .option('--team <id>', 'a team from memory.teams')
+  .option('--field <field>', 'for a past incident: title, root_cause or fix (default fix)')
+  .action(async (id: string, text: string, flags: { layer?: string; team?: string; field?: string }) => {
+    const { memoryEdit } = await import('./commands/knowledge');
+    finish(memoryEdit(id, text, flags));
   });
 
 memoryCommand
   .command('forget')
-  .description('Delete one fact')
+  .description('Delete one item')
   .argument('<id>', 'the id from vigyl memory list')
-  .action(async (id: string) => {
-    const { memoryForget } = await import('./commands/smart');
-    finish(memoryForget(id));
+  .option('--layer <layer>', 'short, episodic or semantic (default: from the id)')
+  .option('--team <id>', 'a team from memory.teams')
+  .action(async (id: string, flags: { layer?: string; team?: string }) => {
+    if (flags.layer === undefined && flags.team === undefined && id.startsWith('m-')) {
+      const { memoryForget } = await import('./commands/smart');
+      finish(memoryForget(id));
+      return;
+    }
+    const { memoryForgetLayered } = await import('./commands/knowledge');
+    finish(memoryForgetLayered(id, flags));
+  });
+
+// Part 3 feature 151: runbooks, ADRs and docs, stored locally and cited in answers.
+const knowledgeCommand = program
+  .command('knowledge')
+  .description('Your own docs, runbooks and wiki pages, indexed locally (.vigyl/knowledge)');
+
+knowledgeCommand
+  .command('add')
+  .description('Add a workspace file or folder, a Notion page, a Confluence page or space, or a Google Doc')
+  .argument('<source>', 'a path, an https URL, notion:<id>, confluence:<id>, confluence:space:<KEY> or gdoc:<id>')
+  .action(async (source: string) => {
+    const { knowledgeAdd } = await import('./commands/knowledge');
+    finish(await knowledgeAdd(source));
+  });
+
+knowledgeCommand
+  .command('list')
+  .description('List the sources in the knowledge base')
+  .action(async () => {
+    const { knowledgeList } = await import('./commands/knowledge');
+    finish(knowledgeList());
+  });
+
+knowledgeCommand
+  .command('search')
+  .description('Find the passages that match, with their sources (no model call)')
+  .argument('<question>', 'what to look for')
+  .action(async (question: string) => {
+    const { knowledgeSearch } = await import('./commands/knowledge');
+    finish(knowledgeSearch(question));
+  });
+
+knowledgeCommand
+  .command('ask')
+  .description('Answer from the knowledge base, citing its sources (one model call)')
+  .argument('<question>', 'the question')
+  .action(async (question: string) => {
+    const { knowledgeAsk } = await import('./commands/knowledge');
+    finish(await knowledgeAsk(question));
+  });
+
+knowledgeCommand
+  .command('remove')
+  .description('Remove a source (its id, path or URL; a folder path removes everything under it)')
+  .argument('<ref>', 'from vigyl knowledge list')
+  .action(async (ref: string) => {
+    const { knowledgeRemove } = await import('./commands/knowledge');
+    finish(knowledgeRemove(ref));
+  });
+
+// Part 3 feature 152: who owns the code, who changed it last, what imports what.
+program
+  .command('repo')
+  .description('The code and repo graph of the workspace')
+  .command('graph')
+  .description('CODEOWNERS, git history and the import graph; --file for one file')
+  .option('--file <path>', 'one workspace file: its owners, last change, imports and importers')
+  .action(async (flags: { file?: string }) => {
+    const { repoGraph } = await import('./commands/knowledge');
+    finish(await repoGraph(flags));
+  });
+
+// Part 3 feature 153: the infrastructure graph.
+const infraCommand = program
+  .command('infra')
+  .description('The infrastructure graph: services, hosts, databases, queues, DNS');
+
+infraCommand
+  .command('impact')
+  .description('What breaks if a node goes down, with the evidence for each')
+  .argument('<node>', 'a service name, or an id such as database:orders')
+  .option('--json', 'as JSON')
+  .option('--svg', 'as an SVG with the affected nodes marked')
+  .action(async (node: string, flags: { json?: boolean; svg?: boolean }) => {
+    const { infraImpact } = await import('./commands/knowledge');
+    finish(await infraImpact(node, flags));
+  });
+
+infraCommand
+  .command('export')
+  .description('The whole graph as JSON (the dashboard /infra page uses the same), or --svg')
+  .option('--svg', 'as an SVG')
+  .action(async (flags: { svg?: boolean }) => {
+    const { infraExport } = await import('./commands/knowledge');
+    finish(await infraExport(flags));
   });
 
 memoryCommand

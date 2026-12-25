@@ -237,6 +237,27 @@ export class ServerMemory {
     return this.learn(key, check.text, 'fix');
   }
 
+  /** Replace one fact's text (part 3, feature 149). The same checks as /remember; a secret is refused, not stored. */
+  edit(id: string, text: string, by?: string): RememberResult {
+    if (!ID_PATTERN.test(id)) return { ok: false, reason: 'no such fact' };
+    const check = checkFact(text);
+    if (!check.ok) return check;
+    return this.update((facts) => {
+      const fact = facts.find((candidate) => candidate.id === id);
+      if (fact === undefined) return 'no such fact';
+      fact.text = check.text;
+      // An edited fact is the person's now: learning the same command again must not overwrite it.
+      if (fact.source === 'learned') {
+        fact.source = 'remembered';
+        fact.kind = 'note';
+        delete fact.key;
+      }
+      if (by !== undefined) fact.by = by.slice(0, 256);
+      fact.lastSeenAt = this.stamp();
+      return fact;
+    });
+  }
+
   forget(id: string): boolean {
     if (!ID_PATTERN.test(id)) return false;
     let found = false;

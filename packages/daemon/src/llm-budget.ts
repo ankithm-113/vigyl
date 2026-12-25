@@ -81,7 +81,19 @@ export function priceFor(provider: Provider, model: string, overrides: Record<st
   return best === undefined ? { usdPerMillion: UNKNOWN_PRICE_PER_MILLION, source: 'unknown' } : { usdPerMillion: best[1], source: 'estimate' };
 }
 
-interface AgentSpend { usd: number; tokens: number; calls: number }
+interface AgentSpend {
+  usd: number;
+  tokens: number;
+  calls: number;
+  /** Part 3 feature 154: prompt tokens read from and written to the provider's cache. */
+  cacheRead?: number;
+  cacheWrite?: number;
+}
+
+export interface CacheTokens {
+  read?: number | undefined;
+  write?: number | undefined;
+}
 interface SpendFile {
   month: string;
   agents: Record<string, AgentSpend>;
@@ -125,7 +137,7 @@ export class LlmSpendLedger {
   }
 
   /** Count one call. Returns the estimated cost in USD. */
-  record(agent: string, provider: Provider, model: string, tokens: number): number {
+  record(agent: string, provider: Provider, model: string, tokens: number, cache: CacheTokens = {}): number {
     const state = this.load();
     const price = priceFor(provider, model, this.options.budget?.prices);
     const count = Number.isFinite(tokens) && tokens > 0 ? Math.trunc(tokens) : 0;
@@ -134,6 +146,10 @@ export class LlmSpendLedger {
     entry.usd += usd;
     entry.tokens += count;
     entry.calls += 1;
+    const read = Number.isFinite(cache.read) && (cache.read ?? 0) > 0 ? Math.trunc(cache.read ?? 0) : 0;
+    const write = Number.isFinite(cache.write) && (cache.write ?? 0) > 0 ? Math.trunc(cache.write ?? 0) : 0;
+    if (read > 0) entry.cacheRead = (entry.cacheRead ?? 0) + read;
+    if (write > 0) entry.cacheWrite = (entry.cacheWrite ?? 0) + write;
     state.agents[agent] = entry;
     const total = sum(state);
     const budget = this.options.budget;
@@ -194,7 +210,13 @@ export class LlmSpendLedger {
       for (const [agent, value] of Object.entries(parsed.agents)) {
         const spend = value as Partial<AgentSpend>;
         if (typeof spend.usd === 'number' && spend.usd >= 0 && typeof spend.tokens === 'number' && typeof spend.calls === 'number') {
-          agents[agent] = { usd: spend.usd, tokens: spend.tokens, calls: spend.calls };
+          agents[agent] = {
+            usd: spend.usd,
+            tokens: spend.tokens,
+            calls: spend.calls,
+            ...(typeof spend.cacheRead === 'number' && spend.cacheRead > 0 ? { cacheRead: spend.cacheRead } : {}),
+            ...(typeof spend.cacheWrite === 'number' && spend.cacheWrite > 0 ? { cacheWrite: spend.cacheWrite } : {}),
+          };
         }
       }
       return { month, agents, ...(parsed.warned === true ? { warned: true } : {}), ...(parsed.capped === true ? { capped: true } : {}) };
@@ -277,11 +299,11 @@ export function budgetedProvider(inner: LlmProvider, agent: string): LlmProvider
         if (!reachable) throw refusal(ledger, req.what, ' and the local model (llm.budget.local) did not answer');
         fallback ??= current.fallback();
         const result = await fallback.structured(req);
-        ledger.record(agent, fallback.name, fallback.model, result.totalTokens);
+        ledger.record(agent, fallback.name, fallback.model, result.totalTokens, { read: result.cacheReadTokens, write: result.cacheWriteTokens });
         return result;
       }
       const result = await inner.structured(req);
-      ledger.record(agent, inner.name, inner.model, result.totalTokens);
+      ledger.record(agent, inner.name, inner.model, result.totalTokens, { read: result.cacheReadTokens, write: result.cacheWriteTokens });
       return result;
     },
   };
@@ -313,7 +335,10 @@ export function formatSpend(report: SpendReport): string {
     '  Total: ' + money(report.totalUsd) + (report.capUsd === undefined ? '' : ' of ' + money(report.capUsd) +
       ' (' + Math.round((report.totalUsd / report.capUsd) * 100) + '%)') + ', ' + report.tokens + ' tokens'];
   for (const entry of report.agents) {
-    lines.push('  ' + entry.agent + ': ' + money(entry.usd) + ', ' + entry.tokens + ' tokens, ' + entry.calls + ' calls');
+    const cached = (entry.cacheRead ?? 0) > 0 || (entry.cacheWrite ?? 0) > 0
+      ? ' (prompt cache: ' + (entry.cacheRead ?? 0) + ' read, ' + (entry.cacheWrite ?? 0) + ' written)'
+      : '';
+    lines.push('  ' + entry.agent + ': ' + money(entry.usd) + ', ' + entry.tokens + ' tokens, ' + entry.calls + ' calls' + cached);
   }
   if (report.capUsd === undefined) {
     lines.push('No budget set. Add llm.budget { monthly_usd, warn_at, on_cap } to vigyl.config.json to cap it.');

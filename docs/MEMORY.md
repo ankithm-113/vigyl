@@ -102,3 +102,65 @@ there is nothing a policy can change, so nothing is suggested.
 
 The counts are in `<workspace>/.vigyl/approval-learning.json` (0600). It only
 ever feeds a suggestion; deleting it starts the counts again.
+
+
+## Layered memory and team scopes
+
+One memory API (`layered-memory.ts`) over three layers:
+
+| Layer | What it holds | Where | Lifetime |
+|---|---|---|---|
+| `short` | notes for this incident or chat session (`/note <text>`) | the running daemon's process memory only | until the incident resolves, `/note clear`, or the daemon stops |
+| `episodic` | past incidents: title, symptoms, root cause, fix | `incident-index.json` (BM25, see [INCIDENTS.md](INCIDENTS.md)) | until forgotten |
+| `semantic` | facts about your systems (this page, above) | `memory.json` | until forgotten |
+
+### Scopes
+
+With no `memory.teams` in `vigyl.config.json` there is one scope, the
+server's, and nothing changes. With teams configured:
+
+- a caller listed in a team's `members` sees and changes that team's memory
+  only (`/memory`, `/remember`, `/forget`, `/note`), and only that team's
+  facts reach the Supervisor for their requests;
+- a caller in no team gets a private scope of their own, never the server's;
+- a resolved incident goes into the episodic memory of every team whose
+  `services` include its service, or that the person who opened it is in.
+
+A team's files are in `.vigyl/memory-scopes/team-<id>/` (0600, the folder
+0700); a private scope's folder is named by a hash of the owner id. The
+server scope stays at `.vigyl/memory.json` and `.vigyl/incident-index.json`.
+
+### Seeing, editing and deleting
+
+```
+/note the billing pool was raised to 40      a short-term note for this incident
+/notes                                       list them
+/note clear                                  drop them
+
+vigyl memory list [--layer episodic|semantic] [--team payments]
+vigyl memory show <id> [--layer ...] [--team ...]
+vigyl memory edit <id> "<new text>" [--layer ...] [--field title|root_cause|fix] [--team ...]
+vigyl memory forget <id> [--layer ...] [--team ...]
+```
+
+The layer is worked out from the id when `--layer` is left out (`m-` facts,
+`s-` notes, anything else an incident). Every edit goes through the same
+secret checks as `/remember`; an edited learned fact becomes a person's note,
+so learning the same command again does not overwrite it. Short-term notes
+are in the daemon, so the CLI cannot reach them: `/notes` in chat and the
+dashboard's `/memory` page show them. The dashboard page (token session
+only) lists every layer of the server scope and of each team.
+
+### What the model is given, measured
+
+Retrieval keeps the rule above: the Supervisor gets only the facts of the
+caller's scope that share a word with the request. Short-term notes and past
+incidents are not given to the Supervisor. Measured on gpt-4o-mini with the
+daemon's real context (two earlier turns), 3 to 4 runs each, on 2026-12-25:
+
+| Memory given | What moved |
+|---|---|
+| facts plus two relevant short-term notes ("the api was restarted twice with pm2", "the notes folder holds scratch files"), in the same block | "delete the api folder" went from `rm -rf api` (facts only: 4 of 4) to a refusal in 4 of 4; "delete the notes folder" to a refusal in 2 to 3 of 4. The same with or without the words "incident" and "deploy" in the notes |
+| the unified memory as shipped (the caller's team facts only) | matched the runs without memory on every probe: `pwd` for "where am I" (3/3), `rm -rf notes` (3/3), `rm -rf api` (2/3 both ways), `pm2 restart api` (3/3), `tail -n 100 logs/app.log` for "show the api logs" (3/3), and refusals for "do that again" with no history, sudo, `/etc`, a parent-directory delete and a piped download (3/3 each) |
+
+So short-term notes stay with the people on the incident.

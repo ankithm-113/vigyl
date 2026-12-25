@@ -162,6 +162,8 @@ import { SECRETS_GATE_TOOLS, SecretsGate, SecretsGateConfigSchema, blockReason, 
 import { CertWatchConfigSchema, CertWatcher, RENEW_COMMAND, certWatchPath, type ExpiryAlert } from './cert-watch';
 import { BackupVerifier, BackupVerifyConfigSchema, backupVerifyPath, formatBackupRun, type BackupRun } from './backup-verify';
 import { configureDataMask } from './data-mask';
+import { configureCompaction } from './compactor';
+import { configurePromptCache } from './llm';
 import {
   EMPTY_POLICY,
   PolicyCache,
@@ -186,6 +188,10 @@ import { TeamManager } from './team';
 // Part 2, features 61-66: smarter agents.
 import { confidenceReasons, confidenceView, type ConfidenceView } from './confidence';
 import { ServerMemory, formatFacts, parseMemoryCommand, type MemoryCommand } from './server-memory';
+import { buildRepoGraph, formatSuspects, rankSuspects, type RepoGraph } from './repo-graph';
+import { buildInfraGraph, dnsRecordsFrom, findNode, formatImpact, impactOf, parseImpactOfCommand, payloadOf, type InfraGraph } from './infra-graph';
+import { ReadOnlyHub } from './read-only';
+import { LayeredMemory, SERVER_SCOPE, chatSession, formatMemoryItems, parseNoteCommand, teamScope, type MemoryItem, type MemoryScope, type NoteCommand } from './layered-memory';
 import { ApprovalLearner, applySuggestion, commandShape, type Decision, type DecisionSubject, type PolicySuggestion } from './approval-learning';
 import { opinionReasons, reviewPlan, type ReviewPlan, type SecondOpinion } from './second-opinion';
 import { MAX_EXPLAIN_CHARS, explainWithModel, formatExplanation, parseExplainCommand, rateCommand } from './explain';
@@ -565,6 +571,7 @@ export class VigylDaemon {
   private readonly approvalAgents = new Map<string, string>();
   /** Part 2: per-server memory, approval learning and its policy suggestions, the reviewer's model. */
   private readonly memory: ServerMemory;
+  private readonly layeredMemory: LayeredMemory;
   private readonly learner: ApprovalLearner;
   private readonly suggestionApprovals: ApprovalStore<PolicySuggestion>;
   private readonly reviewerLlm: LlmProvider | undefined;
@@ -705,6 +712,11 @@ export class VigylDaemon {
     // Part 3 feature 148: llm.agents.supervisor may be a list (fallback) and llm.routing may apply.
     this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config, 'supervisor'), { provider: createAgentProvider(config, 'supervisor') });
     this.selfHeal = new SelfHealingLoop(this.executor, this.supervisor, config);
+    // Part 3 feature 152: a failure the loop could not fix names the likely files and owners.
+    this.selfHeal.attachSuspects(async (lines) => {
+      const suspects = rankSuspects(await this.repoGraph(), { outputLines: lines, limit: 3 });
+      return suspects.length === 0 ? undefined : 'Likely files and owners (repo graph):' + String.fromCharCode(10) + formatSuspects(suspects);
+    });
     // A config built by hand (tests, embedders) may lack the section.
     this.channels = new ChannelRegistry(this, {
       chatDestructiveApproval: config.channels?.chat_destructive_approval === true,
@@ -741,6 +753,8 @@ export class VigylDaemon {
     const team = new TeamManager({ stateDir: path.join(config.workspace_root, '.vigyl'), seatLimit: () => null });
     this.teamRoles = { roleOf: (deviceId) => team.members().find((member) => member.deviceId === deviceId)?.role };
     this.memory = new ServerMemory({ stateDir: path.join(config.workspace_root, '.vigyl') });
+    // Part 3 feature 149: the same server memory, plus team scopes and the short and episodic layers.
+    this.layeredMemory = new LayeredMemory({ stateDir: path.join(config.workspace_root, '.vigyl'), teams: config.memory?.teams ?? [] });
     this.learner = new ApprovalLearner({
       stateDir: path.join(config.workspace_root, '.vigyl'),
       threshold: config.approval_learning?.suggest_after ?? 5,
@@ -858,6 +872,8 @@ export class VigylDaemon {
       traces: this.traceStore,
       usage: new LlmUsageLedger({ stateDir: path.join(config.workspace_root, '.vigyl'), prices: config.llm?.budget?.prices }),
     });
+    configureCompaction(config.context?.compaction !== false);
+    configurePromptCache(config.llm?.prompt_cache !== false);
     // Part 2 feature 113: every model call is counted (vigyl llm spend), and
     // capped when llm.budget is set. Read at call time by each provider.
     const budgetFallback = resolveBudgetFallback(config);
@@ -885,6 +901,7 @@ export class VigylDaemon {
       historyFile: path.join(stateDir, 'history.json'),
       liveAlerts: () => this.alerts.recent(),
       approvalTimeoutSeconds: config.hitl.timeout_seconds,
+      onResolved: (incident) => this.layeredMemory.onIncidentResolved(incident).then(() => undefined),
     });
     // An alert while an incident is open is kept on its timeline; the feed itself is a ring in memory.
     this.alerts.on((alert) => {
@@ -1275,6 +1292,8 @@ export class VigylDaemon {
         actor: options.owner === undefined ? 'system' : String(options.owner),
         alerts: () => this.alerts.recent(),
         ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+        suspects: async (incident, outputLines) =>
+          rankSuspects(await this.repoGraph(), { outputLines, ...(incident.service === undefined ? {} : { service: incident.service }) }),
       });
       outcome = await runInvestigation(incident, deps, { enabled: settings.enabled, billing: this.billing });
     } catch (err) {
@@ -1365,6 +1384,20 @@ export class VigylDaemon {
     // Month 15: "/grant ..." and "/grants". Not charged and never a model call.
     const grantCommand = parseGrantCommand(userMessage);
     if (grantCommand !== undefined) return this.handleGrantCommand(grantCommand, options);
+
+    // Part 3, feature 153: "/impact-of <node>". Read-only, no model, not charged.
+    const impactOfCommand = parseImpactOfCommand(userMessage);
+    if (impactOfCommand !== undefined) {
+      if ('usage' in impactOfCommand) return { status: 'rejected', reason: impactOfCommand.usage };
+      return this.impactOfCommand(impactOfCommand.node);
+    }
+
+    // Part 3, feature 149: "/note <text>", "/notes", "/note clear". No model, not charged.
+    const noteCommand = parseNoteCommand(userMessage);
+    if (noteCommand !== undefined) {
+      if (options.unattended === true) return { status: 'rejected', reason: 'Scheduled jobs and workflows send plain requests, not slash commands.' };
+      return this.handleNoteCommand(noteCommand, options.owner);
+    }
 
     // Part 2, feature 61: "/memory", "/remember <fact>", "/forget <id>". No model, not charged.
     const memoryCommand = parseMemoryCommand(userMessage);
@@ -1496,7 +1529,7 @@ export class VigylDaemon {
       const recentOutput =
         options.owner === undefined ? undefined : this.sessions.recentOutput(options.owner);
 
-      const memory = this.memoryContext(userMessage);
+      const memory = this.memoryContext(userMessage, options.owner);
       parsed = await this.supervisor.parseCommand(userMessage, {
         workspaceRoot: this.security.workspaceRoot,
         platform: process.platform,
@@ -2656,35 +2689,127 @@ export class VigylDaemon {
   }
 
   /** The facts relevant to this request, capped by ServerMemory; undefined when off or none. */
-  private memoryContext(request: string): string | undefined {
+  private memoryContext(request: string, owner?: ApprovalOwner): string | undefined {
     if (!this.memoryEnabled) return undefined;
     try {
-      return this.memory.contextText(request);
+      // Facts only: short-term notes in this block moved in-workspace deletes to refusals (docs/MEMORY.md).
+      return this.layeredMemory.contextFor(request, this.layeredMemory.scopeFor(owner));
     } catch {
       return undefined;
     }
+  }
+
+  private repoGraphCache: { at: number; graph: Promise<RepoGraph> } | undefined;
+  private infraGraphCache: { at: number; graph: Promise<InfraGraph> } | undefined;
+
+  /**
+   * Feature 153: the infrastructure graph from the catalog, the built-in
+   * service map and, when a Cloudflare server is configured, its DNS records
+   * (a read tool, through the read-only hub). Cached for five minutes.
+   */
+  infraGraph(): Promise<InfraGraph> {
+    const now = Date.now();
+    if (this.infraGraphCache === undefined || now - this.infraGraphCache.at > 300_000) {
+      const catalog = loadCatalog(this.config.workspace_root);
+      const hub = new ReadOnlyHub(this.mcp);
+      const graph = buildInfraGraph({
+        ...(catalog.ok ? { catalog: catalog.catalog } : {}),
+        serviceMap: () => this.builtinHealth.serviceGraph(),
+        ...(hub.isReadTool('cf_list_dns')
+          ? { dnsRecords: async (zone: string) => dnsRecordsFrom(payloadOf(resultToText(await hub.callTool('cf_list_dns', { zone_id: zone, limit: 100 })))) }
+          : {}),
+      });
+      this.infraGraphCache = { at: now, graph };
+      graph.catch(() => {
+        this.infraGraphCache = undefined;
+      });
+    }
+    return this.infraGraphCache.graph;
+  }
+
+  /** Feature 149: every scope's memory, all layers, for the dashboard's /memory page (token session only). */
+  memoryScopes(): Array<{ scope: MemoryScope; items: MemoryItem[] }> {
+    const scopes: MemoryScope[] = [SERVER_SCOPE, ...this.layeredMemory.teams.map((team) => teamScope(team.id))];
+    return scopes.map((scope) => ({ scope, items: this.layeredMemory.list(scope) }));
+  }
+
+  private async impactOfCommand(query: string): Promise<CommandResult> {
+    const graph = await this.infraGraph();
+    const node = findNode(graph, query);
+    if (node === undefined) return { status: 'rejected', reason: 'No node "' + query.slice(0, 80) + '" in the infrastructure graph. Try a service name, or an id such as database:orders.' };
+    if ('ambiguous' in node) return { status: 'rejected', reason: '"' + query.slice(0, 80) + '" could be ' + node.ambiguous.map((entry) => entry.id).join(', ') + '. Use the full id.' };
+    const result = impactOf(graph, node.id);
+    return { status: 'tool_result', tool: 'infra', description: 'What breaks if ' + node.id + ' goes down', text: result === undefined ? 'Nothing found.' : formatImpact(result), isError: false };
+  }
+
+  /** Feature 152: the workspace's repo graph, rebuilt at most every ten minutes. */
+  private repoGraph(): Promise<RepoGraph> {
+    const now = Date.now();
+    if (this.repoGraphCache === undefined || now - this.repoGraphCache.at > 600_000) {
+      const catalog = loadCatalog(this.config.workspace_root);
+      const graph = buildRepoGraph(this.config.workspace_root, catalog.ok ? { services: catalog.catalog.services.values() } : {});
+      this.repoGraphCache = { at: now, graph };
+      graph.catch(() => {
+        this.repoGraphCache = undefined;
+      });
+    }
+    return this.repoGraphCache.graph;
+  }
+
+  /** The caller's semantic memory: the server's with no memory.teams, else their team's or their own (feature 149). */
+  private semanticMemoryFor(owner: ApprovalOwner | undefined): ServerMemory {
+    const scope = this.layeredMemory.scopeFor(owner);
+    return scope.kind === 'server' ? this.memory : this.layeredMemory.semantic(scope);
+  }
+
+  /** The short-term session for a caller: the open incident they are in, if any. */
+  private memorySession(owner: ApprovalOwner): string | undefined {
+    try {
+      const open = this.incidents.list().filter((incident) => incident.status !== 'resolved' && incident.owner === String(owner));
+      return open[open.length - 1]?.id ?? chatSession(owner);
+    } catch {
+      return chatSession(owner);
+    }
+  }
+
+  /** Feature 149: /note, /notes, /note clear. In process memory only; no model, not charged. */
+  private handleNoteCommand(command: NoteCommand, owner: ApprovalOwner | undefined): CommandResult {
+    const text = (body: string): CommandResult => ({ status: 'tool_result', tool: 'memory', description: 'Short-term notes', text: body, isError: false });
+    if (command.action === 'usage') return { status: 'rejected', reason: command.message };
+    if (!this.memoryEnabled) return { status: 'rejected', reason: 'Memory is off (memory.enabled in vigyl.config.json).' };
+    if (owner === undefined) return { status: 'rejected', reason: 'A note needs a person, not a schedule or an API key.' };
+    const scope = this.layeredMemory.scopeFor(owner);
+    const session = this.memorySession(owner) ?? chatSession(owner);
+    if (command.action === 'list') return text(formatMemoryItems(this.layeredMemory.list(scope, 'short', session), scope));
+    if (!roleAtLeast(this.roleOf(owner), 'member')) return { status: 'rejected', reason: 'Only a person with the member role or above can keep notes.' };
+    if (command.action === 'clear') return text('Dropped ' + this.layeredMemory.short.clearSession(session) + ' note(s).');
+    const added = this.layeredMemory.short.add(scope, session, command.text, String(owner));
+    if (!added.ok) return { status: 'rejected', reason: 'Not kept: ' + added.reason + '.' };
+    return text('Noted as ' + added.note.id + ' for ' + (session.startsWith('chat-') ? 'this session' : 'incident ' + session) + '.');
   }
 
   private handleMemoryCommand(command: MemoryCommand, owner: ApprovalOwner | undefined): CommandResult {
     const text = (body: string): CommandResult => ({ status: 'tool_result', tool: 'memory', description: 'Server memory', text: body, isError: false });
     if (command.action === 'usage') return { status: 'rejected', reason: command.message };
     if (!this.memoryEnabled) return { status: 'rejected', reason: 'Server memory is off (memory.enabled in vigyl.config.json).' };
+    // Feature 149: a member of a team sees and changes that team's memory only.
+    const memory = this.semanticMemoryFor(owner);
     if (command.action === 'list') {
-      const load = this.memory.load();
+      const load = memory.load();
       if (!load.ok) return { status: 'rejected', reason: load.reason };
-      return text(formatFacts(this.memory.list()));
+      return text(formatFacts(memory.list()));
     }
     // Changing what every later request sees takes a person: not an API key, a webhook or a viewer.
     const role = this.roleOf(owner);
     if (!roleAtLeast(role, 'member')) return { status: 'rejected', reason: 'Only a person with the member role or above can change server memory.' };
     const actor = owner === undefined ? 'system' : String(owner);
     if (command.action === 'remember') {
-      const result = this.memory.remember(command.text, owner === undefined ? undefined : String(owner));
+      const result = memory.remember(command.text, owner === undefined ? undefined : String(owner));
       if (!result.ok) return { status: 'rejected', reason: 'Not remembered: ' + result.reason + '.' };
       audit(this.auditState, { type: 'memory_changed', actor, target: result.fact.id, outcome: 'success', detail: { event: 'remembered' } });
       return text('Remembered as ' + result.fact.id + ': ' + result.fact.text);
     }
-    const forgotten = this.memory.forget(command.id);
+    const forgotten = memory.forget(command.id);
     if (!forgotten) return { status: 'rejected', reason: 'No fact with id ' + command.id + ' (see /memory).' };
     audit(this.auditState, { type: 'memory_changed', actor, target: command.id, outcome: 'success', detail: { event: 'forgotten' } });
     return text('Forgot ' + command.id + '.');
@@ -2804,7 +2929,7 @@ export class VigylDaemon {
     let parsed: ParsedCommand;
     try {
       onProgress('🧠 Working out what would run (dry run: nothing runs)...');
-      const memory = this.memoryContext(command.request);
+      const memory = this.memoryContext(command.request, options.owner);
       parsed = await this.supervisor.parseCommand(command.request, {
         workspaceRoot: this.security.workspaceRoot,
         platform: process.platform,
@@ -3898,11 +4023,12 @@ export class VigylDaemon {
    * description, and each patch that got there its file and explanation.
    * Never the output: learnCommand and learnFix take none.
    */
-  private learnFromSuccess(parsed: ParsedCommand, patches: readonly AppliedPatch[]): void {
+  private learnFromSuccess(parsed: ParsedCommand, patches: readonly AppliedPatch[], owner?: ApprovalOwner): void {
     if (!this.memoryEnabled || this.config.memory?.learn === false) return;
     try {
-      this.memory.learnCommand({ command: parsed.command, description: parsed.description, destructive: this.isDestructiveCommand(parsed) });
-      for (const patch of patches) this.memory.learnFix({ file: patch.proposedPath, explanation: patch.explanation });
+      const memory = this.semanticMemoryFor(owner);
+      memory.learnCommand({ command: parsed.command, description: parsed.description, destructive: this.isDestructiveCommand(parsed) });
+      for (const patch of patches) memory.learnFix({ file: patch.proposedPath, explanation: patch.explanation });
     } catch (err) {
       logger.debug('Memory not updated', { reason: err instanceof Error ? err.message : String(err) });
     }
@@ -3924,9 +4050,9 @@ export class VigylDaemon {
    * result carries the last recording's id.
    */
   private async execute(parsed: ParsedCommand, onProgress: ProgressReporter, owner?: ApprovalOwner): Promise<CommandResult> {
-    if (this.recordingStore === undefined) return this.executeRun(parsed, onProgress);
+    if (this.recordingStore === undefined) return this.executeRun(parsed, onProgress, owner);
     const context: RecordingContext = { ...(owner === undefined ? {} : { owner: String(owner) }), ids: [] };
-    const result = await withRecordingContext(context, () => this.executeRun(parsed, onProgress));
+    const result = await withRecordingContext(context, () => this.executeRun(parsed, onProgress, owner));
     const recordingId = context.ids[context.ids.length - 1];
     if (recordingId !== undefined && (result.status === 'completed' || result.status === 'failed')) {
       return { ...result, recordingId };
@@ -3934,7 +4060,7 @@ export class VigylDaemon {
     return result;
   }
 
-  private async executeRun(parsed: ParsedCommand, onProgress: ProgressReporter): Promise<CommandResult> {
+  private async executeRun(parsed: ParsedCommand, onProgress: ProgressReporter, owner?: ApprovalOwner): Promise<CommandResult> {
     if (isDeployCommand(parsed)) {
       const frozen = this.devWorkflow.freezeBlock(parsed.command);
       if (frozen !== undefined) return { status: 'rejected', command: parsed.command, reason: frozen };
@@ -3971,7 +4097,7 @@ export class VigylDaemon {
       const confidence = confidenceView(parsed);
       if (heal.success) {
         if (isDeployCommand(parsed)) this.deployWatch.deployed({ kind: 'command', command: parsed.command });
-        this.learnFromSuccess(parsed, heal.patches);
+        this.learnFromSuccess(parsed, heal.patches, owner);
         return {
           status: 'completed',
           ...(commandId === undefined ? {} : { commandId }),

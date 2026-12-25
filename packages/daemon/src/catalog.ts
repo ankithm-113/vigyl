@@ -32,6 +32,8 @@ export const CatalogServiceSchema = z
     depends_on: z.array(z.string().regex(CATALOG_SERVICE_NAME_PATTERN)).max(CATALOG_LIMITS.depends).default([]),
     runbooks: z.array(z.string().regex(RUNBOOK_ID, 'a runbook id')).max(50).default([]),
     dashboards: z.array(z.string().url().max(500)).max(20).default([]),
+    /** Part 3 feature 152: where the service's code lives in the repo, as CODEOWNERS-style globs ("services/api/", "src/billing/**"). */
+    paths: z.array(z.string().min(1).max(200)).max(50).optional(),
     /** Hints for MCP tools, for example {"k8s_deployment": "api", "k8s_namespace": "prod"}. */
     mcp: z
       .record(z.string().regex(HINT_KEY, 'hint names are a-z, 0-9 and _'), z.string().min(1).max(200))

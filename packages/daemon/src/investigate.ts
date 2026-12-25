@@ -39,6 +39,8 @@ import {
   type ReadOnlyHub,
 } from './read-only';
 import { FENCE_CLOSE, FENCE_OPEN, fence } from './supervisor';
+import { compactText, compactionEnabled } from './compactor';
+import { formatSuspects, type Suspect } from './repo-graph';
 
 const NL = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -118,6 +120,8 @@ export interface InvestigationResult {
   durationMs: number;
   /** True when the total time limit stopped checks from running. */
   timedOut: boolean;
+  /** Part 3 feature 152: the likely files and their owners, from the repo graph. Not given to the model. */
+  suspects?: Suspect[];
 }
 
 /** Runs one allow-listed command. Default: a fresh Executor (PTY, sandbox, blocklist). */
@@ -138,6 +142,8 @@ export interface InvestigateDeps {
   health?: () => Promise<HealthMetrics | undefined>;
   logAnalysis?: (incident: IncidentInput) => Promise<string | undefined>;
   correlate?: (spikeAt: number, windowMin: number) => Promise<CorrelationResult>;
+  /** Part 3 feature 152: rank suspect files from the repo graph, given the check output. */
+  suspects?: (incident: IncidentInput, outputLines: readonly string[]) => Promise<Suspect[]>;
   settings?: Partial<InvestigateSettings>;
   /** Test seams in ms; otherwise the settings' seconds. */
   checkTimeoutMs?: number;
@@ -222,6 +228,19 @@ export function cleanOutput(text: string, limit = MAX_CHECK_OUTPUT): string {
     else out += char;
   }
   return out.length > limit ? out.slice(0, limit) + NL + `… cut at ${limit} characters` : out;
+}
+
+/**
+ * Feature 150: output longer than `limit` is compacted (error lines, workspace
+ * frames, lines naming the incident's words, the first and last lines) before
+ * the usual cut, instead of losing everything after the first `limit`
+ * characters. Output within the limit is exactly what cleanOutput gives.
+ */
+export function fitOutput(text: string, limit = MAX_CHECK_OUTPUT, terms?: string): string {
+  const cleaned = cleanOutput(text, Number.MAX_SAFE_INTEGER);
+  if (!compactionEnabled() || cleaned.length <= limit) return cleanOutput(text, limit);
+  const compacted = compactText(cleaned, { maxLines: 100_000, maxChars: Math.max(200, limit - 64), ...(terms === undefined ? {} : { terms }) });
+  return cleanOutput(compacted.text, limit);
 }
 
 function oneLine(text: unknown, limit = MAX_TEXT): string {
@@ -330,7 +349,7 @@ export function evidenceBlock(parts: {
     `Health now (measured by Vigyl): ${healthText}`,
     '',
     'Log analysis of the service:',
-    fence(cleanOutput(parts.logs ?? 'not available', MAX_EVIDENCE_CHARS), 'investigation logs'),
+    fence(fitOutput(parts.logs ?? 'not available', MAX_EVIDENCE_CHARS, [incident.title, ...incident.symptoms].join(' ')), 'investigation logs'),
     '',
     'Changes before the incident, most suspicious first:',
     fence(cleanOutput(changeText, MAX_EVIDENCE_CHARS)),
@@ -453,7 +472,7 @@ function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  */
 export async function runChecks(
   planned: readonly PlannedCheck[],
-  options: { concurrency: number; checkMs: number; deadline: number; now: () => number },
+  options: { concurrency: number; checkMs: number; deadline: number; now: () => number; terms?: string },
 ): Promise<{ outcomes: CheckOutcome[]; timedOut: boolean }> {
   const outcomes = planned.map((check) => ({ ...check.outcome }));
   let next = 0;
@@ -479,7 +498,7 @@ export async function runChecks(
       try {
         const result = await raceTimeout(check.run(limit), limit);
         outcome.status = result.status;
-        outcome.output = cleanOutput(result.output);
+        outcome.output = fitOutput(result.output, MAX_CHECK_OUTPUT, options.terms);
       } catch (err) {
         if (err instanceof CheckTimeout) {
           outcome.status = 'timeout';
@@ -678,6 +697,7 @@ export async function investigate(rawIncident: IncidentInput, deps: InvestigateD
     checkMs,
     deadline: started + totalMs,
     now,
+    terms: [incident.title, incident.service ?? '', ...incident.symptoms].join(' '),
   });
   const withChecks = hypotheses.map((h, hi) => ({
     title: h.title,
@@ -734,9 +754,19 @@ export async function investigate(rawIncident: IncidentInput, deps: InvestigateD
     refused: outcomes.filter((o) => o.status === 'refused').length,
     timedOut,
   });
+  let suspects: Suspect[] | undefined;
+  if (deps.suspects !== undefined) {
+    try {
+      const outputLines = withChecks.flatMap((h) => h.checks.flatMap((check) => check.output.split(NL)));
+      suspects = await deps.suspects(incident, [...incident.symptoms, ...outputLines]);
+    } catch {
+      suspects = undefined;
+    }
+  }
   return {
     incident,
     hypotheses: ranked,
+    ...(suspects === undefined || suspects.length === 0 ? {} : { suspects }),
     ...(correlation ? { correlation } : {}),
     evidence: { alerts: alerts.length, health: health !== undefined, logs: logs !== undefined, changes: correlation?.changes.length ?? 0 },
     durationMs: now() - started,
@@ -772,6 +802,7 @@ export function formatInvestigation(result: InvestigationResult): string {
   const skipped = result.correlation?.skipped ?? [];
   if (skipped.length > 0) lines.push('', `Skipped sources: ${skipped.map((s) => s.source).join(', ')}`);
   if (result.timedOut) lines.push('', 'Some checks did not run: the time limit was reached.');
+  if (result.suspects !== undefined && result.suspects.length > 0) lines.push('', 'Likely files and owners (repo graph):', formatSuspects(result.suspects));
   lines.push('', 'Investigation only reads; nothing was changed.');
   return lines.join(NL);
 }

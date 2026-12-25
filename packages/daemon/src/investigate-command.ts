@@ -79,6 +79,8 @@ export interface InvestigateWiring {
   alerts?: () => readonly AlertRecord[];
   runCommand?: CheckCommandRunner;
   onProgress?: (message: string) => void;
+  /** Part 3 feature 152: suspect files from the repo graph. */
+  suspects?: InvestigateDeps['suspects'];
 }
 
 /** The workspace's .vigyl: where the audit log lives. */
@@ -111,6 +113,7 @@ export function buildInvestigateDeps(wiring: InvestigateWiring): InvestigateDeps
     ...(wiring.alerts ? { alerts: wiring.alerts } : {}),
     ...(wiring.runCommand ? { runCommand: wiring.runCommand } : {}),
     ...(wiring.onProgress ? { onProgress: wiring.onProgress } : {}),
+    ...(wiring.suspects ? { suspects: wiring.suspects } : {}),
     health: () => collectMetrics(wiring.workspaceRoot),
     logAnalysis: async (incident) => {
       if (incident.service === undefined || !wiring.settings.analyze_logs) return undefined;
