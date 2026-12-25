@@ -1543,3 +1543,85 @@ Would a 15-minute call be useful?
 Ankith
 ```
 
+# v2.0.0 launch copy
+
+One set of posts for everything since v0.7.0 (v1.0.0 to v2.0.0). Posting each
+version on its own would be noise; post this once.
+
+## 0. Before posting
+
+- Post the release, not prices or offers: checkout, referrals and the marketplace
+  need vigyl.dev, the billing server and Stripe live first.
+- Be exact about testing: every integration is built and tested against fakes of
+  the real APIs; none has run against a real account yet. Do not write "works
+  with" for anything you have not run yourself. After a live check, you can.
+- No compliance claims: governance gives you records (who approved what, which
+  model), not "EU AI Act compliant" or "SOC 2".
+- No SLA or uptime promise; Vigyl runs on the user's own servers.
+- Answer comments yourself. If someone finds a bug, say thanks and open an issue.
+
+## 1. X / Twitter - one post
+
+```
+Vigyl v2.0.0 is out: an AI ops agent for your own servers, where a person
+approves every change.
+
+New since v0.7:
+- Kubernetes, CI/CD, clouds, Datadog/Grafana/Prometheus
+- incident investigation, runbooks, postmortems
+- MCP + A2A: use it from Claude Desktop/Cursor, or from other agents
+- autonomy levels you set per service (destructive always asks)
+- local models (Ollama, llama.cpp, vLLM)
+
+Open source, AGPL.
+npm install -g @vigylx/cli
+https://github.com/ankithm-113/vigyl/releases/tag/v2.0.0
+```
+
+## 2. Reddit (r/devops or r/selfhosted) - one post
+
+Title: Vigyl 2.0: an open-source ops agent where a person approves every change
+
+```
+I build Vigyl, an open-source (AGPL) agent that runs on your own server. You
+ask in plain English from a phone app, chat or the terminal; it proposes the
+command, shows you exactly what will run, and waits for your approval.
+Destructive actions can only be approved in the app, with your fingerprint.
+
+2.0 is a big release. The parts I think matter most here:
+
+- It reads freely and asks before every write. Autonomy is opt-in per service
+  and action, starts at "suggest", only an admin can raise it, and one bad
+  outcome lowers it. Destructive actions ask at every level.
+- It attacks itself: a built-in red team runs prompt-injection and
+  obfuscation scenarios against the approval gates. The first run found that
+  `echo <base64> | base64 -d | sh` got through if the model was fooled. That
+  is fixed and pinned in a test: hidden execution always asks now.
+- Kubernetes, CI pipelines (GitHub Actions, GitLab, Jenkins and more), AWS/
+  GCP/Azure, Datadog, Grafana, Prometheus, PagerDuty, about 60 MCP servers in all.
+- It works with local models (Ollama, llama.cpp, vLLM, LM Studio) if you do not
+  want anything to leave the box.
+- MCP and A2A: drive it from Claude Desktop or Cursor, or let another agent
+  send it tasks. A remote agent can never approve anything.
+
+Honest status: every integration is tested against faithful fakes of the real
+APIs; I have not run them all against real accounts yet. Bug reports welcome.
+
+Repo: https://github.com/ankithm-113/vigyl
+Install: npm install -g @vigylx/cli
+```
+
+## 3. Hacker News - follow-up comment on the original Show HN (not a new post)
+
+```
+Update, since a few people asked what happened next: Vigyl is at 2.0.
+
+The design rule held: it reads on its own and asks a person before any change.
+New is graduated autonomy (opt-in per service; destructive always asks), a red
+team that runs attacks against the approval gates (it found a real bypass with
+base64 piped into sh, now fixed), MCP/A2A support, local models, and an audit
+trail that records which model proposed each action and who approved it.
+
+Everything is tested against fakes of the real APIs; live checks are next.
+Release notes: https://github.com/ankithm-113/vigyl/releases/tag/v2.0.0
+```
