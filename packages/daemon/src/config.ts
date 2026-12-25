@@ -24,6 +24,9 @@ import { AutoBanConfigSchema, DriftConfigSchema, LoginWatchConfigSchema, SafeMod
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { DataMaskConfigSchema } from './data-mask';
 import { vaultRefError } from './vault-refs';
+import { McpAccessConfigSchema } from './mcp-access';
+import { McpGatewayConfigSchema } from './mcp-gateway-config';
+import { checkRemoteUrl } from './mcp-remote';
 import { TwoPersonConfigSchema } from './two-person';
 import { SloConfigSchema } from './slo';
 import { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
@@ -1350,8 +1353,31 @@ export const VigylConfigSchema = z
         z
           .object({
             name: z.string().min(1, 'needs a name'),
-            command: z.string().min(1, 'needs a command to run'),
+            // Empty only for a remote server (url below): exactly one of the two is given.
+            command: z.string().default(''),
             args: z.array(z.string()).default([]),
+            // Part 3 feature 124: a remote server over Streamable HTTP. https,
+            // or http on loopback only (mcp-remote.ts checkRemoteUrl).
+            url: z
+              .string()
+              .superRefine((value, ctx) => {
+                const checked = checkRemoteUrl(value);
+                if (!checked.ok) ctx.addIssue({ code: z.ZodIssueCode.custom, message: checked.error });
+              })
+              .optional(),
+            // OAuth 2.1 for a remote server; tokens are stored by `vigyl mcp login`, never here.
+            oauth: z
+              .object({
+                client_id: z.string().min(1).optional(),
+                client_metadata_url: z
+                  .string()
+                  .refine((value) => value.startsWith('https://'), { error: 'client_metadata_url must be an https URL' })
+                  .optional(),
+                scopes: z.array(z.string().min(1)).default([]),
+                redirect_port: z.number().int().min(1024).max(65535).default(8477),
+              })
+              .strict()
+              .optional(),
             // Values may reference the daemon's own environment as ${VAR};
             // credentials are passed to the child this way rather than on the
             // command line, where they would appear in a process listing.
@@ -1379,8 +1405,16 @@ export const VigylConfigSchema = z
             permissions: PluginPermissionsSchema.optional(),
           })
           .strict()
-          .refine((server) => server.plugin || server.trust_tools.length === 0, {
-            error: 'trust_tools applies only to a plugin (plugin: true)',
+          .refine((server) => (server.url === undefined) !== (server.command.trim() === ''), {
+            error: 'give either a command (a local server) or a url (a remote server), not both',
+            path: ['command'],
+          })
+          .refine((server) => server.url !== undefined || server.oauth === undefined, {
+            error: 'oauth applies only to a remote server (url)',
+            path: ['oauth'],
+          })
+          .refine((server) => server.plugin || server.url !== undefined || server.trust_tools.length === 0, {
+            error: 'trust_tools applies only to a plugin (plugin: true) or a remote server (url)',
             path: ['trust_tools'],
           })
           .refine((server) => server.plugin || server.permissions === undefined, {
@@ -1389,6 +1423,12 @@ export const VigylConfigSchema = z
           }),
       )
       .default([]),
+
+    // Part 3 feature 125: which roles may use which MCP server. Optional: off when absent.
+    mcp_access: McpAccessConfigSchema.optional(),
+
+    // Part 3 feature 128: the local MCP gateway. Optional: off when absent.
+    mcp_gateway: McpGatewayConfigSchema.optional(),
 
     self_heal: z
       .object({

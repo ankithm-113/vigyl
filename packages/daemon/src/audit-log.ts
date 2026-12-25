@@ -86,6 +86,8 @@ export const AUDIT_EVENT_TYPES = [
   'ip_ban',
   'drift',
   'injection_suspected',
+  // Part 3 feature 128: one tool call through the MCP gateway (mcp-gateway.ts); detail.client is the key id.
+  'mcp_gateway_call',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

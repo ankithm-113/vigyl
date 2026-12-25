@@ -49,6 +49,8 @@ import {
   slackOptionsFromConfig,
   startApiServer,
   startDashboard,
+  startMcpGateway,
+  type McpGateway,
   startWebhookServer,
   teamsOptionsFromConfig,
   whatsappOptionsFromConfig,
@@ -206,6 +208,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       })(),
       // Part 2: /health (snapshot, service map, uptime, forecasts), for the token session only.
       health: daemon.health,
+      // Part 3 feature 123: a tool's MCP App page at /mcp-app, sandboxed, token session only.
+      mcpApps: { page: (tool: string) => daemon.mcpAppPage(tool) },
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),
@@ -416,6 +420,29 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     }
   }
 
+  // Part 3 feature 128: the MCP gateway, off unless mcp_gateway.enabled. Loopback
+  // only; keys with mcp:gateway; approvals go to the owner like the API's do.
+  let gateway: McpGateway | undefined;
+  if (config.mcp_gateway?.enabled === true) {
+    const settings = config.mcp_gateway;
+    gateway = await startMcpGateway({
+      daemon: {
+        gatewayTools: () => daemon.gatewayTools(),
+        gatewayToolCall: (call, owner, delegates) => daemon.gatewayToolCall(call, owner, delegates),
+      },
+      workspaceRoot: config.workspace_root,
+      host: settings.host,
+      port: settings.port,
+      requestsPerMinute: settings.requests_per_minute,
+      approvers: ownerApprovers,
+      requestApproval: askOwner,
+      approvalWaitMs: (settings.approval_wait_seconds > 0 ? settings.approval_wait_seconds : config.hitl.timeout_seconds) * 1000,
+    });
+    if (gateway === undefined) {
+      console.error(chalk.yellow(`⚠ MCP gateway did not start on ${settings.host}:${settings.port} (see the log).`));
+    }
+  }
+
   // The detached child writes its own record: `vigyl start` writes one for the
   // child pid it spawned, but in foreground mode nobody else knows we exist.
   writePidRecord(
@@ -443,6 +470,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
         if (webhooks) await webhooks.stop();
         if (whatsapp) await whatsapp.stop();
         if (api) await api.stop();
+        if (gateway) await gateway.stop();
         await daemon.stop();
       } catch (err) {
         logger.warn('Error during shutdown', {

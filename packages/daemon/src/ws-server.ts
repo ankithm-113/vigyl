@@ -46,7 +46,7 @@ import type { OnCallStore } from './oncall';
 import { METRICS_MESSAGES, type MetricsOutcome } from './metrics';
 import type { AnalysisOutcome, ApprovalRequiredResult, BillingStatus } from './daemon';
 import type { InvestigationOutcome } from './investigate-command';
-import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource } from './agent-state';
+import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource, type McpProgressEntry } from './agent-state';
 import { DeviceAlertLimiter, type AlertEvent, type AlertFeedLike, type AlertRecord } from './alerts';
 import type { WarRoomView } from './warroom';
 import { FullOutputCache, applyLowBandwidth, isRequestId, logsReplyText } from './low-bandwidth';
@@ -149,7 +149,12 @@ export type ServerEventType =
 export interface AgentStateEvent {
   id: 'agent_state';
   type: 'agent_state';
-  payload: AgentState;
+  /**
+   * Part 3 feature 122: `mcpProgress` lists long MCP calls still running, so a
+   * device that reconnects mid-deploy sees it. Additive and present only when
+   * something is running: older apps ignore the extra field.
+   */
+  payload: AgentState & { mcpProgress?: McpProgressEntry[] };
 }
 
 /**
@@ -1346,7 +1351,7 @@ export class VigylWebSocketServer {
     // The pipeline screen starts from the truth, not from "all idle": a device
     // that connects mid-command sees what is running now.
     const agents = this.daemon.agentState;
-    if (agents) this.send(socket, agentStateEvent(agents.state));
+    if (agents) this.send(socket, agentStateEvent(agents.state, agents.mcpProgress));
     this.replayPushedApprovals(client);
 
     socket.on('pong', () => {
@@ -1515,7 +1520,7 @@ export class VigylWebSocketServer {
 
   /** Send the agents' state to every connected device. */
   broadcastAgentState(state: Readonly<AgentState>): void {
-    const event = agentStateEvent(state);
+    const event = agentStateEvent(state, this.daemon.agentState?.mcpProgress);
     for (const client of this.clients.values()) this.send(client.socket, event);
   }
 
@@ -1604,7 +1609,7 @@ function requesterLabel(value: string): string {
   return trimmed === '' ? 'a chat' : trimmed;
 }
 
-function agentStateEvent(state: Readonly<AgentState>): AgentStateEvent {
+export function agentStateEvent(state: Readonly<AgentState>, progress?: readonly McpProgressEntry[]): AgentStateEvent {
   return {
     id: 'agent_state',
     type: 'agent_state',
@@ -1613,6 +1618,7 @@ function agentStateEvent(state: Readonly<AgentState>): AgentStateEvent {
       machinePeer: state.machinePeer,
       monitor: state.monitor,
       mcpGuy: state.mcpGuy,
+      ...(progress !== undefined && progress.length > 0 ? { mcpProgress: progress.map((entry) => ({ ...entry })) } : {}),
     },
   };
 }

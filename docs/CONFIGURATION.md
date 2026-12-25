@@ -1451,6 +1451,60 @@ To write a new server, run `vigyl mcp scaffold <name>` in a Vigyl checkout:
 it creates `packages/mcp-servers/src/<name>/` (server and test) and the
 `vigyl-mcp-<name>` bin.
 
+`vigyl integrations` also shows the MCP revision each server negotiated
+(`MCP 2025-11-25 (stdio)`), from `--check` or from the daemon's last
+connection. The SDK speaks the handshake revisions up to 2025-11-25; a server
+that speaks only the stateless 2026-07-28 revision is reported as such
+(docs/MCP-SPEC-STATUS.md).
+
+### Remote servers, access, gateway (part 3)
+
+A remote server has a `url` instead of a `command` (https, or http on
+loopback only), and an optional `oauth` block for sign-in with
+`vigyl mcp login <name>`. Its tools are treated like a plugin's: approval
+unless named in `trust_tools`. See docs/REMOTE-MCP.md.
+
+```json
+{
+  "mcp_servers": [
+    { "name": "acme-tools", "url": "https://mcp.acme.example/mcp", "oauth": { "scopes": [], "redirect_port": 8477 }, "trust_tools": [] }
+  ],
+  "mcp_access": {
+    "enabled": false,
+    "default": "allow",
+    "servers": { "prod-db": { "roles": ["owner", "admin"] } }
+  },
+  "mcp_gateway": {
+    "enabled": false,
+    "host": "127.0.0.1",
+    "port": 8476,
+    "requests_per_minute": 60,
+    "approval_wait_seconds": 0
+  }
+}
+```
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `mcp_servers[].url` | none | A remote server over Streamable HTTP. Give either `url` or `command`. |
+| `mcp_servers[].oauth.client_id` | none | A client registered in advance; otherwise Vigyl registers itself |
+| `mcp_servers[].oauth.client_metadata_url` | none | An https URL serving Vigyl's client metadata document |
+| `mcp_servers[].oauth.scopes` | `[]` | Scopes asked for at first sign-in |
+| `mcp_servers[].oauth.redirect_port` | `8477` | The 127.0.0.1 port the browser returns to |
+| `mcp_access.enabled` | `false` | Check which roles may use which server (docs/MCP-ACCESS.md) |
+| `mcp_access.default` | `allow` | For a server not listed: `allow` or `deny` |
+| `mcp_access.servers.<name>.roles` | none | Roles that may use it: owner, admin, member, viewer, api, system |
+| `mcp_gateway.enabled` | `false` | The local MCP gateway (docs/MCP-GATEWAY.md); `vigyl mcp gateway` turns it on |
+| `mcp_gateway.host` | `127.0.0.1` | 127.0.0.1, ::1 or localhost; nothing else is accepted |
+| `mcp_gateway.port` | `8476` | Port |
+| `mcp_gateway.requests_per_minute` | `60` | Per gateway key |
+| `mcp_gateway.approval_wait_seconds` | `0` | How long a call waits for the owner; 0 means `hitl.timeout_seconds` |
+
+Gateway clients use API keys with the `mcp:gateway` scope
+(`vigyl api-key create --name cursor --scope mcp:gateway`). Tokens from
+`vigyl mcp login` are kept in `.vigyl/mcp-oauth/` (0600), never in this file.
+Vigyl's own abilities as an MCP server are `vigyl-mcp-self` (docs/MCP-SELF.md).
+
 ## Runtime state
 
 Everything Vigyl writes lives under `.vigyl/` beside your config:

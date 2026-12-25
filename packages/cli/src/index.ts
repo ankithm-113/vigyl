@@ -1423,7 +1423,61 @@ llm
 // `vigyl mcp scaffold <name>` — a new MCP server, from a Vigyl checkout (Month 11).
 const mcp = program
   .command('mcp')
-  .description('Tools for building MCP servers in a Vigyl checkout');
+  .description('MCP servers: remote sign-in, the registry, the gateway, and building servers in a checkout');
+
+// Part 3 features 124, 127, 128: remote sign-in, the registry, the gateway.
+mcp
+  .command('login')
+  .description('Sign in to a remote MCP server (OAuth 2.1 with PKCE); tokens go to .vigyl/mcp-oauth, mode 0600')
+  .argument('<name>', 'the mcp_servers entry (one with a url)')
+  .option('--scope <scopes>', 'extra scopes to ask for now, space-separated (on top of those granted and those a tool asked for)')
+  .action(async (name: string, options: { scope?: string }) => {
+    const { mcpLogin } = await import('./commands/mcp-hub');
+    finish(await mcpLogin(name, options));
+  });
+
+mcp
+  .command('logout')
+  .description("Forget a remote MCP server's tokens")
+  .argument('<name>', 'the mcp_servers entry')
+  .action(async (name: string) => {
+    const { mcpLogout } = await import('./commands/mcp-hub');
+    finish(mcpLogout(name));
+  });
+
+mcp
+  .command('search')
+  .description('Search the official MCP Registry (preview): versions, publisher, verification, requested permissions')
+  .argument('<query>', 'words to search for')
+  .option('--json', 'print the results as JSON')
+  .option('--registry <url>', 'another registry with the same API (https); its entries show as unverified')
+  .action(async (query: string, options: { json?: boolean; registry?: string }) => {
+    const { mcpSearch } = await import('./commands/mcp-hub');
+    finish(await mcpSearch(query, options));
+  });
+
+mcp
+  .command('add')
+  .description('Add a registry server to vigyl.config.json, disabled: npm packages through the plugin installer, remotes as a url entry')
+  .argument('<id>', 'the registry name, e.g. io.github.owner/server')
+  .option('--name <name>', 'the mcp_servers name to use (default: the last part of the id)')
+  .option('--version <version>', 'a published version (default: latest)')
+  .option('--registry <url>', 'another registry with the same API (https)')
+  .option('-y, --yes', 'skip the typed confirmation')
+  .action(async (id: string, options: { name?: string; version?: string; registry?: string; yes?: boolean }) => {
+    const { mcpAdd } = await import('./commands/mcp-hub');
+    finish(await mcpAdd(id, options));
+  });
+
+mcp
+  .command('gateway')
+  .description('Turn on the local MCP gateway (loopback only, mcp:gateway keys) and print how clients connect')
+  .option('--port <port>', 'the port, default 8476')
+  .option('--disable', 'turn it off instead')
+  .action(async (options: { port?: string; disable?: boolean }) => {
+    const { mcpGateway } = await import('./commands/mcp-hub');
+    finish(mcpGateway(options));
+  });
 
 mcp
   .command('scaffold')

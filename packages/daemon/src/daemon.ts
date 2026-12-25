@@ -40,6 +40,8 @@ import { matchTwoPerson, twoPersonReason, type TwoPersonRequest } from './two-pe
 import { TeamProcess, type TeamProcessResult } from './team-process';
 import type { WarRoomService } from './warroom';
 import type { PendingSummary } from './handover';
+import { checkMcpAccess } from './mcp-access';
+import type { McpAppPage } from './mcp-ui';
 import {
   McpHub,
   type McpClientFactory,
@@ -656,7 +658,13 @@ export class VigylDaemon {
     this.reviewerLlm = parts.reviewer ?? (config.llm?.agents?.reviewer === undefined ? undefined : createProvider(resolveLlm(config, 'reviewer'), 'reviewer'));
     // Each tool call's outcome goes to .vigyl/integrations.json for `vigyl integrations` (Month 11).
     const health = createIntegrationHealthStore(config.workspace_root, config.mcp_servers ?? []);
-    this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory, health } : { health });
+    // Part 3: remote servers keep their sign-ins in .vigyl/mcp-oauth; mcp_access is enforced in the hub too.
+    this.mcp = new McpHub(config.mcp_servers ?? [], {
+      ...(parts.mcpFactory ? { factory: parts.mcpFactory } : {}),
+      health,
+      stateDir: path.join(config.workspace_root, '.vigyl'),
+      ...(config.mcp_access === undefined ? {} : { access: config.mcp_access }),
+    });
     this.ciHealer = new CiHealer({
       config: () => this.config.ci_heal ?? CiHealConfigSchema.parse({}),
       hub: this.mcp,
@@ -1505,6 +1513,16 @@ export class VigylDaemon {
       return refusal;
     }
 
+    // Part 3 feature 125: mcp_access before any approval is filed; the hub checks it again when the call runs.
+    const access = checkMcpAccess(this.config.mcp_access, call.serverId, this.roleOf(options.owner));
+    if (!access.allowed) {
+      this.billing.refundCommand?.();
+      audit(this.auditState, { type: 'policy_decision', actor: options.owner === undefined ? 'system' : String(options.owner), target: call.tool, outcome: 'denied', detail: { action: 'deny', rule: 'mcp_access', server: call.serverId } });
+      const refusal: CommandResult = { status: 'rejected', command: call.tool, reason: access.reason };
+      this.remember(options.owner, userMessage, refusal);
+      return refusal;
+    }
+
     // The gate reads the tool's own annotations and the operator's keywords.
     // Nothing the model said about its request is consulted here.
     const gate = toolGate(this.mcp.findTool(call.tool), call, this.config.hitl.require_for);
@@ -1559,9 +1577,66 @@ export class VigylDaemon {
     }
 
     onProgress(`📋 ${call.description}`);
-    const result = await this.runTool(call);
+    const result = await this.runTool(call, this.roleOf(options.owner));
     this.remember(options.owner, userMessage, result);
     return result;
+  }
+
+  /**
+   * Part 3 feature 128: one tool call from an MCP gateway client
+   * (mcp-gateway.ts). The same order as a routed tool call: mcp_access, the
+   * policy (deny, or reasons to ask), the tool gate, the deploy error budget;
+   * anything that needs a person is filed as an ordinary tool approval and
+   * goes to the owner's app and chats. The owner is api:<keyId>, so the
+   * approval store refuses any claim the client itself makes (hitl.ts).
+   * There is no model here: the client names the tool and its arguments.
+   */
+  async gatewayToolCall(call: McpToolCall, owner: string, delegates: readonly ApprovalDelegate[] = []): Promise<CommandResult> {
+    const tool = this.mcp.findTool(call.tool);
+    if (tool === undefined || tool.serverId !== call.serverId) {
+      return { status: 'rejected', command: call.tool, reason: `"${call.tool}" is not a tool this daemon knows about` };
+    }
+    const role = this.roleOf(owner);
+    const access = checkMcpAccess(this.config.mcp_access, call.serverId, role);
+    if (!access.allowed) {
+      audit(this.auditState, { type: 'policy_decision', actor: owner, target: call.tool, outcome: 'denied', detail: { action: 'deny', rule: 'mcp_access', server: call.serverId } });
+      return { status: 'rejected', command: call.tool, reason: access.reason };
+    }
+    const policy = this.checkPolicy(owner, (context) => toolRequest(tool, call, context));
+    if (policy.action === 'deny') return { status: 'rejected', command: call.tool, reason: policy.message };
+    const gate = toolGate(tool, call, this.config.hitl.require_for);
+    const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons];
+    if (DEPLOY_TOOLS.has(call.tool)) {
+      const budget = this.teamProcess.deployBudget();
+      if (budget.block !== undefined) return { status: 'rejected', command: call.tool, reason: budget.block };
+      reasons.push(...budget.reasons);
+    }
+    if (gate.needsApproval || reasons.length > 0) {
+      this.counts.approvalsRequested += 1;
+      const approval = this.createToolApproval(call, reasons, owner, delegates, this.approversFor(policy));
+      this.trackDecision(approval.id, this.toolSubject(call, policy.action === 'require_approval' ? policy.ruleIds : []));
+      auditApproval(this.auditState, 'approval_requested', owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id), via: 'mcp_gateway' });
+      return {
+        status: 'approval_required',
+        approvalId: approval.id,
+        command: `${call.tool} ${JSON.stringify(call.args)}`,
+        description: call.description,
+        isDestructive: tool.destructive === true,
+        expiresAt: approval.expiresAt,
+        reasons,
+      };
+    }
+    return this.runTool(call, role);
+  }
+
+  /** The tools the gateway may list: everything the hub connected. */
+  gatewayTools(): readonly McpTool[] {
+    return this.mcp.getToolManifest();
+  }
+
+  /** Part 3 feature 123: a tool's MCP App page, for the dashboard's sandbox. */
+  mcpAppPage(tool: string): Promise<McpAppPage | undefined> {
+    return this.mcp.readAppPage(tool);
   }
 
   /**
@@ -1936,7 +2011,7 @@ export class VigylDaemon {
   }
 
   /** Call a tool that has already been allowed. */
-  private async runTool(call: McpToolCall): Promise<ToolCallResult> {
+  private async runTool(call: McpToolCall, requester?: RequesterRole): Promise<ToolCallResult> {
     if (SECRETS_GATE_TOOLS.has(call.tool)) {
       // Part 2, feature 88: a deploy inside a freeze is refused unless an override was approved.
       const frozen = this.devWorkflow.freezeBlock(call.tool);
@@ -1949,7 +2024,7 @@ export class VigylDaemon {
     this.counts.toolCalls += 1;
     this.counts.toolsByServer[call.serverId] = (this.counts.toolsByServer[call.serverId] ?? 0) + 1;
     try {
-      const raw = await this.mcp.callTool(call.tool, call.args);
+      const raw = await this.mcp.callTool(call.tool, call.args, requester === undefined ? {} : { requester });
       if (raw.isError === true) this.counts.toolErrors += 1;
       const text = resultToText(raw);
       // Feature 102: a tool result is untrusted data; a hit shows as a warning on the result.
@@ -2111,7 +2186,7 @@ export class VigylDaemon {
         return fromPlaybook;
       }
       onProgress(`📋 ${call.description}`);
-      const toolResult = await this.runTool(call);
+      const toolResult = await this.runTool(call, this.roleOf(toolClaim.approval.owner));
       this.remember(options.owner, call.description, toolResult);
       this.automationSettled(approvalId, 'approved', toolResult);
       return toolResult;
