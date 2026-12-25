@@ -1,6 +1,6 @@
 {
   "name": "vigyl-browser-extension",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "private": true,
   "description": "Right-click selected error text to ask your local Vigyl daemon what went wrong. Manifest V3, Chrome and Firefox.",
   "license": "AGPL-3.0-only",

@@ -88,7 +88,7 @@ describe('Expo app configuration', () => {
   it('keeps the app identifiers and marketing version', () => {
     assert.equal(record(expo.ios).bundleIdentifier, 'com.nulldesk.vigyl');
     assert.equal(record(expo.android).package, 'com.nulldesk.vigyl');
-    assert.equal(expo.version, '2.0.1');
+    assert.equal(expo.version, '2.0.2');
   });
 
   it('keeps remote notifications disabled', () => {

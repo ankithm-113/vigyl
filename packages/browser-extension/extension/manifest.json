@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Vigyl: send to diagnosis",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "Right-click selected error text or a CI log line to ask your local Vigyl daemon what went wrong. Sends only the selected text, never cookies or the page.",
   "permissions": ["contextMenus", "storage"],
   "host_permissions": ["http://127.0.0.1/*", "http://[::1]/*"],

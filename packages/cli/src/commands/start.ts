@@ -69,7 +69,7 @@ export async function start(options: StartOptions = {}, cwd: string = process.cw
       pid: spawned.pid,
       startedAt: Date.now(),
       workspaceRoot: config.workspace_root,
-      version: '2.0.1',
+      version: '2.0.2',
     },
     cwd,
   );
