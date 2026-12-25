@@ -55,6 +55,9 @@ import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
 import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard-workflows';
 import { RecordingsController, type DashboardRecordingsSource } from './dashboard-recordings';
 import { LLM_USAGE_PATH, WHY_PATH, renderLlmUsageBody, renderWhyBody, renderWhyList, type DashboardWhySource } from './dashboard-why';
+import { PURCHASES_PATH, USAGE_PATH, renderPurchasesBody, renderUsageBody } from './dashboard-economy';
+import type { PurchasesFile } from './purchases';
+import type { UsageMeterReport } from './usage-metering';
 import type { UsageReport } from './llm-usage';
 import { HEALTH_MAP_PATH, HEALTH_PATH, renderHealthBody, type DashboardHealthSource } from './dashboard-health';
 import { INFRA_JSON_PATH, INFRA_PATH, MEMORY_PATH, infraJson, renderInfraBody, renderMemoryBody, type DashboardMemorySource } from './dashboard-memory';
@@ -172,6 +175,10 @@ export interface DashboardOptions {
   inbox?: { items(viewer: string): InboxItem[] };
   /** Part 3 feature 165: saved panels at /panels and /panels/<id>, token session only. Without it 404. */
   panels?: { list(): PanelSpec[]; show(id: string): Promise<PanelOutcome> };
+  /** Part 3 feature 179: budget, waiting purchases and receipts at /purchases (read-only). Token session only. */
+  purchases?: () => { file?: PurchasesFile; error?: string };
+  /** Part 3 feature 180: the metered usage report at /usage. Token session only. */
+  usage?: () => UsageMeterReport;
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -1021,6 +1028,14 @@ export class DashboardServer {
           })(),
           res,
         );
+        return;
+      }
+      if (url.pathname === PURCHASES_PATH && this.options.purchases !== undefined && session.email === undefined) {
+        this.send(res, 200, page('Vigyl purchases', renderPurchasesBody(this.options.purchases())), {}, pageHeaders);
+        return;
+      }
+      if (url.pathname === USAGE_PATH && this.options.usage !== undefined && session.email === undefined) {
+        this.send(res, 200, page('Vigyl usage', renderUsageBody(this.options.usage())), {}, pageHeaders);
         return;
       }
       if (url.pathname === TEAM_USAGE_PATH && this.options.teamUsage !== undefined) {

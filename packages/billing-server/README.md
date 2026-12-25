@@ -22,6 +22,9 @@ Each is off until its variables are set; a bad value turns only that feature off
 | Variable | Default | Meaning |
 |---|---|---|
 | `CREDIT_PACKS` | none | `500:price_a,2000:price_b`: one-time packs of command credits ([docs/CREDITS.md](../../docs/CREDITS.md)) |
+| `PAID_CALL_PRODUCTS` | none | `audit_server:5:status`: read-only pay-per-call products, paid in credits ([docs/PAY-PER-CALL.md](../../docs/PAY-PER-CALL.md)); needs `PAID_CALL_DAEMON_URL` and `PAID_CALL_DAEMON_KEY` |
+| `AGENT_LISTINGS_PATH` | none | packaged-agent listings ([docs/AGENT-MARKETPLACE.md](../../docs/AGENT-MARKETPLACE.md)) |
+| `SAVINGS_SHARE_BPS` | none | the savings-share plan's share of verified savings ([docs/SAVINGS-SHARE.md](../../docs/SAVINGS-SHARE.md)) |
 | `STUDENT_OSS_PROGRAM` | off | `on`: free PRO for 12 months for students and maintainers ([docs/STUDENT-OSS.md](../../docs/STUDENT-OSS.md)); needs the portal |
 | `STUDENT_DOMAINS` | none | extra school domains on top of .edu and .ac.<cc> |
 | `OSS_AUTO_APPROVE` | on | `off`: a passing maintainer check still waits for `POST /admin/programs/<id>/approve` |

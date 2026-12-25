@@ -1970,3 +1970,42 @@ export { checkImage, diagnoseImage, diagnosisText, type ImageDiagnosis } from '.
 export { buildInbox, inboxText, renderInboxBody, type InboxItem, type InboxSources } from './inbox';
 export { PanelService, PanelStore, TEMPLATES as PANEL_TEMPLATES, validatePanelDef, type PanelSpec } from './panels';
 export { interfacesWiring, type InterfacesWiring } from './interfaces-wiring';
+// Part 3 features 179-182: agent purchases, usage metering and packaged agents.
+export { PurchasesConfigSchema, defaultPurchasesConfig, PURCHASES_STRIPE_KEY_ENV, type PurchasesConfig, type Payee } from './purchases-config';
+export {
+  PurchaseService,
+  loadPurchases,
+  savePurchases,
+  setPurchaseBudget,
+  formatPurchases,
+  formatReceipt,
+  formatAmount,
+  parseAmount,
+  looksLikeCardNumber,
+  parsePurchaseCommand,
+  purchasesPath,
+  PURCHASES_FILENAME,
+  type PaymentProvider,
+  type PaymentOrder,
+  type PaymentOutcome,
+  type PurchaseRecord,
+  type PurchasesFile,
+  type PurchaseBudget,
+  type PurchaseRequestInput,
+} from './purchases';
+export { StripePurchaseProvider, purchaseProviderFor, paymentIntentBody } from './stripe-purchases';
+export { parsePaymentRequired, chooseRequirement, quoteToRequest, X402Provider, type X402Signer, type X402Quote } from './x402';
+export { meterUsage, signUsageReport, formatUsageReport, usageSigningInput, workspaceRef, isPeriod, type UsageMeterReport, type SignedUsageReport } from './usage-metering';
+export {
+  AgentPackageSchema,
+  parseAgentPackage,
+  packageDigest,
+  reviewProblem,
+  checkAgentPackage,
+  installAgentPackage,
+  installedPackages,
+  packagedAgentProblem,
+  describeAgentPackage,
+  AgentPackageError,
+  type AgentPackage,
+} from './agent-packages';
