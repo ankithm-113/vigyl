@@ -48,6 +48,11 @@ import {
   setupDashboardSaml,
   slackOptionsFromConfig,
   startApiServer,
+  audit,
+  AgentKeyStore,
+  ApiCredentials,
+  ApiKeyStore,
+  TokenService,
   startDashboard,
   startWebhookServer,
   teamsOptionsFromConfig,
@@ -385,11 +390,26 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   // approval's delegates and get the usual buttons.
   let api: ApiServer | undefined;
   if (config.api.enabled) {
+    // Part 3 feature 136: a key or a short-lived token from POST /v1/tokens.
+    const apiKeyStore = new ApiKeyStore(config.workspace_root);
+    const agentKeyStore = new AgentKeyStore(config.workspace_root);
+    const apiCredentials = new ApiCredentials(apiKeyStore, new TokenService({
+      keys: apiKeyStore,
+      issuer: () => agentKeyStore.issuer(),
+      onIssued: (event) => audit(path.join(config.workspace_root, '.vigyl'), {
+        type: 'agent_identity',
+        actor: event.keyId === undefined ? 'system' : 'api:' + event.keyId,
+        target: event.tokenId,
+        outcome: 'success',
+        detail: { step: 'token_' + event.step, scopes: [...event.scopes], expiresAt: event.expiresAt, ...(event.task === undefined ? {} : { task: event.task }) },
+      }),
+    }));
     api = await startApiServer({
       host: config.api.host,
       port: config.api.port,
       requestsPerMinute: config.api.requests_per_minute,
-      workspaceRoot: config.workspace_root,
+      keys: apiCredentials,
+      tokens: apiCredentials,
       daemon: {
         handleCommand: (text, onProgress, options) => daemon.handleCommand(text, onProgress, options),
       },
