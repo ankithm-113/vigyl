@@ -12,6 +12,10 @@
  *
  * Command output appears in a response only for a key with commands:read.
  *
+ * Part 3 (features 129-130), only when a2a.enabled: the A2A agent card at
+ * GET /.well-known/agent-card.json (public, like the spec's) and the A2A
+ * JSON-RPC endpoint at POST /a2a (a key with a2a:call). See a2a-server.ts.
+ *
  * Off by default (api.enabled), a listener of its own on 8475, loopback unless
  * api.host says otherwise. Like the webhook server it is plain HTTP: anything
  * beyond this machine goes through a TLS reverse proxy.
@@ -39,6 +43,9 @@ import {
   type AuthenticatedKey,
 } from './api-keys';
 import type { ApprovalRequiredResult, CommandResult } from './daemon';
+import { A2A_RPC_PATH, A2A_VERSION_HEADER, WELL_KNOWN_AGENT_CARD_PATH, type AgentCard } from './a2a';
+import { A2aRpc, type A2aJobSnapshot } from './a2a-server';
+import type { AuditInput } from './audit-log';
 import { summarizeResult, validCommandText, MAX_COMMAND_CHARS, type TerminalResult } from './dashboard-terminal';
 import { renderableOutput } from './dashboard-shared';
 import { API_OWNER_PREFIX, type ApprovalDelegate } from './hitl';
@@ -107,6 +114,15 @@ export interface ApiServerOptions {
    * nothing is run. Absent, the route answers 503.
    */
   explain?: (request: FailureExplainRequest) => Promise<{ text: string; failureType: string }>;
+  /**
+   * Part 3: the A2A endpoint and card. Absent or enabled() false: neither
+   * route exists. card() undefined (no a2a.public_url): no card is served.
+   */
+  a2a?: {
+    enabled: () => boolean;
+    card: () => AgentCard | undefined;
+    audit?: (input: AuditInput) => void;
+  };
 }
 
 export const DEFAULT_API_PORT = 8475;
@@ -175,6 +191,8 @@ type JobState = 'running' | 'approval_required' | 'denied' | 'expired' | 'finish
 interface ApiJob {
   id: string;
   keyId: string;
+  /** The A2A contextId, when the job came from A2A. */
+  contextId?: string;
   request: string;
   createdAt: number;
   finishedAt?: number;
@@ -254,9 +272,13 @@ type Route =
   | { kind: 'commands' }
   | { kind: 'command'; id: string }
   | { kind: 'status' }
-  | { kind: 'metrics' };
+  | { kind: 'metrics' }
+  | { kind: 'a2a-card' }
+  | { kind: 'a2a' };
 
-function route(pathname: string): Route | undefined {
+function route(pathname: string, a2a: boolean): Route | undefined {
+  if (a2a && pathname === WELL_KNOWN_AGENT_CARD_PATH) return { kind: 'a2a-card' };
+  if (a2a && pathname === A2A_RPC_PATH) return { kind: 'a2a' };
   if (pathname === '/v1/commands') return { kind: 'commands' };
   if (pathname === '/v1/commands/explain') return { kind: 'explain' };
   if (pathname === '/v1/status') return { kind: 'status' };
@@ -268,7 +290,14 @@ function route(pathname: string): Route | undefined {
 
 function allowedMethods(found: Route): string[] {
   if (found.kind === 'explain') return ['POST'];
+  if (found.kind === 'a2a') return ['POST'];
   return found.kind === 'commands' ? ['GET', 'POST'] : ['GET'];
+}
+
+function isA2aContentType(header: string | undefined): boolean {
+  if (header === undefined) return false;
+  const type = (header.split(';')[0] ?? '').trim().toLowerCase();
+  return type === 'application/json' || type === 'application/a2a+json';
 }
 
 export class ApiServer {
@@ -282,6 +311,7 @@ export class ApiServer {
   /** Insertion order is age order, which eviction relies on. */
   private readonly jobs = new Map<string, ApiJob>();
   private active = false;
+  private readonly a2aRpc: A2aRpc | undefined;
 
   constructor(private readonly options: ApiServerOptions) {
     if (options.keys !== undefined) this.keys = options.keys;
@@ -290,6 +320,21 @@ export class ApiServer {
     this.now = options.now ?? Date.now;
     this.limit = options.requestsPerMinute ?? DEFAULT_REQUESTS_PER_MINUTE;
     this.responseTimeoutMs = options.responseTimeoutMs ?? API_RESPONSE_TIMEOUT_MS;
+    this.a2aRpc = options.a2a === undefined
+      ? undefined
+      : new A2aRpc({
+        backend: {
+          submit: (key, command, contextId, waitMs) => this.submitForA2a(key, command, contextId, waitMs),
+          find: (key, id) => {
+            const job = this.jobs.get(id);
+            return job === undefined || job.keyId !== key.id ? undefined : this.snapshot(job, key);
+          },
+          status: () => this.statusBody(),
+          waitMs: this.responseTimeoutMs,
+        },
+        ...(options.a2a.audit === undefined ? {} : { audit: options.a2a.audit }),
+        now: this.now,
+      });
   }
 
   /** Whether an API command is still running. */
@@ -361,7 +406,7 @@ export class ApiServer {
       this.send(res, 400, { error: 'bad_request', message: 'Bad request.' });
       return;
     }
-    const found = route(pathname);
+    const found = route(pathname, this.a2aRpc !== undefined && this.options.a2a?.enabled() === true);
     if (found === undefined) {
       req.resume();
       this.send(res, 404, { error: 'not_found', message: 'Not found.' });
@@ -374,6 +419,18 @@ export class ApiServer {
       return;
     }
 
+    if (found.kind === 'a2a-card') {
+      // The public card (A2A spec 14.3): no key, and nothing in it beyond a2a.public_url.
+      req.resume();
+      const card = this.options.a2a?.card();
+      if (card === undefined) {
+        this.send(res, 404, { error: 'not_found', message: 'Not found.' });
+        return;
+      }
+      this.send(res, 200, card);
+      return;
+    }
+
     const key = this.keys.authenticate(bearerToken(req.headers['authorization']));
     if (key === undefined) {
       req.resume();
@@ -383,7 +440,8 @@ export class ApiServer {
     }
 
     const needed: ApiScope[] =
-      found.kind === 'status' ? ['status:read']
+      found.kind === 'a2a' ? ['a2a:call']
+      : found.kind === 'status' ? ['status:read']
         : found.kind === 'metrics' ? ['metrics:read']
           // Explaining runs nothing, so a read-only key is enough (and is what the shell and extension use).
           : found.kind === 'explain' ? ['commands:read']
@@ -406,6 +464,9 @@ export class ApiServer {
     const withOutput = key.scopes.includes('commands:read');
 
     switch (found.kind) {
+      case 'a2a':
+        await this.postA2a(req, res, key);
+        return;
       case 'status':
         req.resume();
         this.sendStatus(res);
@@ -440,17 +501,77 @@ export class ApiServer {
     }
   }
 
-  private sendStatus(res: http.ServerResponse): void {
+  private statusBody(): Record<string, unknown> {
     const facts = this.options.status();
     const uptimeSeconds = facts.startedAt === undefined ? 0 : Math.max(0, Math.floor((this.now() - facts.startedAt) / 1000));
-    this.send(res, 200, {
+    return {
       version: facts.version,
       uptimeSeconds,
       plan: facts.plan,
       busy: facts.busy,
       pendingApprovals: facts.pendingApprovals,
       agents: { ...facts.agents },
-    });
+    };
+  }
+
+  private sendStatus(res: http.ServerResponse): void {
+    this.send(res, 200, this.statusBody());
+  }
+
+  /** POST /a2a: one JSON-RPC call. Transport errors are HTTP; everything after parsing is JSON-RPC. */
+  private async postA2a(req: http.IncomingMessage, res: http.ServerResponse, key: AuthenticatedKey): Promise<void> {
+    if (!isA2aContentType(typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined)) {
+      req.resume();
+      this.send(res, 415, { error: 'content_type', message: 'Send application/json or application/a2a+json.' });
+      return;
+    }
+    const body = await readBody(req);
+    if (!body.ok) {
+      this.send(res, body.status, { error: 'body', message: body.message }, { Connection: 'close' });
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(body.body.toString('utf8'));
+    } catch {
+      this.send(res, 200, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error.' } });
+      return;
+    }
+    const rpc = this.a2aRpc;
+    if (rpc === undefined) {
+      this.send(res, 404, { error: 'not_found', message: 'Not found.' });
+      return;
+    }
+    this.send(res, 200, await rpc.handle(parsed, key, req.headers[A2A_VERSION_HEADER]));
+  }
+
+  /** A job as the A2A side sees it: the same view this key gets from /v1/commands. */
+  private snapshot(job: ApiJob, key: AuthenticatedKey): A2aJobSnapshot {
+    const view = this.view(job, key.scopes.includes('commands:read'));
+    return {
+      id: job.id,
+      contextId: job.contextId ?? job.id,
+      state: job.state,
+      createdAt: job.createdAt,
+      ...(job.finishedAt === undefined ? {} : { finishedAt: job.finishedAt }),
+      view,
+    };
+  }
+
+  /** An A2A SendMessage: the same launch as POST /v1/commands, waiting at most waitMs. */
+  private async submitForA2a(key: AuthenticatedKey, command: string, contextId: string, waitMs: number): Promise<A2aJobSnapshot | 'busy'> {
+    if (this.active) return 'busy';
+    logger.info('A2A task accepted', { keyId: key.id, name: key.name });
+    const { job, work } = this.launch(key, command, contextId);
+    if (waitMs > 0) {
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+      });
+      await Promise.race([work, timeout]);
+      if (timer) clearTimeout(timer);
+    }
+    return this.snapshot(job, key);
   }
 
   private async sendMetrics(res: http.ServerResponse): Promise<void> {
@@ -563,9 +684,35 @@ export class ApiServer {
    * and the approval id, and polls for what the person decided.
    */
   private async run(res: http.ServerResponse, key: AuthenticatedKey, command: string, withOutput: boolean): Promise<void> {
+    const { job, work } = this.launch(key, command);
+
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), this.responseTimeoutMs);
+      timer.unref?.();
+    });
+
+    const outcome = await Promise.race([work.then(() => 'done' as const), timeout]);
+    if (timer) clearTimeout(timer);
+    if (outcome === 'timeout') {
+      this.send(res, 202, this.view(job, withOutput), { Location: '/v1/commands/' + job.id });
+      return;
+    }
+    const view = this.view(job, withOutput);
+    const status = job.state === 'finished' && job.result !== undefined ? statusFor(job.result) : 202;
+    this.send(res, status, view, status === 202 ? { Location: '/v1/commands/' + job.id } : {});
+  }
+
+  /**
+   * Start a request as api:<keyId>: the one path both POST /v1/commands and
+   * A2A SendMessage use. `work` settles when the first answer is in (finished,
+   * or left waiting for approval); it never rejects.
+   */
+  private launch(key: AuthenticatedKey, command: string, contextId?: string): { job: ApiJob; work: Promise<void> } {
     const job: ApiJob = {
       id: 'cmd_' + randomBytes(12).toString('base64url'),
       keyId: key.id,
+      ...(contextId === undefined ? {} : { contextId }),
       request: clean(command),
       createdAt: this.now(),
       state: 'running',
@@ -616,25 +763,10 @@ export class ApiServer {
       logger.warn('API command failed', { keyId: key.id, reason: err instanceof Error ? err.message : String(err) });
       this.finish(job, { status: 'error', reason: 'Internal error.' });
     });
-
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), this.responseTimeoutMs);
-      timer.unref?.();
-    });
     void work.finally(() => {
       this.active = false;
     });
-
-    const outcome = await Promise.race([work.then(() => 'done' as const), timeout]);
-    if (timer) clearTimeout(timer);
-    if (outcome === 'timeout') {
-      this.send(res, 202, this.view(job, withOutput), { Location: '/v1/commands/' + job.id });
-      return;
-    }
-    const view = this.view(job, withOutput);
-    const status = job.state === 'finished' && job.result !== undefined ? statusFor(job.result) : 202;
-    this.send(res, status, view, status === 202 ? { Location: '/v1/commands/' + job.id } : {});
+    return { job, work };
   }
 
   /** The job as a key may see it. Output only with commands:read. */

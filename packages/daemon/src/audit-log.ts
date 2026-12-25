@@ -88,6 +88,13 @@ export const AUDIT_EVENT_TYPES = [
   'injection_suspected',
   // Part 3 feature 128: one tool call through the MCP gateway (mcp-gateway.ts); detail.client is the key id.
   'mcp_gateway_call',
+  // Part 3: an A2A task received (a2a-server.ts) or sent (a2a-client.ts), a delegation contract's
+  // life (delegations.ts; detail.step), a hand-off to a coding agent, a SKILL.md imported as a draft.
+  'a2a_task',
+  'a2a_call',
+  'delegation',
+  'handoff',
+  'skill_import',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

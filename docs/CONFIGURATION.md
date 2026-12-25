@@ -782,6 +782,31 @@ Everything that watches or bans is off until you turn it on:
 The prompt-injection shield ([INJECTION-SHIELD.md](INJECTION-SHIELD.md)) is
 always on and has no settings.
 
+## Agents talking to agents: A2A and hand-offs
+
+Both blocks are optional; absent means off.
+
+```json
+{
+  "a2a": {
+    "enabled": false,
+    "public_url": "https://vigyl.example.com",
+    "name": "Vigyl",
+    "description": "Operations agent for prod-1"
+  },
+  "handoff": {
+    "repo": "acme/api",
+    "labels": ["claude-code", "codex", "copilot"],
+    "time_limit_minutes": 1440,
+    "cost_cap_usd": 5
+  }
+}
+```
+
+- `a2a.enabled` turns on `POST /a2a` and the agent card on the API listener (`api.enabled` must be on too). `public_url` must be https: it is the only host detail on the card, and without it no card is served. Keys need the `a2a:call` scope. See [A2A.md](A2A.md).
+- `handoff.repo` is where `/handoff <incident>` proposes its issue (a CI hand-off uses its own repo). `labels` are the ones `--label` may use; the first is the default. `time_limit_minutes` and `cost_cap_usd` form the delegation contract. See [HANDOFF.md](HANDOFF.md) and [DELEGATION.md](DELEGATION.md).
+- There is no setting for AGENTS.md: it is always read when present, and it can never weaken a safety rule ([AGENTS-MD.md](AGENTS-MD.md)). Imported skills ([SKILLS.md](SKILLS.md)) need `reviewed: true`, set by hand in the draft runbook.
+
 ## Environment variables
 
 | Variable | Overrides |

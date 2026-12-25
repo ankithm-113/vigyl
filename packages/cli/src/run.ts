@@ -51,6 +51,10 @@ import {
   startDashboard,
   startMcpGateway,
   type McpGateway,
+  VERSION as DAEMON_VERSION,
+  audit as auditEvent,
+  buildAgentCard,
+  normalisePublicUrl,
   startWebhookServer,
   teamsOptionsFromConfig,
   whatsappOptionsFromConfig,
@@ -414,6 +418,26 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       requestApproval: askOwner,
       // Part 2 (106, 107): the shell integration and the browser extension. Runs nothing.
       explain: (request) => daemon.explainFailure(request),
+      // Part 3: the A2A card and endpoint, only with a2a.enabled. A remote agent is an API key: it cannot approve.
+      ...(config.a2a?.enabled === true
+        ? {
+          a2a: {
+            enabled: () => true,
+            card: () => {
+              const a2a = config.a2a;
+              const publicUrl = normalisePublicUrl(a2a?.public_url);
+              if (publicUrl === undefined) return undefined;
+              return buildAgentCard({
+                publicUrl,
+                version: DAEMON_VERSION,
+                ...(a2a?.name === undefined ? {} : { name: a2a.name }),
+                ...(a2a?.description === undefined ? {} : { description: a2a.description }),
+              });
+            },
+            audit: (input) => auditEvent(path.join(config.workspace_root, '.vigyl'), input),
+          },
+        }
+        : {}),
     });
     if (api === undefined) {
       console.error(chalk.yellow(`⚠ API server did not start on ${config.api.host}:${config.api.port} (see the log).`));

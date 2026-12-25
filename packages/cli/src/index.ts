@@ -517,6 +517,77 @@ runbook
     finishAndExit(await runbookRun(id, flags));
   });
 
+// Part 3 (129-134): A2A, agent skills and delegation contracts.
+const a2a = program
+  .command('a2a')
+  .description('Talk to other agents over the A2A protocol (docs/A2A.md)');
+
+a2a
+  .command('call')
+  .description("Fetch an agent card (https only), show it, and send a task only after you say yes")
+  .argument('<agent-card-url>', 'the agent card URL, or the agent\'s https origin')
+  .argument('<task>', 'the task, in plain words')
+  .option('--skill <id...>', 'skills the delegation contract allows (default: every skill on the card)')
+  .option('--time-limit <minutes>', 'stop polling and mark the delegation expired after this long (default 30)')
+  .option('--cost-cap <usd>', 'flag and stop the delegation if the agent reports more than this')
+  .option('--token-env <NAME>', 'send the token in this environment variable as Bearer (to the card\'s origin only)')
+  .action(async (cardUrl: string, task: string, flags: { skill?: string[]; timeLimit?: string; costCap?: string; tokenEnv?: string }) => {
+    const { a2aCall } = await import('./commands/a2a');
+    finish(await a2aCall(cardUrl, task, flags));
+  });
+
+a2a
+  .command('card')
+  .description('Print the agent card this server publishes when a2a.enabled is set')
+  .action(async () => {
+    const { a2aCard } = await import('./commands/a2a');
+    finish(a2aCard());
+  });
+
+const delegations = program
+  .command('delegations')
+  .description('Delegation contracts for A2A calls and hand-offs (docs/DELEGATION.md)');
+
+delegations
+  .command('list')
+  .description('Every delegation, newest first, with its contract and state')
+  .action(async () => {
+    const { delegationsList } = await import('./commands/a2a');
+    finish(delegationsList());
+  });
+
+delegations
+  .command('cancel')
+  .description('Cancel an active delegation: Vigyl stops polling it and uses nothing more from it')
+  .argument('<id>', 'the delegation id (dl_...)')
+  .action(async (id: string) => {
+    const { delegationsCancel } = await import('./commands/a2a');
+    finish(delegationsCancel(id));
+  });
+
+const skills = program
+  .command('skills')
+  .description('Export runbooks as Agent Skills (SKILL.md) and import skills as draft runbooks (docs/SKILLS.md)');
+
+skills
+  .command('export')
+  .description('Write <out>/<name>/SKILL.md describing a runbook')
+  .argument('<runbook-id>', 'the runbook id')
+  .requiredOption('--out <dir>', 'the folder the skill folder is written into')
+  .action(async (id: string, flags: { out?: string }) => {
+    const { skillsExport } = await import('./commands/skills');
+    finish(skillsExport(id, flags));
+  });
+
+skills
+  .command('import')
+  .description('Turn <dir>/SKILL.md into an UNREVIEWED draft runbook; it never runs until you set reviewed: true by hand')
+  .argument('<dir>', 'the skill folder')
+  .action(async (dir: string) => {
+    const { skillsImport } = await import('./commands/skills');
+    finish(skillsImport(dir));
+  });
+
 // `vigyl schedule ...` and `vigyl workflow ...` (Month 16): .vigyl/schedules.json and
 // .vigyl/workflows/*.json. Neither can ever run anything destructive.
 const schedule = program

@@ -1677,3 +1677,75 @@ export {
   type RegistryServer,
   type Verification,
 } from './mcp-registry';
+
+// Part 3 (129-134): agents talking to other agents.
+export {
+  A2A_PROTOCOL_VERSION,
+  A2A_RPC_PATH,
+  JSONRPC_ERRORS,
+  VIGYL_A2A_SKILLS,
+  WELL_KNOWN_AGENT_CARD_PATH,
+  buildAgentCard,
+  normalisePublicUrl,
+  type A2aTask,
+  type AgentCard,
+  type TaskState,
+} from './a2a';
+export { A2aRpc, isApprovalAttempt, taskStateOf, toA2aTask, type A2aBackend, type A2aJobSnapshot } from './a2a-server';
+export {
+  A2aClientError,
+  agentCardUrl,
+  callAgent,
+  checkAgentCard,
+  describeCard,
+  fenceRemoteOutput,
+  fetchAgentCard,
+  fetchTransport,
+  type A2aCallOptions,
+  type A2aCallResult,
+  type A2aTransport,
+  type HttpReply,
+  type HttpRequest,
+} from './a2a-client';
+export {
+  DELEGATION_ID_PATTERN,
+  DEFAULT_DELEGATION_MINUTES,
+  DelegationError,
+  DelegationStore,
+  formatDelegation,
+  validateContract,
+  type Delegation,
+  type DelegationContract,
+} from './delegations';
+export {
+  GUIDANCE_FILES,
+  fetchRepoGuidance,
+  guidanceForModel,
+  isRunTestsRequest,
+  parseRepoGuidance,
+  readRepoGuidance,
+  repoCommandReasons,
+  type RepoGuidance,
+} from './repo-guidance';
+export {
+  SKILL_FILENAME,
+  SkillError,
+  exportSkill,
+  importSkill,
+  isSkillName,
+  parseSkillMd,
+  runbookToSkill,
+  skillToDraftRunbook,
+} from './skills';
+export { unreviewedReason } from './runbooks';
+export {
+  HANDOFF_SKILL,
+  HANDOFF_USAGE,
+  HandoffStore,
+  buildBrief,
+  issueCall,
+  matchHandoffPrs,
+  parseHandoffCommand,
+  watchHandoff,
+  type HandoffRecord,
+} from './handoff';
