@@ -1553,14 +1553,14 @@ export {
   formatGraphSummary,
   formatSuspects,
   rankSuspects,
-  type GitRunner,
+  type GitRunner as RepoGitRunner,
   type RepoGraph,
   type Suspect,
 } from './repo-graph';
 export {
   buildInfraGraph,
   findNode,
-  formatImpact,
+  formatImpact as formatInfraImpact,
   formatInfraSummary,
   impactOf,
   renderInfraSvg,
