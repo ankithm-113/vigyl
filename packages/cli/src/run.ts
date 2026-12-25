@@ -25,8 +25,6 @@ import {
   SlackChannel,
   SlackInterface,
   TeamManager,
-  TelegramChannel,
-  TelegramInterface,
   VigylDaemon,
   VigylWebSocketServer,
   WhatsappChannel,
@@ -49,6 +47,7 @@ import {
   redactSecrets,
   selfHealNotice,
   setupDashboardSaml,
+  setupTelegram,
   slackOptionsFromConfig,
   startApiServer,
   audit,
@@ -81,55 +80,53 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   }
 
   const daemon = new VigylDaemon(config);
-  const bot = new TelegramInterface(config, daemon, (reason) => {
-    // Telegram is the only interface in Month 1. Without it this process is a
-    // no-op holding a pid file, so exit loudly and let the operator (or a
-    // process supervisor) decide whether to restart.
-    const nl = String.fromCharCode(10);
-    console.error(chalk.red(nl + '✗ Telegram polling stopped: ' + reason));
-    console.error(chalk.gray('  The daemon cannot be reached. Exiting.' + nl));
-    removePidFile(cwd);
-    process.exit(1);
-  });
+  // Read by the Telegram setup when polling stops: the WebSocket server is
+  // declared further down and may fail to bind.
+  let ws: VigylWebSocketServer | undefined;
 
   await daemon.start();
   // Part 3 feature 147: red_team.enabled runs the red-team scenarios on a schedule, in a child process.
   const stopRedTeam = startRedTeamSchedule(config, cliSpawner(process.argv[1] ?? '', cwd));
-  // Month 14: Telegram is a channel in the daemon's registry, which starts it
-  // now (and stops it first on shutdown). Every request it receives goes
-  // through the registry's dispatch.
-  await daemon.channels.register(new TelegramChannel(bot, daemon.channels.decider));
+  // Telegram is optional (channels/telegram-setup.ts): with no bot token no bot
+  // is built and nothing polls. With one, it is registered in the daemon's
+  // channel registry as before. If polling stops, the process exits only when
+  // the app's WebSocket server is not up (nothing else would reach it);
+  // otherwise it logs, alerts the app and retries with backoff.
+  const telegram = await setupTelegram(config, daemon, {
+    appInterface: () => ws !== undefined,
+    exit: (reason) => {
+      const nl = String.fromCharCode(10);
+      console.error(chalk.red(nl + '✗ Telegram polling stopped: ' + reason));
+      console.error(chalk.gray('  The daemon cannot be reached (no app WebSocket server). Exiting.' + nl));
+      removePidFile(cwd);
+      process.exit(1);
+    },
+  });
   // Approvals made for something with no chat of its own (CI webhooks, API
   // keys, proposals) go to the owner's private chats, and to the owner's paired
   // app devices: both are delegates. A chat may approve only `write` requests,
-  // so a destructive one is also pushed to the app, which approves it.
+  // so a destructive one is also pushed to the app, which approves it. With
+  // Telegram off there are no chats: the app devices are the only delegates.
   const ownerApprovers = (): Array<{ owner: number | string; stillAllowed?: () => boolean }> => [
-    ...bot.approverChatIds().map((owner) => ({ owner })),
+    ...telegram.approverChatIds().map((owner) => ({ owner })),
     ...daemon.appApprovers(),
   ];
-  const askOwner = (result: Parameters<TelegramInterface['requestApproval']>[0], requestedBy: string) => {
-    if (!bot.mayApprove(result.approvalId)) daemon.offerToApp(result, requestedBy);
-    return bot.requestApproval(result, requestedBy);
-  };
+  const askOwner = (result: Parameters<typeof telegram.askOwner>[0], requestedBy: string) => telegram.askOwner(result, requestedBy);
   // Month 11: a deploy regression's rollback or a Kubernetes incident's playbook
   // goes to the owner's private chats as an approval with buttons. Nothing runs
   // until one of them presses Approve (or, for a destructive one, the app).
   daemon.onProposal((proposal) => {
     if (proposal.approval !== undefined) void askOwner(proposal.approval, proposal.title).catch(() => undefined);
   });
-  // bot.start() resolved, so Telegram is polling; if it stops, this process exits.
-  const telegramRunning = true;
-
   // Declared before the WebSocket server starts: its /server reply reads them
   // through a function, and a device can ask before Slack or the dashboard is up.
   let dashboard: DashboardServer | undefined;
   let slack: SlackInterface | undefined;
 
   // The WebSocket interface runs beside Telegram, not instead of it. It is off
-  // unless configured, and a failure to bind is not fatal: the daemon is still
-  // reachable from Telegram, and killing a working interface because an
-  // optional one could not start would be the wrong trade.
-  let ws: VigylWebSocketServer | undefined;
+  // unless configured, and a failure to bind is not fatal: the daemon may still
+  // be reachable from Telegram, Slack or the dashboard, and killing a working
+  // interface because an optional one could not start would be the wrong trade.
   // Part 3 (161-167): the inbox, images and panels, read-only, for the app and the dashboard.
   const interfaces = interfacesWiring(daemon, config);
   // The relay (Month 10) serves its phones through this same server, so it is
@@ -157,7 +154,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       ...interfaces.ws,
       // For /server: which interfaces are actually up right now.
       interfaces: () => ({
-        telegram: telegramRunning,
+        telegram: telegram.running(),
         slack: slack !== undefined,
         dashboard: { enabled: dashboard !== undefined, terminal: dashboard !== undefined && config.dashboard.terminal },
       }),
@@ -175,7 +172,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       const reason = err instanceof Error ? err.message : String(err);
       logger.error('WebSocket server could not start', { reason });
       console.error(chalk.yellow(`\n⚠ WebSocket server did not start: ${reason}`));
-      console.error(chalk.gray('  Telegram still works.\n'));
+      console.error(chalk.gray((telegram.enabled ? '  Telegram still works.' : '  The other interfaces still work.') + String.fromCharCode(10)));
       ws = undefined;
     }
   }
@@ -335,7 +332,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       logger.error('Slack could not start', { reason });
       const nl = String.fromCharCode(10);
       console.error(chalk.yellow(nl + '⚠ Slack did not start: ' + reason));
-      console.error(chalk.gray('  Telegram still works. Check it with: vigyl slack status --check' + nl));
+      console.error(chalk.gray('  Check it with: vigyl slack status --check' + nl));
     }
   }
 
@@ -529,6 +526,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     void (async () => {
       try {
         // Telegram and Slack are channels now: daemon.stop() stops them first.
+        telegram.stop();
         stopRedTeam();
         if (relay) await relay.stop();
         if (ws) await ws.stop();
@@ -562,9 +560,19 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     logger.error('Unhandled rejection', { reason: String(reason) });
   });
 
+  // Telegram off and nothing else listening: it runs, but nobody can ask it anything. Said once.
+  if (!telegram.enabled && daemon.channels.list().length === 0 && !ws && !dashboard && !api && !webhooks) {
+    logger.warn('No interface is on: Telegram is off and the app, dashboard, Slack and API are not enabled');
+    console.error(chalk.yellow('⚠ No interface is on. Enable ws (the app), dashboard, slack or api, or set a Telegram bot token.'));
+  }
+
   console.log(chalk.green('\n✓ Vigyl is running'));
   console.log(chalk.gray(`  Workspace: ${config.workspace_root}`));
-  console.log(chalk.gray('  Message your Telegram bot to control this server.'));
+  if (telegram.enabled) {
+    console.log(chalk.gray('  Message your Telegram bot to control this server.'));
+  } else {
+    console.log(chalk.gray('  Telegram: off (no bot token). Use the app, the dashboard, Slack or the API.'));
+  }
   if (relay) {
     console.log(chalk.gray(`  Relay: ${config.relay.url} (end-to-end encrypted; check: vigyl relay status)`));
   }

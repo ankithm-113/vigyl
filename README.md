@@ -124,8 +124,9 @@ vigyl init
 
 It asks for an OpenAI API key (Anthropic also works; see
 [Choosing a model](#choosing-a-model)) and checks it against the live service
-before writing anything. Today it also asks for a test bot token; see
-[docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+before writing anything. It then offers to set up a Telegram bot, which is
+optional: without one the daemon runs through the app, the dashboard, Slack and
+the API (see [Telegram is optional](docs/CONFIGURATION.md#telegram-is-optional)).
 
 **2. Turn on the app connection** in `vigyl.config.json` (`"ws": { "enabled":
 true }`) and add your phone:

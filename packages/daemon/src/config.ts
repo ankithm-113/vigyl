@@ -1220,12 +1220,30 @@ export const VigylConfigSchema = z
   .object({
     workspace_root: WorkspaceRootSchema,
 
+    /**
+     * Optional since the app became the main interface: an empty bot_token
+     * means Telegram is off (no bot is built, nothing polls). `enabled`
+     * defaults to "a token is set", so a config with a token behaves exactly
+     * as before; enabled: false turns a configured bot off without deleting
+     * the token. Read it through telegramEnabled(), never the fields directly.
+     */
     telegram: z
       .object({
-        bot_token: z.string().min(1, 'required — get one from @BotFather'),
+        enabled: z.boolean().optional(),
+        bot_token: z.string().default(''),
         allowed_chat_ids: z.array(ChatIdSchema).default([]),
       })
-      .strict(),
+      .strict()
+      .superRefine((telegram, ctx) => {
+        if (telegram.enabled === true && telegram.bot_token === '') {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['bot_token'],
+            message: 'required when telegram is enabled — get one from @BotFather, or leave it empty to turn Telegram off',
+          });
+        }
+      })
+      .prefault({}),
 
     /**
      * Which LLM vendor the Supervisor talks to. Only the matching block below
@@ -2513,9 +2531,21 @@ function applyLlmAppsEnv(merged: Record<string, unknown>): void {
   merged['llm_apps'] = apps;
 }
 
+/**
+ * Is the Telegram bot on? telegram.enabled when set, otherwise "a bot token is
+ * set". Off means no bot is constructed and every Telegram sender is skipped;
+ * the app, Slack, the dashboard and the API are unaffected.
+ */
+export function telegramEnabled(config: Pick<VigylConfig, 'telegram'>): boolean {
+  const telegram = config.telegram;
+  if (telegram.enabled !== undefined) return telegram.enabled && telegram.bot_token !== '';
+  return telegram.bot_token !== '';
+}
+
 /** Non-fatal shape checks. Wrong-looking credentials are worth saying out loud. */
 function warnOnSuspiciousValues(config: VigylConfig): void {
-  if (config.telegram.allowed_chat_ids.length === 0) {
+  // Telegram off: its chat list and token shape do not matter (run.ts says it is off, once).
+  if (telegramEnabled(config) && config.telegram.allowed_chat_ids.length === 0) {
     logger.warn(
       'No allowed_chat_ids configured — every Telegram message will be rejected. ' +
         'Message the bot and add the chat ID it reports.',
@@ -2530,7 +2560,7 @@ function warnOnSuspiciousValues(config: VigylConfig): void {
   if (config.escalation.pagerduty.enabled && config.escalation.pagerduty.routing_key === '') {
     logger.warn('escalation.pagerduty is enabled but PAGERDUTY_ROUTING_KEY is not set in .env; nothing will be sent.');
   }
-  if (!/^\d+:/.test(config.telegram.bot_token)) {
+  if (telegramEnabled(config) && !/^[0-9]+:/.test(config.telegram.bot_token)) {
     logger.warn('telegram.bot_token does not look like a BotFather token (expected 123456:ABC…).');
   }
 }

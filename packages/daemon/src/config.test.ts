@@ -17,6 +17,7 @@ import {
   resolveLlm,
   DeployWatchConfigSchema,
   KubernetesConfigSchema,
+  telegramEnabled,
 } from './config';
 import { getLogLevel, setLogLevel } from './logger';
 
@@ -198,7 +199,8 @@ describe('loadConfig error reporting', () => {
   });
 
   it('reports every problem at once, not just the first', () => {
-    write({ workspace_root: path.join(tmpDir, 'does-not-exist'), telegram: {}, anthropic: {} });
+    // telegram.enabled: true, since a bot token is optional (Telegram off) without it.
+    write({ workspace_root: path.join(tmpDir, 'does-not-exist'), telegram: { enabled: true }, anthropic: {} });
 
     try {
       loadConfig(configPath);
@@ -848,5 +850,46 @@ describe('kubernetes and deploy_watch (Month 11)', () => {
       write({ ...validConfig(), deploy_watch });
       assert.throws(() => loadConfig(configPath), ConfigError, JSON.stringify(deploy_watch));
     }
+  });
+});
+
+describe('telegram is optional', () => {
+  const llmOnly = (): Record<string, unknown> => ({ workspace_root: tmpDir, anthropic: { api_key: 'sk-ant-test-key-value' } });
+
+  it('loads a config with no telegram block at all: Telegram is off', () => {
+    write(llmOnly());
+    const config = loadConfig(configPath);
+    assert.equal(config.telegram.bot_token, '');
+    assert.deepEqual(config.telegram.allowed_chat_ids, []);
+    assert.equal(telegramEnabled(config), false);
+  });
+
+  it('an empty bot_token is off too', () => {
+    write({ ...llmOnly(), telegram: { bot_token: '', allowed_chat_ids: [] } });
+    assert.equal(telegramEnabled(loadConfig(configPath)), false);
+  });
+
+  it('a config with a token is unchanged: on, with its chats', () => {
+    write(validConfig());
+    const config = loadConfig(configPath);
+    assert.equal(telegramEnabled(config), true);
+    assert.equal(config.telegram.enabled, undefined, 'nothing new is written into the parsed config');
+    assert.deepEqual(config.telegram.allowed_chat_ids, [42]);
+  });
+
+  it('TELEGRAM_BOT_TOKEN in the environment still turns it on', () => {
+    process.env['TELEGRAM_BOT_TOKEN'] = '1:x';
+    write(llmOnly());
+    assert.equal(telegramEnabled(loadConfig(configPath)), true);
+  });
+
+  it('enabled: false turns a configured bot off', () => {
+    write({ ...validConfig(), telegram: { enabled: false, bot_token: '1:x', allowed_chat_ids: [42] } });
+    assert.equal(telegramEnabled(loadConfig(configPath)), false);
+  });
+
+  it('enabled: true without a token is an error that says how to fix it', () => {
+    write({ ...llmOnly(), telegram: { enabled: true, bot_token: '' } });
+    assert.throws(() => loadConfig(configPath), /telegram.bot_token.*required when telegram is enabled/s);
   });
 });

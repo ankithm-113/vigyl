@@ -1,6 +1,6 @@
 import chalk from 'chalk';
 import ora from 'ora';
-import { checkLlmKey, checkTelegramToken, resolveLlm, ConfigError, loadConfig } from '@vigylx/daemon';
+import { checkLlmKey, checkTelegramToken, resolveLlm, ConfigError, loadConfig, telegramEnabled } from '@vigylx/daemon';
 import { isAlive, serviceState, spawnDetached, stdioLogPath, writePidRecord } from '../service';
 
 export interface StartOptions {
@@ -30,10 +30,12 @@ export async function start(options: StartOptions = {}, cwd: string = process.cw
   // failure. Once the process detaches, a bad key looks identical to a bot
   // that is simply not replying.
   if (options.skipChecks !== true) {
-    const checks = [
+    // Telegram is optional: with no bot token there is nothing to check.
+    const telegramOn = telegramEnabled(config);
+    const checks: Array<readonly [string, () => Promise<{ ok: boolean; detail: string }>]> = [
       [`${resolveLlm(config, 'supervisor').provider} model`, () => checkLlmKey(resolveLlm(config, 'supervisor'))],
-      ['Telegram bot token', () => checkTelegramToken(config.telegram.bot_token)],
-    ] as const;
+      ...(telegramOn ? [['Telegram bot token', () => checkTelegramToken(config.telegram.bot_token)] as const] : []),
+    ];
 
     for (const [label, run] of checks) {
       const spinner = ora(`Checking ${label}...`).start();
@@ -47,7 +49,9 @@ export async function start(options: StartOptions = {}, cwd: string = process.cw
       }
     }
 
-    if (config.telegram.allowed_chat_ids.length === 0) {
+    if (!telegramOn) {
+      console.log(chalk.gray('  Telegram: off (no bot token).'));
+    } else if (config.telegram.allowed_chat_ids.length === 0) {
       console.log(
         chalk.yellow('\n⚠ No authorized chats. The bot will refuse everyone until you add one.\n'),
       );

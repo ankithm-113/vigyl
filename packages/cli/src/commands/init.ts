@@ -55,7 +55,10 @@ export async function init(
     return 1;
   }
 
-  const chatIds = (result.config['telegram'] as { allowed_chat_ids: number[] }).allowed_chat_ids;
+  const telegramBlock = result.config['telegram'] as { bot_token: string; allowed_chat_ids: number[] };
+  const chatIds = telegramBlock.allowed_chat_ids;
+  // Telegram skipped: no bot, so no chat to authorize.
+  const telegramOn = telegramBlock.bot_token !== '';
   const lines = [
     chalk.green.bold('✓ Vigyl is configured'),
     '',
@@ -66,9 +69,11 @@ export async function init(
     lines.push(`${chalk.white('Bot:')}       ${chalk.gray(`@${result.botUsername}`)}`);
   }
   lines.push(
-    chatIds.length > 0
-      ? `${chalk.white('Authorized:')} ${chalk.gray(chatIds.join(', '))}`
-      : chalk.yellow('No chat authorized yet — add one before the bot will answer.'),
+    !telegramOn
+      ? `${chalk.white('Telegram:')}  ${chalk.gray('off (no bot token); pair the app: vigyl device add')}`
+      : chatIds.length > 0
+        ? `${chalk.white('Authorized:')} ${chalk.gray(chatIds.join(', '))}`
+        : chalk.yellow('No chat authorized yet — add one before the bot will answer.'),
     '',
     chalk.white('Start it:'),
     chalk.cyan('  vigyl start'),
@@ -76,7 +81,7 @@ export async function init(
 
   console.log(boxen(lines.join('\n'), { padding: 1, borderColor: 'green', borderStyle: 'round' }));
 
-  if (chatIds.length === 0) {
+  if (telegramOn && chatIds.length === 0) {
     console.log(
       chalk.yellow(
         'Message the bot once it is running — it will reply with the chat ID to add.\n',

@@ -78,6 +78,7 @@ export {
   isEmailDomain,
   isSamlEntryPoint,
   type SamlConfig,
+  telegramEnabled,
 } from './config';
 
 export {
@@ -371,6 +372,13 @@ export {
 export { ChannelRegistry, type ChannelRegistryOptions } from './channels/registry';
 export { SlackChannel } from './channels/slack-adapter';
 export { TelegramChannel } from './channels/telegram';
+export {
+  setupTelegram,
+  TELEGRAM_RETRY_DELAYS_MS,
+  type TelegramBot,
+  type TelegramSetup,
+  type TelegramSetupOptions,
+} from './channels/telegram-setup';
 export { channelLabel } from './channels/registry';
 export {
   DISCORD_API_BASE,

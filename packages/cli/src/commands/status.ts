@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import chalk from 'chalk';
-import { BillingManager, ConfigError, loadConfig, resolveLlm } from '@vigylx/daemon';
+import { BillingManager, ConfigError, loadConfig, resolveLlm, telegramEnabled } from '@vigylx/daemon';
 import { logFilePath, removePidFile, serviceState } from '../service';
 
 function humanUptime(sinceMs: number): string {
@@ -39,7 +39,7 @@ export function status(cwd: string = process.cwd()): number {
     const config = loadConfig();
     const llm = resolveLlm(config, 'supervisor');
     console.log(chalk.gray(`  Model:     ${llm.model} (${llm.provider})`));
-    console.log(chalk.gray(`  Chats:     ${config.telegram.allowed_chat_ids.length} authorized`));
+    console.log(chalk.gray(telegramEnabled(config) ? `  Chats:     ${config.telegram.allowed_chat_ids.length} authorized` : '  Telegram:  off (no bot token)'));
     // Part 2 feature 109: a pay-as-you-go key's credits left, from the saved files.
     const credits = BillingManager.readCredits(path.join(config.workspace_root, '.vigyl'));
     if (credits !== undefined) console.log(chalk.gray(`  Credits:   ${credits} command credits left (used after the free monthly commands)`));

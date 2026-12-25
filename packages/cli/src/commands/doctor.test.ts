@@ -9,10 +9,12 @@ import {
   DNF_BUILD_TOOLS,
   PTY_REBUILD,
   PTY_REINSTALL,
+  chatsAuthorized,
   doctor,
   linuxFamily,
   ptyFix,
   securityChecks,
+  telegramTokenOutcome,
 } from './doctor';
 
 const NL = String.fromCharCode(10);
@@ -213,5 +215,44 @@ describe('doctor security checks (read-only)', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('doctor with Telegram optional', () => {
+  const withTelegram = (telegram: Record<string, unknown> | undefined) =>
+    VigylConfigSchema.parse({
+      workspace_root: os.tmpdir(),
+      ...(telegram === undefined ? {} : { telegram }),
+      openai: { api_key: 'sk-test' },
+    });
+
+  it('no token: "Telegram token" is a pass, off (no token), and nothing is called', async () => {
+    let calls = 0;
+    const outcome = await telegramTokenOutcome(withTelegram(undefined), async () => {
+      calls += 1;
+      return { ok: false, detail: 'should not run' };
+    });
+    assert.deepEqual(outcome, { status: 'pass', detail: 'off (no token)' });
+    assert.equal(calls, 0);
+    assert.equal(chatsAuthorized(withTelegram(undefined)).status, 'pass', 'no chats to authorize when there is no bot');
+  });
+
+  it('a token set is still checked live, and a bad one still fails', async () => {
+    const config = withTelegram({ bot_token: '1:test', allowed_chat_ids: [1] });
+    const seen: string[] = [];
+    const bad = await telegramTokenOutcome(config, async (token) => {
+      seen.push(token);
+      return { ok: false, detail: 'Telegram rejected the token (401).' };
+    });
+    assert.equal(bad.status, 'fail');
+    assert.deepEqual(seen, ['1:test']);
+    const good = await telegramTokenOutcome(config, async () => ({ ok: true, detail: 'Bot @x' }));
+    assert.equal(good.status, 'pass');
+    assert.equal(chatsAuthorized(withTelegram({ bot_token: '1:test', allowed_chat_ids: [] })).status, 'fail', 'unchanged with a token');
+  });
+
+  it('enabled: false is reported as off', async () => {
+    const outcome = await telegramTokenOutcome(withTelegram({ enabled: false, bot_token: '1:test' }), async () => ({ ok: false, detail: 'x' }));
+    assert.deepEqual(outcome, { status: 'pass', detail: 'off (telegram.enabled is false)' });
   });
 });

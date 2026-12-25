@@ -20,6 +20,7 @@ import {
   resolveAllLlms,
   resolveLlm,
   checkTelegramToken,
+  telegramEnabled,
   dashboardTokenPath,
   devicesPath,
   edgeReport,
@@ -244,7 +245,9 @@ function diskHeadroom(config: VigylConfig): CheckOutcome {
   return { status: 'pass', detail: `Disk ${used}% used` };
 }
 
-function chatsAuthorized(config: VigylConfig): CheckOutcome {
+export function chatsAuthorized(config: VigylConfig): CheckOutcome {
+  // Telegram off: there is no bot to refuse anyone.
+  if (!telegramEnabled(config)) return { status: 'pass', detail: 'Telegram off (no bot token)' };
   const ids = config.telegram.allowed_chat_ids;
   if (ids.length === 0) {
     return {
@@ -260,6 +263,17 @@ function chatsAuthorized(config: VigylConfig): CheckOutcome {
     };
   }
   return { status: 'pass', detail: `${ids.length} chat(s) authorized` };
+}
+
+/** Telegram is optional: no token is a pass, "off"; a token set is checked live with getMe. */
+export async function telegramTokenOutcome(
+  config: VigylConfig,
+  check: (token: string) => Promise<CheckResult> = checkTelegramToken,
+): Promise<CheckOutcome> {
+  if (!telegramEnabled(config)) {
+    return { status: 'pass', detail: config.telegram.bot_token === '' ? 'off (no token)' : 'off (telegram.enabled is false)' };
+  }
+  return fromCheck(await check(config.telegram.bot_token));
 }
 
 function daemonState(): CheckOutcome {
@@ -527,7 +541,7 @@ export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {})
         add(label + (settings.provider === 'openai' || settings.provider === 'anthropic' ? '' : ' (' + settings.model + ')'), fromCheck(await checkLlmKey(settings)));
       }
       const llm = resolveLlm(config, 'supervisor');
-      add('Telegram token', fromCheck(await checkTelegramToken(config.telegram.bot_token)));
+      add('Telegram token', await telegramTokenOutcome(config));
 
       // The only check that proves structured outputs work end to end. Costs
       // a few hundred tokens on a small model, which is why it is called out.

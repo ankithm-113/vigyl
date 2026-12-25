@@ -155,10 +155,10 @@ export function apiOwner(keyId: string): string {
 
 export const API_APPROVAL_MESSAGE =
   'This command needs a person to approve it. An API key cannot approve: it has been sent to the ' +
-  "machine owner's Telegram. Poll GET /v1/commands/<id> for the outcome.";
+  "machine owner (Telegram and the paired app). Poll GET /v1/commands/<id> for the outcome.";
 const NO_APPROVER_MESSAGE =
-  'This command needs a person to approve it, and an API key cannot approve. No Telegram chat is set up to ' +
-  'receive it (telegram.allowed_chat_ids), so it will expire. Run it from Telegram instead.';
+  'This command needs a person to approve it, and an API key cannot approve. Nobody is set up to receive it ' +
+  '(no Telegram chat in telegram.allowed_chat_ids and no paired app device), so it will expire. Run it from the app instead.';
 
 const UNAUTHORIZED = { error: 'unauthorized', message: 'Missing or invalid API key.' } as const;
 
