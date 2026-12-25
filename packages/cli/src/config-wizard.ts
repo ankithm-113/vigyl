@@ -95,9 +95,10 @@ export async function runHeadless(cwd: string = process.cwd()): Promise<WizardRe
   const botToken = (process.env['TELEGRAM_BOT_TOKEN'] ?? '').trim();
   const workspace = (process.env['VIGYL_WORKSPACE'] ?? cwd).trim();
 
+  // TELEGRAM_BOT_TOKEN is optional: without it Telegram is off and the app,
+  // dashboard, Slack and API are the interfaces.
   const missing: string[] = [];
   if (llm.api_key === '') missing.push('OPENAI_API_KEY');
-  if (botToken === '') missing.push('TELEGRAM_BOT_TOKEN');
 
   if (missing.length > 0) {
     console.error(chalk.red('Missing required environment variable(s): ' + missing.join(', ')));
@@ -117,30 +118,36 @@ export async function runHeadless(cwd: string = process.cwd()): Promise<WizardRe
   );
   if (!parseCheck.ok) return undefined;
 
-  const tokenCheck = await withSpinner('Checking Telegram bot token...', () =>
-    checkTelegramToken(botToken),
-  );
-  if (!tokenCheck.ok) return undefined;
-  const botUsername = String(tokenCheck.info?.['username'] ?? '');
-
-  // Headless setups (CI, containers) know their chat already: do not block
-  // for two minutes waiting on a Telegram message nobody is going to send.
-  const presetIds = parseChatIds(process.env['VIGYL_ALLOWED_CHAT_IDS'] ?? '');
-  if (presetIds === undefined) {
-    console.error(chalk.red('VIGYL_ALLOWED_CHAT_IDS must be comma-separated whole numbers.'));
-    return undefined;
-  }
-
-  let allowedChatIds: number[] = presetIds;
-  if (allowedChatIds.length > 0) {
-    console.log(chalk.gray('  Authorized chats from VIGYL_ALLOWED_CHAT_IDS: ' + allowedChatIds.join(', ')));
+  let botUsername = '';
+  let allowedChatIds: number[] = [];
+  if (botToken === '') {
+    console.log(chalk.gray('  Telegram: off (no TELEGRAM_BOT_TOKEN). Pair the app with: vigyl device add'));
   } else {
-    console.log(chalk.yellow('  Message @' + botUsername + ' on Telegram now to authorize your chat.'));
-    const spinner = ora('Waiting for a message (2 minutes)...').start();
-    const captured = await captureChatId(botToken);
-    if (captured.ok && captured.chatId !== undefined) spinner.succeed(chalk.green(captured.detail));
-    else spinner.warn(chalk.yellow(captured.detail));
-    allowedChatIds = captured.chatId === undefined ? [] : [captured.chatId];
+    const tokenCheck = await withSpinner('Checking Telegram bot token...', () =>
+      checkTelegramToken(botToken),
+    );
+    if (!tokenCheck.ok) return undefined;
+    botUsername = String(tokenCheck.info?.['username'] ?? '');
+
+    // Headless setups (CI, containers) know their chat already: do not block
+    // for two minutes waiting on a Telegram message nobody is going to send.
+    const presetIds = parseChatIds(process.env['VIGYL_ALLOWED_CHAT_IDS'] ?? '');
+    if (presetIds === undefined) {
+      console.error(chalk.red('VIGYL_ALLOWED_CHAT_IDS must be comma-separated whole numbers.'));
+      return undefined;
+    }
+
+    allowedChatIds = presetIds;
+    if (allowedChatIds.length > 0) {
+      console.log(chalk.gray('  Authorized chats from VIGYL_ALLOWED_CHAT_IDS: ' + allowedChatIds.join(', ')));
+    } else {
+      console.log(chalk.yellow('  Message @' + botUsername + ' on Telegram now to authorize your chat.'));
+      const spinner = ora('Waiting for a message (2 minutes)...').start();
+      const captured = await captureChatId(botToken);
+      if (captured.ok && captured.chatId !== undefined) spinner.succeed(chalk.green(captured.detail));
+      else spinner.warn(chalk.yellow(captured.detail));
+      allowedChatIds = captured.chatId === undefined ? [] : [captured.chatId];
+    }
   }
 
   const config = {
@@ -213,14 +220,58 @@ export async function runWizard(cwd: string = process.cwd()): Promise<WizardResu
     if (!proceed) return undefined;
   }
 
-  // ---- Telegram ------------------------------------------------------------
+  // ---- Telegram (optional) -------------------------------------------------
+  const telegramStep = await askTelegram();
+  if (telegramStep === undefined) return undefined;
+  const botUsername = telegramStep.botUsername;
+
+  // ---- write ---------------------------------------------------------------
+  const config = {
+    workspace_root: resolvedWorkspace,
+    telegram: { bot_token: telegramStep.botToken, allowed_chat_ids: telegramStep.allowedChatIds },
+    provider: 'openai',
+    openai: { api_key: llm.api_key, model: llm.model },
+    hitl: {
+      require_for: ['production', 'env', 'delete', 'migrate', 'push'],
+      timeout_seconds: 300,
+    },
+    self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
+    daemon: { log_level: 'info', log_retention_days: 7 },
+  };
+
+  const configPath = path.join(cwd, CONFIG_FILENAME);
+  writeConfig(configPath, config);
+  ensureGitignored(cwd);
+
+  return { configPath, config, ...(botUsername === '' ? {} : { botUsername }) };
+}
+
+/**
+ * The Telegram step. Optional since the app became the main interface: "no"
+ * writes an empty bot_token, which turns Telegram off. Undefined when the
+ * user gave up on a token that would not check.
+ */
+async function askTelegram(): Promise<{ botToken: string; allowedChatIds: number[]; botUsername: string } | undefined> {
+  const { wantTelegram } = await inquirer.prompt<{ wantTelegram: boolean }>([
+    {
+      type: 'confirm',
+      name: 'wantTelegram',
+      message: 'Set up a Telegram bot too? (optional: the app, dashboard, Slack and API work without it)',
+      default: false,
+    },
+  ]);
+  if (!wantTelegram) {
+    console.log(chalk.gray('  Telegram: off. Pair the app with: vigyl device add (and set ws.enabled).'));
+    return { botToken: '', allowedChatIds: [], botUsername: '' };
+  }
+
   console.log(chalk.gray('\n  Create a bot with @BotFather in Telegram, then paste its token.\n'));
   const telegram = await promptUntilValid(
     {
       name: 'botToken',
       message: 'Telegram bot token:',
       validateShape: (value) =>
-        /^\d+:/.test(value) ? true : 'A BotFather token looks like 123456789:AA…',
+        /^[0-9]+:/.test(value) ? true : 'A BotFather token looks like 123456789:AA…',
     },
     checkTelegramToken,
   );
@@ -268,25 +319,7 @@ export async function runWizard(cwd: string = process.cwd()): Promise<WizardResu
     );
   }
 
-  // ---- write ---------------------------------------------------------------
-  const config = {
-    workspace_root: resolvedWorkspace,
-    telegram: { bot_token: telegram.value, allowed_chat_ids: allowedChatIds },
-    provider: 'openai',
-    openai: { api_key: llm.api_key, model: llm.model },
-    hitl: {
-      require_for: ['production', 'env', 'delete', 'migrate', 'push'],
-      timeout_seconds: 300,
-    },
-    self_heal: { enabled: true, max_retries: 3, context_lines: 80 },
-    daemon: { log_level: 'info', log_retention_days: 7 },
-  };
-
-  const configPath = path.join(cwd, CONFIG_FILENAME);
-  writeConfig(configPath, config);
-  ensureGitignored(cwd);
-
-  return { configPath, config, ...(botUsername === '' ? {} : { botUsername }) };
+  return { botToken: telegram.value, allowedChatIds, botUsername };
 }
 
 /** Write the config with owner-only permissions — it holds two live secrets. */

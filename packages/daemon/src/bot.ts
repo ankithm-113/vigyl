@@ -724,16 +724,23 @@ export class TelegramInterface {
   /** The registry's dispatch (TelegramChannel). Unset: requests go straight to the daemon. */
   private listener: CommandListener | undefined;
   private polling = false;
+  /** Set by stop(): a retry scheduled before shutdown must not start polling again. */
+  private halted = false;
 
   /**
-   * @param onPollingStopped invoked when long polling ends unexpectedly. In
-   *   Month 1 Telegram is the ONLY interface, so a daemon that has lost it is
-   *   doing nothing at all — the caller is expected to exit rather than linger.
+   * Built only when Telegram is on (telegramEnabled): with no bot token the
+   * daemon runs without this class at all (channels/telegram-setup.ts).
+   *
+   * @param onPollingStopped invoked when long polling ends unexpectedly. What
+   *   happens next is the caller's rule (telegram-setup.ts): exit when Telegram
+   *   is the only interface, retry with backoff when the app can reach the daemon.
+   * @param onPollingStarted invoked each time polling is up, a retry included.
    */
   constructor(
     config: VigylConfig,
     daemon: VigylDaemon,
     private readonly onPollingStopped?: (reason: string) => void,
+    private readonly onPollingStarted?: () => void,
   ) {
     this.bot = new Bot(config.telegram.bot_token);
     // Every outbound call retries on 429/5xx, progress edits included.
@@ -1533,10 +1540,13 @@ export class TelegramInterface {
       .start({
         onStart: (me) => {
           logger.info('Telegram bot ready', { username: me.username });
+          this.onPollingStarted?.();
         },
       })
       .catch((err: unknown) => {
         const reason = err instanceof Error ? err.message : String(err);
+        // Not polling any more: a retry's start() must not return early.
+        this.polling = false;
         // Do NOT claim the daemon carries on here. Nothing else holds the
         // event loop open, so the process would exit seconds later anyway —
         // silently, leaving a pid file pointing at nothing and 'vigyl start'
@@ -1551,7 +1561,18 @@ export class TelegramInterface {
       });
   }
 
+  /**
+   * Start polling again after it stopped unexpectedly (telegram-setup.ts
+   * retries with backoff). A no-op once stop() has run, so a retry that
+   * fires during shutdown cannot bring the bot back.
+   */
+  async restartPolling(): Promise<void> {
+    if (this.halted) return;
+    await this.start();
+  }
+
   async stop(): Promise<void> {
+    this.halted = true;
     if (!this.polling) return;
     this.polling = false;
     await this.bot.stop();

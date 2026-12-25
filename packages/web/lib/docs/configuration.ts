@@ -11,7 +11,8 @@ type Group = [id: string, title: string, settings: Setting[]];
 const groups: Group[] = [
   ['project', 'Workspace and Telegram', [
     ['workspace_root', 'Required', 'Existing project directory. Symlinks resolve when the config loads.', 'VIGYL_WORKSPACE'],
-    ['telegram.bot_token', 'Required', 'Bot token from @BotFather.', 'TELEGRAM_BOT_TOKEN'],
+    ['telegram.bot_token', '""', 'Optional bot token from @BotFather. Empty turns Telegram off; the app, dashboard, Slack and API still work.', 'TELEGRAM_BOT_TOKEN'],
+    ['telegram.enabled', 'token set', 'Defaults to true when bot_token is set. false turns a configured bot off; true without a token is an error.'],
     ['telegram.allowed_chat_ids', '[]', 'Integer chat IDs. An empty list rejects every chat.', 'VIGYL_ALLOWED_CHAT_IDS'],
   ]],
   ['model', 'Model provider', [

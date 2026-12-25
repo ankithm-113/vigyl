@@ -1,7 +1,9 @@
 # Configuration
 
 `vigyl init` writes `vigyl.config.json` in the directory you run it from. Every
-field except the credentials and `workspace_root` has a default.
+field except the model credentials and `workspace_root` has a default. A
+Telegram bot token is optional: without one, Telegram is off and you use the
+app, the dashboard, Slack or the API.
 
 ## Precedence
 
@@ -22,7 +24,11 @@ variables always beat `.env`.
   // Canonicalised at load time, so symlinks are resolved once, up front.
   "workspace_root": "/home/you/my-project",
 
+  // Optional. Leave bot_token empty (or the whole block out) and Telegram is
+  // off: no bot is built, nothing polls, and alerts, approvals and reports go
+  // to the app, Slack and the dashboard only. See "Telegram is optional" below.
   "telegram": {
+    "enabled": true,                  // default: true when bot_token is set, false otherwise
     "bot_token": "123456789:AA...",   // from @BotFather
     "allowed_chat_ids": [12345678]    // everyone else is refused
   },
@@ -231,6 +237,34 @@ variables always beat `.env`.
 Unknown keys are an **error**, not silently ignored. A typo like
 `telegram_bot_token` at the top level tells you so, rather than starting a
 daemon with no token.
+
+## Telegram is optional
+
+Vigyl started with Telegram as its only interface; the app (`ws`), the
+dashboard, Slack and the API now do everything it does. Telegram is on when
+`telegram.bot_token` is set (from the file or `TELEGRAM_BOT_TOKEN`), and off
+when it is empty. `telegram.enabled: false` turns a configured bot off without
+deleting the token; `enabled: true` with no token is a config error.
+
+With Telegram off:
+
+- No bot is built and nothing polls. The daemon logs `Telegram off: no bot
+  token` once at start.
+- Everything Telegram used to receive (health alerts, runbook suggestions,
+  schedule and workflow reports, approval prompts for API keys, CI webhooks and
+  proposals) goes to the app's alert feed and approval list, and to Slack when
+  `slack.notify_channel_id` is set. Nothing is sent to Telegram.
+- Approvals are unchanged otherwise: there are no chat approvers, so a request
+  with no chat of its own is approved in the app (a destructive one always was).
+- `vigyl doctor` shows `Telegram token: off (no token)` as a pass, and
+  `vigyl init` asks whether to set up a bot at all (default no).
+
+With Telegram on, if long polling stops unexpectedly (a revoked token, a long
+network outage): when the app's WebSocket server is up, the daemon logs it,
+sends the app one alert, and retries with backoff (5 s, 15 s, 1 min, then every
+5 min), and the app gets "Telegram is back" when it recovers. When the
+WebSocket server is not up, Telegram was the only way in, so the daemon exits
+as before and `vigyl start` (or your process supervisor) decides on a restart.
 
 ## Service liveness alerts
 
@@ -1099,7 +1133,7 @@ savings share ([SAVINGS-SHARE.md](SAVINGS-SHARE.md)) are configured on the billi
 | `VIGYL_PROVIDER` | `provider` (`openai`, `anthropic`, `ollama`, `lmstudio`, `gemini` or `openai_compatible`) |
 | `GEMINI_API_KEY` | `gemini.api_key` (only from `.env`; a key in the config file is refused) |
 | the variable `openai_compatible.api_key_env` names | the OpenAI-compatible server's key (only from `.env`) |
-| `TELEGRAM_BOT_TOKEN` | `telegram.bot_token` |
+| `TELEGRAM_BOT_TOKEN` | `telegram.bot_token` (optional; empty = Telegram off) |
 | `VIGYL_ALLOWED_CHAT_IDS` | `telegram.allowed_chat_ids` (comma-separated) |
 | `VIGYL_WORKSPACE` | `workspace_root` |
 | `VIGYL_MODEL` | the active provider's `model` |

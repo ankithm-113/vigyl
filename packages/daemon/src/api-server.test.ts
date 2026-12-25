@@ -408,7 +408,7 @@ describe('approvals: an API key can never approve', () => {
     const { key } = newKey(['commands:run']);
     const body = (await (await post(key, { command: 'drop it' })).json()) as Record<string, unknown>;
     assert.equal(body['status'], 'approval_required');
-    assert.match(String(body['message']), /No Telegram chat/);
+    assert.match(String(body['message']), /Nobody is set up to receive it/);
     now += 2_000;
     const later = (await (await get('/v1/commands/' + String(body['id']), key)).json()) as Record<string, unknown>;
     assert.equal(later['status'], 'expired');
