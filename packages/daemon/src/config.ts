@@ -31,6 +31,7 @@ import { checkRemoteUrl } from './mcp-remote';
 import { TwoPersonConfigSchema } from './two-person';
 import { StepUpConfigSchema } from './step-up';
 import { SloConfigSchema } from './slo';
+import { AutonomyConfigSchema, GameDayConfigSchema } from './autonomy-config';
 import { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
 import { GuardConfigSchema, LimitsConfigSchema, SandboxConfigSchema } from './safe-config';
 
@@ -1702,6 +1703,9 @@ export const VigylConfigSchema = z
     handover: HandoverConfigSchema.optional(),
     impact: ImpactConfigSchema.optional(),
     slo: SloConfigSchema.optional(),
+    /** Part 3 (168-173): autonomy levels' limits, earned trust, investigators, predictions, change risk; game days. Optional, read with defaults. */
+    autonomy: AutonomyConfigSchema.optional(),
+    gameday: GameDayConfigSchema.optional(),
 
     /** Part 2, features 85-90: previews, deploy freezes, canary, dependency upgrades. Optional, read with defaults. */
     dev_workflow: DevWorkflowConfigSchema.optional(),

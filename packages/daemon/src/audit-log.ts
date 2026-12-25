@@ -106,6 +106,10 @@ export const AUDIT_EVENT_TYPES = [
   'undo',
   'durable_run',
   'clone_test',
+  // Part 3 (168-173): an autonomy change (detail.step: raise_requested, raise_proposed, raised, raise_refused,
+  // raise_denied, lowered) or an autonomous action (detail.autonomous, level, rule); a game-day step.
+  'autonomy',
+  'gameday',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

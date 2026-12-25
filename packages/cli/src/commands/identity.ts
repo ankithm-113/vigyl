@@ -15,7 +15,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as readline from 'node:readline';
 import {
-  AUTONOMY_LEVELS,
+  PASSPORT_AUTONOMY_LEVELS as AUTONOMY_LEVELS,
   AgentKeyStore,
   ApiKeyStore,
   AuditLog,

@@ -1792,7 +1792,7 @@ export {
   type TokenEvent,
 } from './agent-tokens';
 export {
-  AUTONOMY_LEVELS,
+  AUTONOMY_LEVELS as PASSPORT_AUTONOMY_LEVELS,
   MAX_PASSPORT_DAYS,
   PassportStore,
   combineWithPolicy,
@@ -1894,3 +1894,39 @@ export { CHECKPOINT_ID_PATTERN, CheckpointStore, formatCheckpoints, undoLabel, t
 export { Guard, manipulationReasons, type GuardVerdict } from './guard';
 export { LimitExceededError, limitedProvider, runTask, type LimitHit } from './task-limits';
 export { type PatchVerifier, type SandboxRun, type HealOptions, type PendingPatch } from './self-heal';
+export {
+  ACTION_TYPES,
+  AUTONOMY_LEVELS,
+  AUTONOMY_USAGE,
+  AutonomyStore,
+  DEFAULT_AUTONOMY_LEVEL,
+  DESTRUCTIVE_ALWAYS_ASKS,
+  LEVEL_NAMES,
+  SAFE_ACTION_TYPES,
+  autonomyPath,
+  classifyToolAction,
+  decideAutonomy,
+  formatAutonomy,
+  parseLevel,
+  type ActionType,
+  type AutonomyLevel,
+} from './autonomy';
+export { AutonomyConfigSchema, GameDayConfigSchema, type AutonomyConfig, type GameDayConfig } from './autonomy-config';
+export { EarnedTrust } from './earned-trust';
+export { scoreChange, changeRiskReasons, formatChangeRisk, type ChangeRisk, type ChangeRiskInput } from './change-risk';
+export {
+  abortGameDay,
+  buildReport as buildGameDayReport,
+  formatPlan as formatGameDayPlan,
+  formatReport as formatGameDayReport,
+  loadRun as loadGameDayRun,
+  loadScenario as loadGameDayScenario,
+  planGameDay,
+  runGameDay,
+  scenarioPath as gameDayScenarioPath,
+  type Command as GameDayCommand,
+  type ExecResult as GameDayExecResult,
+  type ObservedAlert as GameDayObservedAlert,
+  type PlannedStep as GameDayPlannedStep,
+} from './gameday';
+export { opsChildEnv, runOps } from './ops-cli';
