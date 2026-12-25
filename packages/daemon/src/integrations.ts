@@ -24,6 +24,7 @@ import {
   type McpClientLike,
   type McpServerConfig,
 } from './mcp-guy';
+import { explainVersionRefusal, isProtocolVersion, protocolEra, type McpTransportKind, type ProtocolEra, type ProtocolInfo } from './mcp-compat';
 
 export const INTEGRATIONS_FILENAME = 'integrations.json';
 
@@ -35,6 +36,8 @@ export interface IntegrationRecord {
   lastSuccess?: string;
   /** The last failure: when, and one short line saying why. */
   lastError?: { at: string; message: string };
+  /** Part 3 feature 121: the MCP revision the server negotiated when it last connected. */
+  protocol?: { version: string; era: ProtocolEra; transport: McpTransportKind; at: string };
 }
 
 export type IntegrationRecords = Record<string, IntegrationRecord>;
@@ -111,11 +114,25 @@ export class IntegrationHealthStore {
       const out: IntegrationRecords = {};
       for (const [name, value] of Object.entries(parsed as Record<string, unknown>)) {
         if (value === null || typeof value !== 'object') continue;
-        const entry = value as { lastSuccess?: unknown; lastError?: { at?: unknown; message?: unknown } };
+        const entry = value as {
+          lastSuccess?: unknown;
+          lastError?: { at?: unknown; message?: unknown };
+          protocol?: { version?: unknown; transport?: unknown; at?: unknown };
+        };
         const record: IntegrationRecord = {};
         if (typeof entry.lastSuccess === 'string') record.lastSuccess = entry.lastSuccess;
         if (entry.lastError && typeof entry.lastError.at === 'string' && typeof entry.lastError.message === 'string') {
           record.lastError = { at: entry.lastError.at, message: cleanReason(entry.lastError.message) };
+        }
+        const protocol = entry.protocol;
+        if (
+          protocol &&
+          typeof protocol.version === 'string' &&
+          isProtocolVersion(protocol.version) &&
+          (protocol.transport === 'stdio' || protocol.transport === 'streamable-http') &&
+          typeof protocol.at === 'string'
+        ) {
+          record.protocol = { version: protocol.version, era: protocolEra(protocol.version), transport: protocol.transport, at: protocol.at };
         }
         out[name] = record;
       }
@@ -132,6 +149,14 @@ export class IntegrationHealthStore {
     if (outcome.ok) entry.lastSuccess = now.toISOString();
     else entry.lastError = { at: now.toISOString(), message: cleanReason(outcome.error, this.secretsFor(server)) };
     records[server] = entry;
+    this.save(records);
+  }
+
+  /** The revision a server negotiated (McpHealthRecorder.protocol). */
+  protocol(server: string, info: ProtocolInfo, now: Date = new Date()): void {
+    if (!isProtocolVersion(info.version)) return;
+    const records = this.read();
+    records[server] = { ...records[server], protocol: { version: info.version, era: protocolEra(info.version), transport: info.transport, at: now.toISOString() } };
     this.save(records);
   }
 
@@ -163,7 +188,9 @@ export function createIntegrationHealthStore(
   });
 }
 
-export type ProbeResult = { ok: true; tools: number; ms: number } | { ok: false; error: string; ms: number };
+export type ProbeResult =
+  | { ok: true; tools: number; ms: number; protocol?: ProtocolInfo }
+  | { ok: false; error: string; ms: number };
 
 /**
  * Start a server, list its tools, stop it: "reachable" without the daemon.
@@ -171,7 +198,7 @@ export type ProbeResult = { ok: true; tools: number; ms: number } | { ok: false;
  */
 export async function probeMcpServer(
   config: McpServerConfig,
-  options: { timeoutMs?: number; factory?: McpClientFactory; env?: NodeJS.ProcessEnv } = {},
+  options: { timeoutMs?: number; factory?: McpClientFactory; env?: NodeJS.ProcessEnv; stateDir?: string } = {},
 ): Promise<ProbeResult> {
   const timeoutMs = options.timeoutMs ?? config.startupTimeoutMs ?? STARTUP_TIMEOUT_MS;
   const factory = options.factory ?? defaultClientFactory;
@@ -185,13 +212,15 @@ export async function probeMcpServer(
     timer = setTimeout(() => reject(new Error('no answer within ' + timeoutMs + ' ms')), timeoutMs);
   });
   deadline.catch(() => undefined);
-  const pending = factory(config);
+  const pending = factory(config, options.stateDir === undefined ? {} : { stateDir: options.stateDir });
   try {
     client = await Promise.race([pending, deadline]);
     const listed = await Promise.race([client.listTools(), deadline]);
-    return { ok: true, tools: listed.tools.length, ms: Date.now() - started };
+    const protocol = client.negotiatedProtocol?.();
+    return { ok: true, tools: listed.tools.length, ms: Date.now() - started, ...(protocol === undefined ? {} : { protocol }) };
   } catch (error) {
-    return { ok: false, error: cleanReason((error as Error).message, secrets), ms: Date.now() - started };
+    const explained = explainVersionRefusal(error);
+    return { ok: false, error: cleanReason(explained ?? (error as Error).message, secrets), ms: Date.now() - started };
   } finally {
     if (timer) clearTimeout(timer);
     if (client) await client.close().catch(() => undefined);

@@ -77,6 +77,8 @@ export const AUDIT_EVENT_TYPES = [
   'policy_suggestion',
   // Part 2 feature 91: a shift handover; detail.step is drafted, edited, send_requested, sent or send_refused.
   'handover',
+  // Part 3 feature 128: one tool call through the MCP gateway (mcp-gateway.ts); detail.client is the key id.
+  'mcp_gateway_call',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

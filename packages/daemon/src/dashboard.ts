@@ -56,6 +56,7 @@ import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard
 import { RecordingsController, type DashboardRecordingsSource } from './dashboard-recordings';
 import { HEALTH_MAP_PATH, HEALTH_PATH, renderHealthBody, type DashboardHealthSource } from './dashboard-health';
 import { WARROOM_PATH, renderWarRoomBody, warRoomRefreshHead, type WarRoomView } from './warroom';
+import { MCP_APP_PATH, renderMcpAppBody, type McpAppPage } from './mcp-ui';
 import {
   TEAM_USAGE_PATH,
   TEAM_USAGE_SCAN_LIMIT,
@@ -148,6 +149,11 @@ export interface DashboardOptions {
   health?: DashboardHealthSource;
   /** Part 2: the open war rooms, read on each request (warroom.ts). Without it /warroom answers 404. */
   warRooms?: { views(): WarRoomView[] };
+  /**
+   * Part 3 feature 123: a tool's MCP App page at /mcp-app?tool=<name>, inside
+   * a sandbox="" iframe (mcp-ui.ts). Token-file session only. Without it 404.
+   */
+  mcpApps?: { page(tool: string): Promise<McpAppPage | undefined> };
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -915,6 +921,22 @@ export class DashboardServer {
       if (url.pathname === WARROOM_PATH && this.options.warRooms !== undefined) {
         const body = (scope === undefined ? '' : signedInBar(scope.viewer)) + renderWarRoomBody(this.options.warRooms.views());
         this.send(res, 200, page('Vigyl war rooms', body, warRoomRefreshHead()), {}, pageHeaders);
+        return;
+      }
+      if (url.pathname === MCP_APP_PATH && this.options.mcpApps !== undefined && session.email === undefined) {
+        const apps = this.options.mcpApps;
+        const tool = url.searchParams.get('tool') ?? '';
+        this.runAsync(
+          (async () => {
+            const found = /^[A-Za-z0-9_.-]{1,128}$/.test(tool) ? await apps.page(tool) : undefined;
+            if (found === undefined) {
+              this.send(res, 404, 'That tool has no MCP App page.');
+              return;
+            }
+            this.send(res, 200, page('Vigyl: ' + found.server + ' app', renderMcpAppBody(found)), {}, pageHeaders);
+          })(),
+          res,
+        );
         return;
       }
       if (url.pathname === TEAM_USAGE_PATH && this.options.teamUsage !== undefined) {

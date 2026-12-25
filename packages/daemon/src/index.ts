@@ -616,6 +616,11 @@ export {
   type McpToolCall,
   type RouteDecision,
   type ToolGateVerdict,
+  ALWAYS_APPROVE,
+  McpAccessError,
+  isUntrustedServer,
+  type HubCallOptions,
+  type McpFactoryContext,
 } from './mcp-guy';
 
 export {
@@ -1441,3 +1446,36 @@ export { WarRoomService, formatWarRoom, type WarRoomView } from './warroom';
 export { HandoverService, renderHandover, type HandoverRecord } from './handover';
 export { estimateImpact, formatImpact, type ImpactEstimate } from './impact';
 export { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
+
+// Part 3, features 121-128: MCP versions, progress, apps, remote servers, access, gateway.
+export { describeProtocol, explainVersionRefusal, protocolEra, sdkProtocolVersions, type ProtocolInfo } from './mcp-compat';
+export { McpProgressBoard, type McpProgressEntry } from './mcp-progress';
+export { checkMcpAccess, McpAccessConfigSchema, type McpAccessConfig } from './mcp-access';
+export { McpGatewayConfigSchema, DEFAULT_MCP_GATEWAY_PORT, type McpGatewayConfig } from './mcp-gateway-config';
+export { McpGateway, startMcpGateway, MCP_GATEWAY_PATH, MCP_GATEWAY_SCOPE, type GatewayDaemon, type McpGatewayOptions } from './mcp-gateway';
+export {
+  checkRemoteUrl,
+  loginRemoteServer,
+  logoutRemoteServer,
+  oauthFilePath,
+  OAuthFileStore,
+  type LoginOutcome,
+  type RemoteOAuthConfig,
+} from './mcp-remote';
+export { MCP_APP_PATH, sandboxedAppFrame, type McpAppPage } from './mcp-ui';
+export {
+  OFFICIAL_REGISTRY_URL,
+  getRegistryServer,
+  namespaceOf,
+  npmPackageOf,
+  npmVersionInfo,
+  parseServerResponse,
+  pluginEntryFor,
+  pluginNameFor,
+  remoteEntryFor,
+  requestedPermissions,
+  searchMcpRegistry,
+  verify,
+  type RegistryServer,
+  type Verification,
+} from './mcp-registry';

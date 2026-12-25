@@ -27,6 +27,10 @@ export interface AgentState {
 
 export type AgentName = keyof AgentState;
 
+/** A running MCP tool call and its last progress (mcp-progress.ts, part 3 feature 122). */
+export type { McpProgressEntry } from './mcp-progress';
+import type { McpProgressEntry } from './mcp-progress';
+
 export const IDLE_AGENT_STATE: Readonly<AgentState> = Object.freeze({
   supervisor: 'idle',
   machinePeer: 'idle',
@@ -42,6 +46,8 @@ const AGENTS: readonly AgentName[] = ['supervisor', 'machinePeer', 'monitor', 'm
 /** What the WebSocket server needs: the state now, and to hear changes. */
 export interface AgentStateSource {
   readonly state: Readonly<AgentState>;
+  /** Long MCP calls still running, with their progress. Optional: older sources have none. */
+  readonly mcpProgress?: readonly McpProgressEntry[];
   on(event: 'change', listener: (state: Readonly<AgentState>) => void): unknown;
   off(event: 'change', listener: (state: Readonly<AgentState>) => void): unknown;
 }
@@ -60,6 +66,8 @@ export interface AgentStateReporter {
   begin<K extends AgentName>(agent: K, active: AgentState[K]): () => void;
   /** Show `active` for the duration of `work`, whatever way it ends. */
   track<K extends AgentName, T>(agent: K, active: AgentState[K], work: () => T, options?: TrackOptions<Awaited<T>>): T;
+  /** The MCP calls running now (feature 122). Optional so fakes need not implement it. */
+  reportMcpProgress?(entries: readonly McpProgressEntry[]): void;
 }
 
 export class AgentStateTracker extends EventEmitter implements AgentStateSource, AgentStateReporter {
@@ -78,9 +86,22 @@ export class AgentStateTracker extends EventEmitter implements AgentStateSource,
   private epoch = 0;
   private doneTimer?: NodeJS.Timeout;
   private disposed = false;
+  private progressEntries: readonly McpProgressEntry[] = [];
 
   get state(): Readonly<AgentState> {
     return { ...this.shown };
+  }
+
+  /** The MCP calls running now, as last reported. A reconnecting phone gets these with the state. */
+  get mcpProgress(): readonly McpProgressEntry[] {
+    return this.progressEntries.map((entry) => ({ ...entry }));
+  }
+
+  /** Report the running MCP calls. Always tells listeners: progress moves while the state does not. */
+  reportMcpProgress(entries: readonly McpProgressEntry[]): void {
+    if (this.disposed) return;
+    this.progressEntries = entries.map((entry) => ({ ...entry }));
+    this.notify();
   }
 
   /**
@@ -200,6 +221,10 @@ export class AgentStateTracker extends EventEmitter implements AgentStateSource,
     }
     if (!changed) return;
     this.shown = next;
+    this.notify();
+  }
+
+  private notify(): void {
     const snapshot = this.state;
     // A listener that throws (a socket that died mid-send) must not break the
     // work being observed or leave an agent shown as busy.

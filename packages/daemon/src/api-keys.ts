@@ -30,7 +30,8 @@ export const MAX_API_KEY_EXPIRY_DAYS = 3650;
 /** A key's last-used time is written at most this often. */
 export const USAGE_WRITE_INTERVAL_MS = 60_000;
 
-export const API_SCOPES = ['commands:run', 'commands:read', 'status:read', 'metrics:read'] as const;
+// mcp:gateway (part 3, feature 128) opens only the MCP gateway (mcp-gateway.ts), no REST route.
+export const API_SCOPES = ['commands:run', 'commands:read', 'status:read', 'metrics:read', 'mcp:gateway'] as const;
 export type ApiScope = (typeof API_SCOPES)[number];
 
 /** 32 random bytes in base64url: 43 characters. */

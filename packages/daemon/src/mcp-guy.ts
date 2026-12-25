@@ -15,14 +15,22 @@
  * annotations, daemon-owned acting-tool names, and the operator rules,
  * never from what the model says about its own request.
  */
+import * as path from 'path';
 import { logger } from './logger';
 import type { AgentStateReporter } from './agent-state';
 import { resolveVaultEnv, scrubResolvedSecrets } from './vault-refs';
 import { maskToolResult } from './data-mask';
+import { checkMcpAccess, type McpAccessConfig } from './mcp-access';
+import { explainVersionRefusal, watchProtocolVersion, type ProtocolInfo } from './mcp-compat';
+import { McpProgressBoard, type McpProgressEntry, type ProgressNotice } from './mcp-progress';
+import { remoteClientFactory, type RemoteOAuthConfig } from './mcp-remote';
+import { uiResourceUriOf, readMcpAppHtml, type McpAppPage } from './mcp-ui';
+import type { RequesterRole } from './policy';
 
-/** A server the daemon should spawn and talk to. */
+/** A server the daemon should spawn and talk to, or reach over HTTP. */
 export interface McpServerConfig {
   name: string;
+  /** Empty for a remote server (one with a url). */
   command: string;
   args?: string[];
   env?: Record<string, string>;
@@ -38,8 +46,21 @@ export interface McpServerConfig {
   plugin?: boolean;
   /** False leaves the server out entirely. Plugins are installed disabled. */
   enabled?: boolean;
-  /** Plugin tools the operator chose to run without approval. Their risk. */
+  /** Plugin or remote tools the operator chose to run without approval. Their risk. */
   trust_tools?: readonly string[];
+  /**
+   * Part 3 feature 124: a remote server over Streamable HTTP (https, or http
+   * on loopback). Treated like a plugin: its readOnlyHint is a claim, only
+   * trust_tools counts, and its results are fenced.
+   */
+  url?: string;
+  /** OAuth 2.1 sign-in for a remote server (`vigyl mcp login <name>`). */
+  oauth?: RemoteOAuthConfig;
+}
+
+/** A plugin and a remote server are both somebody else's code. */
+export function isUntrustedServer(config: Pick<McpServerConfig, 'plugin' | 'url'>): boolean {
+  return config.plugin === true || (typeof config.url === 'string' && config.url !== '');
 }
 
 /** A tool, as discovered. */
@@ -62,6 +83,10 @@ export interface McpTool {
   plugin?: boolean;
   /** A plugin tool the operator listed in trust_tools. */
   trusted?: boolean;
+  /** From a remote server (part 3, feature 124): treated like a plugin's. */
+  remote?: boolean;
+  /** MCP Apps: the ui:// resource the tool declares in _meta.ui.resourceUri (feature 123). */
+  uiResourceUri?: string;
 }
 
 export interface McpToolCall {
@@ -201,10 +226,12 @@ export function toolGate(
   }
 
   if (tool.destructive) reasons.push('the tool declares itself destructive');
-  else if (tool.plugin === true) {
-    // A plugin's readOnlyHint is the plugin's own claim about itself, and the
-    // plugin is third-party code: only the operator's trust_tools list counts.
-    if (tool.trusted !== true) reasons.push(`it comes from the plugin "${tool.serverId}"`);
+  else if (tool.plugin === true || tool.remote === true) {
+    // A plugin's (or a remote server's) readOnlyHint is that server's own claim
+    // about itself, and the server is third-party: only trust_tools counts.
+    if (tool.trusted !== true) {
+      reasons.push(tool.remote === true ? `it comes from the remote server "${tool.serverId}"` : `it comes from the plugin "${tool.serverId}"`);
+    }
   } else if (!tool.readOnly) reasons.push('the tool is not read-only');
 
   const haystack = `${call.tool} ${JSON.stringify(call.args)}`.toLowerCase();
@@ -230,22 +257,72 @@ export interface McpClientLike {
       description?: string;
       inputSchema?: unknown;
       annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+      _meta?: Record<string, unknown>;
     }>;
   }>;
-  callTool(request: { name: string; arguments: Record<string, unknown> }): Promise<unknown>;
+  /**
+   * The SDK's own signature: the result schema is left to the SDK's default,
+   * and the options carry the progress callback (feature 122).
+   */
+  callTool(
+    request: { name: string; arguments: Record<string, unknown> },
+    resultSchema?: unknown,
+    options?: McpCallOptions,
+  ): Promise<unknown>;
   close(): Promise<void>;
+  /** resources/read, for an MCP App's ui:// page (feature 123). */
+  readResource?(request: { uri: string }): Promise<unknown>;
+  /** The protocol revision this connection negotiated (feature 121). */
+  negotiatedProtocol?(): ProtocolInfo | undefined;
 }
 
-export type McpClientFactory = (config: McpServerConfig) => Promise<McpClientLike>;
+/** The SDK RequestOptions fields the hub sets. */
+export interface McpCallOptions {
+  onprogress?: (notice: ProgressNotice) => void;
+  resetTimeoutOnProgress?: boolean;
+  timeout?: number;
+  maxTotalTimeout?: number;
+}
+
+/** What a factory may need besides the entry: where remote sign-ins are kept. */
+export interface McpFactoryContext {
+  /** The workspace's .vigyl directory. */
+  stateDir?: string;
+}
+
+export type McpClientFactory = (config: McpServerConfig, context?: McpFactoryContext) => Promise<McpClientLike>;
 
 /** Where each call's outcome per server is kept (integrations.ts, Month 11). */
 export interface McpHealthRecorder {
   record(server: string, outcome: { ok: true } | { ok: false; error: string }): void;
+  /** The protocol a server negotiated when it connected (feature 121). */
+  protocol?(server: string, info: ProtocolInfo): void;
 }
+
+/** Thrown when mcp_access refuses a requester (feature 125). Nothing was called. */
+export class McpAccessError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'McpAccessError';
+  }
+}
+
+/** Who is calling: the role mcp_access is checked against. Absent means the daemon itself. */
+export interface HubCallOptions {
+  requester?: RequesterRole;
+}
+
+/** A tool that reports progress may run this long in total, however often it reports. */
+export const MAX_TOOL_WITH_PROGRESS_MS = 30 * 60_000;
 
 export class McpHub {
   private readonly clients = new Map<string, McpClientLike>();
   private readonly pluginServers = new Set<string>();
+  private readonly protocols = new Map<string, ProtocolInfo>();
+  private readonly stateDir: string | undefined;
+  private access: McpAccessConfig | undefined;
+  /** Calls still running, for the app (feature 122). */
+  readonly progress: McpProgressBoard;
   private tools: McpTool[] = [];
   private readonly factory: McpClientFactory;
   private readonly timeoutMs: number;
@@ -260,11 +337,36 @@ export class McpHub {
   }
   constructor(
     private readonly servers: readonly McpServerConfig[],
-    options: { factory?: McpClientFactory; timeoutMs?: number; health?: McpHealthRecorder } = {},
+    options: {
+      factory?: McpClientFactory;
+      timeoutMs?: number;
+      health?: McpHealthRecorder;
+      /** The workspace's .vigyl directory: remote servers' sign-ins live there. */
+      stateDir?: string;
+      access?: McpAccessConfig;
+    } = {},
   ) {
     this.factory = options.factory ?? defaultClientFactory;
     this.timeoutMs = options.timeoutMs ?? TOOL_TIMEOUT_MS;
     if (options.health) this.health = options.health;
+    this.stateDir = options.stateDir;
+    this.access = options.access;
+    this.progress = new McpProgressBoard((entries) => this.agentState?.reportMcpProgress?.(entries));
+  }
+
+  /** Replace the mcp_access rules (the daemon reads them from config). */
+  setAccess(access: McpAccessConfig | undefined): void {
+    this.access = access;
+  }
+
+  /** The protocol each connected server negotiated. */
+  protocolOf(server: string): ProtocolInfo | undefined {
+    return this.protocols.get(server);
+  }
+
+  /** Calls still running, as the app shows them. */
+  runningCalls(): McpProgressEntry[] {
+    return this.progress.list();
   }
 
   /** Never lets a health write break the call it describes. */
@@ -309,11 +411,27 @@ export class McpHub {
   }
 
   private async connect(config: McpServerConfig): Promise<void> {
-    const client = await withTimeout(
-      this.factory(config),
-      config.startupTimeoutMs ?? STARTUP_TIMEOUT_MS,
-      `${config.name} did not start`,
-    );
+    let client: McpClientLike;
+    try {
+      client = await withTimeout(
+        this.factory(config, this.stateDir === undefined ? {} : { stateDir: this.stateDir }),
+        config.startupTimeoutMs ?? STARTUP_TIMEOUT_MS,
+        `${config.name} did not start`,
+      );
+    } catch (error) {
+      // A server speaking only a newer revision gets the reason, not "connection closed".
+      const explained = explainVersionRefusal(error);
+      throw explained === undefined ? error : new Error(`${config.name}: ${explained}`);
+    }
+    const negotiated = client.negotiatedProtocol?.();
+    if (negotiated !== undefined) {
+      this.protocols.set(config.name, negotiated);
+      try {
+        this.health?.protocol?.(config.name, negotiated);
+      } catch (error) {
+        logger.warn('Could not record the MCP protocol version', { server: config.name, error: (error as Error).message });
+      }
+    }
 
     const listed = await withTimeout(
       client.listTools(),
@@ -321,29 +439,41 @@ export class McpHub {
       `${config.name} did not list its tools`,
     );
 
-    const plugin = config.plugin === true;
-    const trusted = new Set(plugin ? config.trust_tools ?? [] : []);
+    // A remote server is somebody else's code, exactly like a plugin.
+    const remote = typeof config.url === 'string' && config.url !== '';
+    const plugin = config.plugin === true && !remote;
+    const untrusted = plugin || remote;
+    const trusted = new Set(untrusted ? config.trust_tools ?? [] : []);
     for (const tool of listed.tools) {
       if (this.tools.some((known) => known.name === tool.name)) {
         logger.warn('MCP tool name already taken, skipped', { server: config.name, tool: tool.name });
         continue;
       }
       const annotations = tool.annotations ?? {};
+      const uiResourceUri = uiResourceUriOf(tool._meta);
       this.tools.push({
         name: tool.name,
         description: tool.description ?? '',
         serverId: config.name,
         inputSchema: (tool.inputSchema as Record<string, unknown>) ?? {},
-        // A plugin tool counts as read-only only when the operator trusts it.
-        readOnly: plugin ? trusted.has(tool.name) : annotations.readOnlyHint === true,
+        // A plugin or remote tool counts as read-only only when the operator trusts it.
+        readOnly: untrusted ? trusted.has(tool.name) : annotations.readOnlyHint === true,
         destructive: annotations.destructiveHint === true,
         ...(plugin ? { plugin: true, trusted: trusted.has(tool.name) } : {}),
+        ...(remote ? { remote: true, trusted: trusted.has(tool.name) } : {}),
+        ...(uiResourceUri === undefined ? {} : { uiResourceUri }),
       });
     }
 
     this.clients.set(config.name, client);
-    if (plugin) this.pluginServers.add(config.name);
-    logger.info('MCP server connected', { server: config.name, tools: listed.tools.length, plugin });
+    if (untrusted) this.pluginServers.add(config.name);
+    logger.info('MCP server connected', {
+      server: config.name,
+      tools: listed.tools.length,
+      plugin,
+      remote,
+      ...(negotiated === undefined ? {} : { protocol: negotiated.version }),
+    });
   }
 
   getToolManifest(): readonly McpTool[] {
@@ -361,12 +491,23 @@ export class McpHub {
    * this is reached. Keeping the two apart means a future caller cannot
    * accidentally inherit a "already approved" flag from somewhere.
    */
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
+  async callTool(name: string, args: Record<string, unknown>, options: HubCallOptions = {}): Promise<McpCallResult> {
+    // mcp_access first, before any agent shows as busy: a refused call never reaches a server.
+    this.checkAccess(name, options);
     if (!this.agentState) return this.callToolImpl(name, args);
     return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args), {
       // Tools report failure in the result, not by rejecting.
       succeeded: (result) => result?.isError !== true,
     });
+  }
+
+  /** Throws McpAccessError when the requester's role may not use the tool's server. */
+  checkAccess(name: string, options: HubCallOptions = {}): void {
+    if (options.requester === undefined) return;
+    const tool = this.findTool(name);
+    if (!tool) return;
+    const verdict = checkMcpAccess(this.access, tool.serverId, options.requester);
+    if (!verdict.allowed) throw new McpAccessError(verdict.reason);
   }
 
   private async callToolImpl(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
@@ -379,11 +520,7 @@ export class McpHub {
     const started = Date.now();
     let result: McpCallResult;
     try {
-      result = (await withTimeout(
-        client.callTool({ name, arguments: args }),
-        this.timeoutMs,
-        `${name} did not answer within ${this.timeoutMs}ms`,
-      )) as McpCallResult;
+      result = (await this.callWithProgress(client, tool, args)) as McpCallResult;
     } catch (error) {
       this.noteHealth(tool.serverId, { ok: false, error: (error as Error).message });
       throw error;
@@ -406,6 +543,65 @@ export class McpHub {
     return this.pluginServers.has(tool.serverId) ? fencePluginResult(tool.serverId, name, scrubbed) : scrubbed;
   }
 
+  /**
+   * One call, with progress (feature 122). The deadline is this.timeoutMs of
+   * silence, not of total time: each progress notice restarts it, as the SDK's
+   * own resetTimeoutOnProgress does, up to MAX_TOOL_WITH_PROGRESS_MS in all.
+   * A tool that reports nothing still gets exactly this.timeoutMs. Neither
+   * timer is unref'd: the call awaits them, and both are cleared.
+   */
+  private async callWithProgress(client: McpClientLike, tool: McpTool, args: Record<string, unknown>): Promise<unknown> {
+    const handle = this.progress.begin(tool.name, tool.serverId);
+    const message = `${tool.name} did not answer within ${this.timeoutMs}ms`;
+    let fail: (error: Error) => void = () => undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      fail = reject;
+    });
+    deadline.catch(() => undefined);
+    let idle: NodeJS.Timeout | undefined;
+    const arm = (): void => {
+      if (idle) clearTimeout(idle);
+      idle = setTimeout(() => fail(new Error(message)), this.timeoutMs);
+    };
+    const total = setTimeout(
+      () => fail(new Error(`${tool.name} was still running after ${MAX_TOOL_WITH_PROGRESS_MS}ms`)),
+      MAX_TOOL_WITH_PROGRESS_MS,
+    );
+    arm();
+    try {
+      return await Promise.race([
+        client.callTool({ name: tool.name, arguments: args }, undefined, {
+          onprogress: (notice) => {
+            handle.update(notice);
+            arm();
+          },
+          resetTimeoutOnProgress: true,
+          timeout: this.timeoutMs,
+          maxTotalTimeout: MAX_TOOL_WITH_PROGRESS_MS,
+        }),
+        deadline,
+      ]);
+    } finally {
+      if (idle) clearTimeout(idle);
+      clearTimeout(total);
+      handle.end();
+    }
+  }
+
+  /**
+   * An MCP App's page for a tool (feature 123): only a ui:// resource the tool
+   * itself declared, only text/html;profile=mcp-app, capped, from a connected
+   * server. The caller renders it in a sandbox (mcp-ui.ts sandboxedAppFrame).
+   */
+  async readAppPage(toolName: string): Promise<McpAppPage | undefined> {
+    const tool = this.findTool(toolName);
+    if (tool?.uiResourceUri === undefined) return undefined;
+    const client = this.clients.get(tool.serverId);
+    if (client?.readResource === undefined) return undefined;
+    const read = await withTimeout(client.readResource({ uri: tool.uiResourceUri }), this.timeoutMs, `${tool.uiResourceUri} did not load`);
+    return readMcpAppHtml(tool.serverId, tool.uiResourceUri, read);
+  }
+
   async close(): Promise<void> {
     for (const [name, client] of this.clients) {
       try {
@@ -416,6 +612,7 @@ export class McpHub {
     }
     this.clients.clear();
     this.pluginServers.clear();
+    this.protocols.clear();
     this.tools = [];
   }
 }
@@ -671,7 +868,17 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, message: string):
  * The MCP SDK is ESM with a CommonJS `require` condition, so a plain require
  * works here — unlike node-llama-cpp and Octokit, which need dynamic import.
  */
-export async function defaultClientFactory(config: McpServerConfig): Promise<McpClientLike> {
+export async function defaultClientFactory(config: McpServerConfig, context: McpFactoryContext = {}): Promise<McpClientLike> {
+  if (typeof config.url === 'string' && config.url !== '') {
+    let negotiated: ProtocolInfo | undefined;
+    const client = await remoteClientFactory(config, {
+      stateDir: context.stateDir ?? path.join(process.cwd(), '.vigyl'),
+      onProtocol: (info) => {
+        negotiated = info;
+      },
+    });
+    return { ...client, negotiatedProtocol: () => negotiated };
+  }
   // Required lazily: a daemon with no MCP servers configured should not pay to
   // load the SDK, and the package is an optional dependency.
   /* eslint-disable @typescript-eslint/no-var-requires */
@@ -686,7 +893,7 @@ export async function defaultClientFactory(config: McpServerConfig): Promise<Mcp
       args: string[];
       env: Record<string, string>;
       stderr: string;
-    }) => unknown;
+    }) => { setProtocolVersion?: (version: string) => void };
   };
   /* eslint-enable @typescript-eslint/no-var-requires */
 
@@ -698,7 +905,7 @@ export async function defaultClientFactory(config: McpServerConfig): Promise<Mcp
   const [splitCommand, ...splitArgs] =
     explicitArgs.length > 0 ? [config.command] : config.command.split(' ');
 
-  const transport = new StdioClientTransport({
+  const transport: { setProtocolVersion?: (version: string) => void } = new StdioClientTransport({
     command: splitCommand ?? config.command,
     args: [...splitArgs, ...explicitArgs],
     // The server's own environment, plus whatever the config adds. Credentials
@@ -710,7 +917,11 @@ export async function defaultClientFactory(config: McpServerConfig): Promise<Mcp
     stderr: 'pipe',
   });
 
+  // The SDK hands the negotiated revision to a transport that wants it (the
+  // HTTP one does); stdio has no such hook, so one is added to hear it.
+  const negotiated = watchProtocolVersion(transport, 'stdio');
+
   const client = new Client({ name: 'vigyl-daemon', version: '1.6.0' }, { capabilities: {} });
   await client.connect(transport);
-  return client;
+  return Object.assign(client, { negotiatedProtocol: negotiated });
 }
