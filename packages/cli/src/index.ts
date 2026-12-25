@@ -1005,6 +1005,15 @@ auditCommand
   });
 
 auditCommand
+  .command('show <seq>')
+  .description('Show one audit entry; --trail adds the reasoning trail behind it')
+  .option('--trail', 'also print the reasoning trail (inputs, tool calls, the reasons the model gave)')
+  .action(async (seq: string, flags: { trail?: boolean }) => {
+    const { auditShow } = await import('./commands/governance');
+    finish(auditShow(seq, flags));
+  });
+
+auditCommand
   .command('export')
   .description('Write audit entries as CSV or JSON lines, to stdout or --out')
   .option('--format <format>', 'csv or jsonl', 'jsonl')
@@ -1463,6 +1472,22 @@ program
   .action(async (flags: { from?: string; to?: string; out?: string; zip?: boolean }) => {
     const { complianceExport } = await import('./commands/compliance');
     finish(complianceExport(flags));
+  });
+
+// Part 3 feature 190: AI regulation evidence (EU AI Act, ISO/IEC 42001). Records, not compliance.
+program
+  .command('governance')
+  .description('AI governance evidence: what the AI did, who approved it, which model, what oversight existed')
+  .command('export')
+  .description('Verify the audit chain and write an AI evidence pack for a date range')
+  .requiredOption('--from <date>', 'from this date (2026-10-01) or ISO time')
+  .requiredOption('--to <date>', 'up to and including this date or ISO time')
+  .option('--format <format>', 'json, csv or zip (both, and a .zip)', 'zip')
+  .option('--out <dir>', 'where the folder goes (default .vigyl/governance)')
+  .option('--allow-broken-chain', 'write a pack marked BROKEN instead of refusing (still exits 1)')
+  .action(async (flags: { from?: string; to?: string; format?: string; out?: string; allowBrokenChain?: boolean }) => {
+    const { governanceExport } = await import('./commands/governance');
+    finish(governanceExport(flags));
   });
 
 // Part 3, features 135-140: agent identities, passports, the NHI inventory.

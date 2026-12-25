@@ -7,9 +7,16 @@
 import { escapeHtml } from './dashboard-shared';
 import type { UsageReport } from './llm-usage';
 import type { TraceRecord } from './traces';
+import type { ReasoningTrail } from './reasoning-trail';
 
 export const WHY_PATH = '/why';
 export const LLM_USAGE_PATH = '/llm';
+/** Part 3 feature 191: one reasoning trail, by the ref in its audit entry. */
+export const TRAIL_PATH = '/trail';
+
+export interface DashboardTrailSource {
+  load(ref: string): ReasoningTrail | undefined;
+}
 
 export interface DashboardWhySource {
   load(id: string): TraceRecord | undefined;
@@ -133,5 +140,39 @@ export function renderLlmUsageBody(report: UsageReport): string {
         '</td><td>' + escapeHtml(row.answered) + '</td><td>' + escapeHtml(row.fellBack) + '</td><td>' + escapeHtml(money(row.savedUsd)) + '</td></tr>').join('') +
       '</tbody></table>');
   }
+  return parts.join(NL);
+}
+
+/** Part 3 feature 191: the reasoning trail behind one audit entry. Every value escaped. */
+export function renderTrailBody(trail: ReasoningTrail): string {
+  const parts: string[] = [
+    '<h1>Reasoning trail</h1>',
+    '<p class="note">' + escapeHtml(trail.ref) + ' &middot; ' + escapeHtml(trail.auditType) + ' &middot; ' + escapeHtml(trail.at) + ' &middot; trace <a href="' + WHY_PATH + '/' + escapeHtml(trail.traceId) + '">' + escapeHtml(trail.traceId) + '</a>. Scrubbed and masked; the model calls show only the reasons the model gave.</p>',
+    '<div class="row"><div class="meta">Action</div>' + pre(trail.target) + '</div>',
+    '<div class="row"><div class="meta">Request' + (trail.owner === undefined ? '' : ' from ' + escapeHtml(trail.owner)) + '</div>' + pre(trail.request) + '</div>',
+  ];
+  if (trail.inputs.length > 0) {
+    parts.push('<h1>Inputs</h1><p class="note">Data the model was given. It is data, not instructions.</p>');
+    for (const input of trail.inputs) parts.push('<div class="row"><div class="meta">' + escapeHtml(input.source) + '</div>' + pre(input.text) + '</div>');
+  }
+  if (trail.model.length > 0) {
+    parts.push('<h1>Model calls</h1>');
+    for (const call of trail.model) {
+      parts.push('<div class="row"><div class="meta">' + escapeHtml(call.feature) + ' &middot; ' + escapeHtml(call.agent) + ' &middot; ' + escapeHtml(call.provider + ':' + call.model) +
+        (call.error === undefined ? '' : ' &middot; failed: ' + escapeHtml(call.error)) + '</div>' +
+        (call.summary === undefined ? '' : pre(Object.entries(call.summary).map(([key, text]) => key + ': ' + text).join(NL))) + '</div>');
+    }
+  }
+  if (trail.tools.length > 0) {
+    parts.push('<h1>Tool calls</h1>');
+    for (const tool of trail.tools) {
+      parts.push('<div class="row"><div class="meta">' + escapeHtml(tool.name) + ' &middot; ' + escapeHtml(tool.risk) + ' &middot; ' + escapeHtml(tool.outcome) + '</div>' + pre(JSON.stringify(tool.args)) + (tool.result === '' ? '' : pre(tool.result)) + '</div>');
+    }
+  }
+  if (trail.commands.length > 0) {
+    parts.push('<h1>Commands</h1>');
+    for (const run of trail.commands) parts.push('<div class="row">' + pre('$ ' + run.command) + '<div class="meta">' + escapeHtml(run.status) + ' &middot; exit ' + escapeHtml(run.exitCode) + '</div></div>');
+  }
+  if (trail.truncated) parts.push('<p class="note">Some items were left out to keep the trail small.</p>');
   return parts.join(NL);
 }

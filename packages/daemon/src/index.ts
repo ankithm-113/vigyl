@@ -1970,3 +1970,34 @@ export { checkImage, diagnoseImage, diagnosisText, type ImageDiagnosis } from '.
 export { buildInbox, inboxText, renderInboxBody, type InboxItem, type InboxSources } from './inbox';
 export { PanelService, PanelStore, TEMPLATES as PANEL_TEMPLATES, validatePanelDef, type PanelSpec } from './panels';
 export { interfacesWiring, type InterfacesWiring } from './interfaces-wiring';
+// Part 3 features 190-193: AI regulation evidence, the reasoning trail, data residency and the approved-model list.
+export {
+  DATA_CLASSES,
+  GovernanceConfigSchema,
+  type DataClass,
+  type GovernanceConfig,
+} from './governance-config';
+export {
+  GovernanceRefusal,
+  allowingRules,
+  classifyRequest,
+  configureGovernance,
+  decideModelCall,
+  decideToolCall,
+  enforceToolResidency,
+  governedProvider,
+  isGoverned,
+  regionForHost,
+  withDataScope,
+  type GovernanceDecision,
+} from './governance';
+export { TrailStore, configureReasoningTrail, formatTrail, isTrailRef, startTrailPruning, type ReasoningTrail } from './reasoning-trail';
+export {
+  GOVERNANCE_FORMATS,
+  GovernanceChainError,
+  OBLIGATION_MAPPING,
+  exportGovernance,
+  type GovernanceExportResult,
+  type GovernanceFormat,
+} from './governance-export';
+export { DEFAULT_ANTHROPIC_URL, DEFAULT_OPENAI_URL, providerEndpoint, trackProviders, trackedProviders } from './llm';
