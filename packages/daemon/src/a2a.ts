@@ -172,7 +172,7 @@ export const VIGYL_A2A_SKILLS: readonly A2aSkill[] = [
   {
     id: 'runbooks',
     name: 'Runbooks',
-    description: 'List or run the operator\'s runbooks. Read steps run; every write or destructive step asks the machine owner. Needs commands:run.',
+    description: "List or run the operator's runbooks. Read steps run; every write or destructive step asks the machine owner. Needs commands:run.",
     tags: ['runbooks'],
     examples: ['/runbook list', '/runbook run disk-almost-full'],
   },
@@ -213,7 +213,7 @@ export function buildAgentCard(options: CardOptions): AgentCard {
   if (base === undefined) throw new Error('a2a.public_url must be an https URL with no query, fragment or credentials');
   return {
     name: options.name ?? 'Vigyl',
-    description: options.description ?? 'Vigyl, an operations agent for one server. Every change it makes waits for its owner\'s approval.',
+    description: options.description ?? "Vigyl, an operations agent for one server. Every change it makes waits for its owner's approval.",
     supportedInterfaces: [{ url: base + A2A_RPC_PATH, protocolBinding: A2A_JSONRPC_BINDING, protocolVersion: A2A_PROTOCOL_VERSION }],
     version: options.version,
     capabilities: { streaming: false, pushNotifications: false, extendedAgentCard: false },

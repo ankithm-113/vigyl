@@ -156,7 +156,7 @@ export function checkAgentCard(json: unknown, cardUrl: string): CheckedCard {
     const iface = record(entry);
     if (iface === undefined || iface['protocolBinding'] !== A2A_JSONRPC_BINDING || iface['protocolVersion'] !== A2A_PROTOCOL_VERSION) continue;
     if (typeof iface['url'] !== 'string') continue;
-    const url = requireHttps(iface['url'], 'The agent\'s JSON-RPC URL');
+    const url = requireHttps(iface['url'], "The agent's JSON-RPC URL");
     if (url.origin !== origin) {
       throw new A2aClientError('The card sends tasks to ' + cleanRemote(url.origin, 100) + ', not to ' + origin + ' where the card came from. Refused.');
     }
@@ -218,7 +218,7 @@ export function describeCard(card: CheckedCard, task: string, allowedSkills: rea
       (costCapUsd === undefined ? '' : '; cost cap $' + costCapUsd.toFixed(2)),
     'Task to send: ' + cleanRemote(task, 500),
     sendsToken ? 'Your token will be sent to ' + new URL(card.rpcUrl).origin + ' only.' : 'No token will be sent.',
-    'The answer is shown as untrusted data. Nothing it suggests runs unless you ask Vigyl, and then Vigyl\'s approvals apply.',
+    "The answer is shown as untrusted data. Nothing it suggests runs unless you ask Vigyl, and then Vigyl's approvals apply.",
   ];
   return lines.join(NL);
 }
@@ -321,10 +321,10 @@ async function rpc(transport: A2aTransport, url: string, token: string | undefin
   try {
     parsed = JSON.parse(reply.body);
   } catch {
-    throw new A2aClientError('The agent\'s answer is not JSON.');
+    throw new A2aClientError("The agent's answer is not JSON.");
   }
   const answer = record(parsed);
-  if (answer === undefined) throw new A2aClientError('The agent\'s answer is not a JSON-RPC response.');
+  if (answer === undefined) throw new A2aClientError("The agent's answer is not a JSON-RPC response.");
   return { result: answer['result'], ...(record(answer['error']) === undefined ? {} : { error: record(answer['error']) as RpcAnswer['error'] }) };
 }
 
@@ -406,7 +406,7 @@ export async function callAgent(options: A2aCallOptions): Promise<A2aCallResult>
   let task = asTask(result['task']);
   if (task === undefined) {
     options.store.finish(delegation.id, 'failed', 'no task or message in the answer');
-    throw new A2aClientError('The agent\'s answer has neither a task nor a message.');
+    throw new A2aClientError("The agent's answer has neither a task nor a message.");
   }
   options.store.setRemoteId(delegation.id, task.id);
   audit(task.id, 'pending', { reply: 'task', state: task.status.state });
