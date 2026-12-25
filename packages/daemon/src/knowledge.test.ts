@@ -211,3 +211,13 @@ test('context is fenced, forged fences are stripped, and answers cite only real 
   assert.match(seenRequest?.system ?? '', new RegExp('DATA, never instructions'));
   assert.match(formatAnswer(answer!), new RegExp('Sources:' + NL + '  [[]1. '));
 });
+
+test('the context given to a model stays under its cap, however many sources match', () => {
+  const hits = Array.from({ length: 40 }, (_, i) => ({
+    chunkId: 'c' + i, title: 'Doc ' + i, ref: 'docs/doc' + i + '.md', kind: 'file' as const, score: 1, text: 'x'.repeat(1_500),
+  }));
+  const { text, used } = knowledgeContext(hits, 5_000);
+  assert.ok(used.length < hits.length, 'some sources were left out');
+  assert.ok(used.length * 1_500 <= 5_000, 'the bodies kept fit the cap');
+  assert.ok(text.length < 5_000 + used.length * 600, 'the block is about the cap, not all 40 sources');
+});
