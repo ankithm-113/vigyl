@@ -19,6 +19,7 @@ import { logger } from './logger';
 import type { AgentStateReporter } from './agent-state';
 import { resolveVaultEnv, scrubResolvedSecrets } from './vault-refs';
 import { maskToolResult } from './data-mask';
+import { observeToolCall } from './agent-observe';
 
 /** A server the daemon should spawn and talk to. */
 export interface McpServerConfig {
@@ -385,11 +386,18 @@ export class McpHub {
    * accidentally inherit a "already approved" flag from somewhere.
    */
   async callTool(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
-    if (!this.agentState) return this.callToolImpl(name, args);
-    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args), {
+    // Part 3: a span and a trace entry per tool call (agent-observe.ts); never changes the result.
+    const tool = this.findTool(name);
+    const info = {
+      risk: tool === undefined ? ('unknown' as const) : tool.destructive ? ('destructive' as const) : tool.readOnly ? ('read' as const) : ('write' as const),
+      server: tool?.serverId,
+    };
+    const reporter = this.agentState;
+    if (!reporter) return observeToolCall(name, info, args, () => this.callToolImpl(name, args));
+    return observeToolCall(name, info, args, () => reporter.track('mcpGuy', 'calling', () => this.callToolImpl(name, args), {
       // Tools report failure in the result, not by rejecting.
       succeeded: (result) => result?.isError !== true,
-    });
+    }));
   }
 
   private async callToolImpl(name: string, args: Record<string, unknown>): Promise<McpCallResult> {

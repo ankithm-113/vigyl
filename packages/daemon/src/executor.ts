@@ -20,6 +20,7 @@ import { logger } from './logger';
 import { SecurityError, SecurityLayer } from './security';
 import type { VigylConfig } from './config';
 import type { AgentStateReporter } from './agent-state';
+import { observeCommand } from './agent-observe';
 
 /** Exit code reported for a command we killed on timeout (GNU timeout's code). */
 export const EXIT_TIMEOUT = 124;
@@ -720,8 +721,10 @@ export class Executor extends EventEmitter {
     // Refuse a second command BEFORE reporting: otherwise its reset to idle
     // would show the machine peer idle while the first command still runs.
     if (this.active !== undefined) throw new ExecutorBusyError();
-    if (!this.agentState) return this.executeImpl(command, options);
-    return this.agentState.track('machinePeer', 'executing', () => this.executeImpl(command, options));
+    // Part 3: a span and a trace entry per command (agent-observe.ts); never changes the result.
+    if (!this.agentState) return observeCommand(command, () => this.executeImpl(command, options));
+    const reporter = this.agentState;
+    return observeCommand(command, () => reporter.track('machinePeer', 'executing', () => this.executeImpl(command, options)));
   }
 
   private async executeImpl(command: string, options: ExecuteOptions): Promise<ExecutionResult> {

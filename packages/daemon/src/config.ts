@@ -21,6 +21,7 @@ import { CertWatchConfigSchema } from './cert-watch';
 import { BuiltinHealthConfigSchema } from './builtin-health-config';
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { DataMaskConfigSchema } from './data-mask';
+import { RedTeamConfigSchema, RESERVED_TELEMETRY_HEADERS, TelemetryConfigSchema, TracesConfigSchema } from './observability-config';
 import { vaultRefError } from './vault-refs';
 import { TwoPersonConfigSchema } from './two-person';
 import { SloConfigSchema } from './slo';
@@ -154,6 +155,43 @@ const ModelUrlSchema = z
 const ModelSpecSchema = z
   .string()
   .refine((value) => parseModelSpec(value) !== undefined, 'must be "provider:model", provider one of ' + PROVIDERS.join(', '));
+
+/** Part 3 feature 148: one "provider:model", or a list tried in order on provider errors. */
+export const MAX_MODEL_CHAIN = 4;
+const ModelChainSchema = z.union([ModelSpecSchema, z.array(ModelSpecSchema).min(1).max(MAX_MODEL_CHAIN)]);
+
+/** The specs of llm.agents.<agent> in order: [] when unset. */
+export function modelChainSpecs(spec: string | readonly string[] | undefined): string[] {
+  if (spec === undefined) return [];
+  return typeof spec === 'string' ? [spec] : [...spec];
+}
+
+/**
+ * Part 3 feature 148: llm.routing. `sensitive` routes a request whose text the
+ * data mask would change to the agent's local models only ("local_only"
+ * refuses when there is none; "prefer_local" falls back to the list). `ab`
+ * sends a share of an agent's eligible calls (read-only text features, never
+ * a decision about a command, patch or approval) to a candidate model.
+ */
+const LlmRoutingSchema = z
+  .object({
+    sensitive: z.enum(['off', 'prefer_local', 'local_only']).default('off'),
+    ab: z
+      .array(
+        z
+          .object({
+            agent: z.enum(['supervisor', 'monitor', 'analyzer', 'investigate', 'reviewer', 'default']),
+            candidate: ModelSpecSchema,
+            percent: z.number().min(0).max(50),
+            /** Narrow it further to these schema names; they must still be eligible. */
+            features: z.array(z.string().min(1).max(64)).max(20).optional(),
+          })
+          .strict(),
+      )
+      .max(10)
+      .default([]),
+  })
+  .strict();
 
 /**
  * Part 2 feature 113: llm.budget. Estimated USD per calendar month; at
@@ -1172,15 +1210,17 @@ export const VigylConfigSchema = z
         /** Per-agent "provider:model"; an agent left out uses `provider` and its block. */
         agents: z
           .object({
-            supervisor: ModelSpecSchema.optional(),
-            monitor: ModelSpecSchema.optional(),
-            analyzer: ModelSpecSchema.optional(),
-            investigate: ModelSpecSchema.optional(),
+            supervisor: ModelChainSchema.optional(),
+            monitor: ModelChainSchema.optional(),
+            analyzer: ModelChainSchema.optional(),
+            investigate: ModelChainSchema.optional(),
             /** Part 2, feature 66: the second-opinion pass; the supervisor's model when unset. */
-            reviewer: ModelSpecSchema.optional(),
+            reviewer: ModelChainSchema.optional(),
           })
           .strict()
           .optional(),
+        /** Part 3 feature 148: sensitivity routing and A/B (model-routing.ts). */
+        routing: LlmRoutingSchema.optional(),
       })
       .strict()
       .optional(),
@@ -1428,6 +1468,11 @@ export const VigylConfigSchema = z
     recordings: RecordingsConfigSchema.optional(),
     analytics: AnalyticsConfigSchema.optional(),
 
+    /** Part 3 features 141, 142, 147: OTLP export (off), trace records (on), red-team runs (off). */
+    telemetry: TelemetryConfigSchema.optional(),
+    traces: TracesConfigSchema.optional(),
+    red_team: RedTeamConfigSchema.optional(),
+
     /** Month 11: optional, so a config written by hand keeps working; read with defaults. */
     kubernetes: KubernetesConfigSchema.optional(),
 
@@ -1497,9 +1542,14 @@ export const VigylConfigSchema = z
   .superRefine((config, ctx) => {
     const uses: Array<{ where: string; provider: Provider; model?: string }> = [{ where: 'provider', provider: config.provider }];
     for (const agent of LLM_AGENTS) {
-      const spec = config.llm?.agents?.[agent];
-      const parsed = spec === undefined ? undefined : parseModelSpec(spec);
-      if (parsed !== undefined) uses.push({ where: 'llm.agents.' + agent, ...parsed });
+      for (const spec of modelChainSpecs(config.llm?.agents?.[agent])) {
+        const parsed = parseModelSpec(spec);
+        if (parsed !== undefined) uses.push({ where: 'llm.agents.' + agent, ...parsed });
+      }
+    }
+    for (const entry of config.llm?.routing?.ab ?? []) {
+      const parsed = parseModelSpec(entry.candidate);
+      if (parsed !== undefined) uses.push({ where: 'llm.routing.ab', ...parsed });
     }
     const reported = new Set<string>();
     for (const use of uses) {
@@ -1548,7 +1598,7 @@ export interface LlmConfigView {
   lmstudio?: { base_url: string; model?: string | undefined } | undefined;
   gemini?: { api_key: string; model: string; base_url: string } | undefined;
   openai_compatible?: { base_url: string; model: string; api_key_env?: string | undefined; api_key: string } | undefined;
-  llm?: { offline: boolean; agents?: Partial<Record<LlmAgent, string | undefined>> | undefined;
+  llm?: { offline: boolean; agents?: Partial<Record<LlmAgent, string | readonly string[] | undefined>> | undefined;
     budget?: { on_cap: 'local' | 'stop'; local?: string | undefined } | undefined } | undefined;
 }
 
@@ -1616,7 +1666,8 @@ function settingsFor(config: LlmConfigView, provider: Provider, model: string | 
  * config the schema would have refused (a hand-built one, in tests).
  */
 export function resolveLlm(config: LlmConfigView, agent?: LlmAgent): LlmSettings {
-  const spec = agent === undefined ? undefined : config.llm?.agents?.[agent];
+  // Part 3 feature 148: a list's first entry is the agent's primary model.
+  const spec = agent === undefined ? undefined : modelChainSpecs(config.llm?.agents?.[agent])[0];
   const parsed = spec === undefined ? undefined : parseModelSpec(spec);
   if (spec !== undefined && parsed === undefined) {
     throw new ConfigError('llm.agents.' + String(agent) + ' must be "provider:model".');
@@ -1634,6 +1685,22 @@ export function resolveLlm(config: LlmConfigView, agent?: LlmAgent): LlmSettings
       'Offline mode (llm.offline) refuses ' + provider + (agent === undefined ? '' : ' for ' + agent) +
         ': it is not on this machine.',
     );
+  }
+  return settings;
+}
+
+/**
+ * Part 3 feature 148: settings for one "provider:model" spec, resolved like
+ * llm.agents entries (the provider's block fills in what the spec leaves out).
+ * Throws ConfigError when the spec or its block is unusable.
+ */
+export function resolveModelSpec(config: LlmConfigView, spec: string): LlmSettings {
+  const parsed = parseModelSpec(spec);
+  if (parsed === undefined) throw new ConfigError('"' + spec + '" must be "provider:model".');
+  const settings = settingsFor(config, parsed.provider, parsed.model);
+  if ('message' in settings) throw new ConfigError(settings.path.join('.') + ': ' + settings.message);
+  if (settings.offline === true && !offlineAllowed(settings)) {
+    throw new ConfigError('Offline mode (llm.offline) refuses ' + parsed.provider + ': it is not on this machine.');
   }
   return settings;
 }
@@ -1899,6 +1966,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
     } else openai['model'] = model;
   }
   applyModelEnv(merged);
+  applyTelemetryEnv(merged);
 
   const logLevel = process.env['VIGYL_LOG_LEVEL'];
   if (logLevel !== undefined && logLevel !== '') daemonSection['log_level'] = logLevel;
@@ -2030,6 +2098,37 @@ function applyModelEnv(merged: Record<string, unknown>): void {
     if (value !== undefined && value.trim() !== '') compatible['api_key'] = value.trim();
   }
   merged['openai_compatible'] = compatible;
+}
+
+/**
+ * Part 3 feature 141: telemetry.otlp.headers names .env variables; their
+ * values (a hosted collector's key) are read here, never from the config
+ * file. A variable that holds another service's secret is refused, since the
+ * header goes to whatever endpoint says.
+ */
+function applyTelemetryEnv(merged: Record<string, unknown>): void {
+  if (!isRecord(merged['telemetry'])) return;
+  const telemetry = { ...merged['telemetry'] };
+  if (!isRecord(telemetry['otlp'])) return;
+  const otlp = { ...telemetry['otlp'] };
+  if ('header_values' in otlp) {
+    throw new ConfigError(
+      'telemetry.otlp.header_values must not be in ' + CONFIG_FILENAME + '. Name the .env variable for each header in telemetry.otlp.headers.',
+    );
+  }
+  const values: Record<string, string> = {};
+  const headers = isRecord(otlp['headers']) ? otlp['headers'] : {};
+  for (const [name, envName] of Object.entries(headers)) {
+    if (typeof envName !== 'string' || !isEnvName(envName) || RESERVED_TELEMETRY_HEADERS.includes(name.toLowerCase())) continue;
+    if (FOREIGN_SECRET_ENVS.includes(envName)) {
+      throw new ConfigError('telemetry.otlp.headers.' + name + ' must not use ' + envName + ': that variable holds the secret of another service.');
+    }
+    const value = process.env[envName];
+    if (value !== undefined && value.trim() !== '') values[name] = value.trim();
+  }
+  otlp['header_values'] = values;
+  telemetry['otlp'] = otlp;
+  merged['telemetry'] = telemetry;
 }
 
 /** Non-fatal shape checks. Wrong-looking credentials are worth saying out loud. */

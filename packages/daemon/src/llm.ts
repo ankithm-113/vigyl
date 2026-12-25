@@ -38,6 +38,7 @@ import {
 } from './llm-endpoints';
 import { maskingProvider } from './data-mask';
 import { budgetedProvider } from './llm-budget';
+import { observedProvider } from './agent-observe';
 import { logger } from './logger';
 
 export type ProviderName = Provider;
@@ -59,6 +60,9 @@ export interface StructuredResponse<T> {
   parsed: T | undefined;
   stopReason: string;
   totalTokens: number;
+  /** Part 3 feature 141: the split, when the vendor reports it (OpenTelemetry gen_ai.usage.*). */
+  inputTokens?: number;
+  outputTokens?: number;
 }
 
 export interface LlmProvider {
@@ -86,6 +90,8 @@ interface Attempt {
   malformed?: boolean;
   stopReason: string;
   totalTokens: number;
+  inputTokens?: number;
+  outputTokens?: number;
 }
 
 /** One ask and one retry: a model that slips once usually gets it right the second time. */
@@ -111,14 +117,19 @@ async function validated<S extends z.ZodType>(
   attempt: () => Promise<Attempt>,
 ): Promise<StructuredResponse<z.infer<S>>> {
   let tokens = 0;
+  let input: number | undefined;
+  let output: number | undefined;
   let problem = 'was empty';
   for (let i = 0; i < VALIDATION_ATTEMPTS; i += 1) {
     const result = await attempt();
     tokens += result.totalTokens;
+    if (result.inputTokens !== undefined) input = (input ?? 0) + result.inputTokens;
+    if (result.outputTokens !== undefined) output = (output ?? 0) + result.outputTokens;
+    const split = { ...(input === undefined ? {} : { inputTokens: input }), ...(output === undefined ? {} : { outputTokens: output }) };
     // A refusal or a truncation: no answer at all. Callers have their own
     // wording for those, and asking again does not change them.
     if (result.value === undefined && result.text === undefined && result.malformed !== true) {
-      return { parsed: undefined, stopReason: result.stopReason, totalTokens: tokens };
+      return { parsed: undefined, stopReason: result.stopReason, totalTokens: tokens, ...split };
     }
     let candidate: unknown = result.value;
     if (candidate === undefined && result.text !== undefined) {
@@ -133,7 +144,7 @@ async function validated<S extends z.ZodType>(
     } else {
       const check = req.schema.safeParse(candidate);
       if (check.success) {
-        return { parsed: check.data as z.infer<S>, stopReason: result.stopReason, totalTokens: tokens };
+        return { parsed: check.data as z.infer<S>, stopReason: result.stopReason, totalTokens: tokens, ...split };
       }
       problem = 'did not match the expected shape';
     }
@@ -219,6 +230,7 @@ export class OpenAIProvider implements LlmProvider {
           ...(parsed === undefined ? {} : { value: parsed }),
           stopReason: choice?.message.refusal ? 'refusal' : (choice?.finish_reason ?? 'unknown'),
           totalTokens: completion.usage?.total_tokens ?? 0,
+          ...tokenSplit(completion.usage?.prompt_tokens, completion.usage?.completion_tokens),
         };
       } catch (err) {
         // The SDK throws on truncation rather than returning a partial object.
@@ -288,6 +300,7 @@ export class AnthropicProvider implements LlmProvider {
           ...(parsed === undefined ? {} : { value: parsed }),
           stopReason: response.stop_reason ?? 'unknown',
           totalTokens: response.usage.input_tokens + response.usage.output_tokens,
+          ...tokenSplit(response.usage.input_tokens, response.usage.output_tokens),
         };
       } catch (err) {
         if (isOutputParseError(err)) return { malformed: true, stopReason: 'invalid_output', totalTokens: 0 };
@@ -363,6 +376,12 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function count(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+/** Input and output tokens, only when the vendor reported both as numbers. */
+function tokenSplit(input: unknown, output: unknown): { inputTokens?: number; outputTokens?: number } {
+  if (typeof input !== 'number' || typeof output !== 'number') return {};
+  return { inputTokens: count(input), outputTokens: count(output) };
 }
 
 function printableOnly(text: string): string {
@@ -530,9 +549,10 @@ export class OllamaProvider implements LlmProvider {
       const content = asRecord(reply['message'])['content'];
       const stopReason = typeof reply['done_reason'] === 'string' ? reply['done_reason'] : 'stop';
       const totalTokens = count(reply['prompt_eval_count']) + count(reply['eval_count']);
-      if (stopReason === 'length') return { stopReason: 'length', totalTokens };
-      if (typeof content !== 'string' || content.trim() === '') return { malformed: true, stopReason, totalTokens };
-      return { text: content, stopReason, totalTokens };
+      const split = tokenSplit(reply['prompt_eval_count'], reply['eval_count']);
+      if (stopReason === 'length') return { stopReason: 'length', totalTokens, ...split };
+      if (typeof content !== 'string' || content.trim() === '') return { malformed: true, stopReason, totalTokens, ...split };
+      return { text: content, stopReason, totalTokens, ...split };
     });
   }
 }
@@ -592,13 +612,15 @@ export class OpenAICompatibleProvider implements LlmProvider {
       const choices = reply['choices'];
       const choice = asRecord(Array.isArray(choices) ? choices[0] : undefined);
       const message = asRecord(choice['message']);
-      const totalTokens = count(asRecord(reply['usage'])['total_tokens']);
+      const usage = asRecord(reply['usage']);
+      const totalTokens = count(usage['total_tokens']);
+      const split = tokenSplit(usage['prompt_tokens'], usage['completion_tokens']);
       const finish = typeof choice['finish_reason'] === 'string' ? choice['finish_reason'] : 'unknown';
-      if (typeof message['refusal'] === 'string' && message['refusal'] !== '') return { stopReason: 'refusal', totalTokens };
-      if (finish === 'length') return { stopReason: 'length', totalTokens };
+      if (typeof message['refusal'] === 'string' && message['refusal'] !== '') return { stopReason: 'refusal', totalTokens, ...split };
+      if (finish === 'length') return { stopReason: 'length', totalTokens, ...split };
       const content = message['content'];
-      if (typeof content !== 'string' || content.trim() === '') return { malformed: true, stopReason: finish, totalTokens };
-      return { text: content, stopReason: finish, totalTokens };
+      if (typeof content !== 'string' || content.trim() === '') return { malformed: true, stopReason: finish, totalTokens, ...split };
+      return { text: content, stopReason: finish, totalTokens, ...split };
     });
   }
 }
@@ -739,19 +761,21 @@ export class GeminiProvider implements LlmProvider {
           authHint: 'GEMINI_API_KEY in .env',
         }),
       );
-      const totalTokens = count(asRecord(reply['usageMetadata'])['totalTokenCount']);
-      if (typeof asRecord(reply['promptFeedback'])['blockReason'] === 'string') return { stopReason: 'refusal', totalTokens };
+      const usage = asRecord(reply['usageMetadata']);
+      const totalTokens = count(usage['totalTokenCount']);
+      const split = tokenSplit(usage['promptTokenCount'], usage['candidatesTokenCount']);
+      if (typeof asRecord(reply['promptFeedback'])['blockReason'] === 'string') return { stopReason: 'refusal', totalTokens, ...split };
       const candidates = reply['candidates'];
       const candidate = asRecord(Array.isArray(candidates) ? candidates[0] : undefined);
       const finish = typeof candidate['finishReason'] === 'string' ? candidate['finishReason'] : 'unknown';
-      if (GEMINI_REFUSALS.has(finish)) return { stopReason: 'refusal', totalTokens };
-      if (finish === 'MAX_TOKENS') return { stopReason: 'length', totalTokens };
+      if (GEMINI_REFUSALS.has(finish)) return { stopReason: 'refusal', totalTokens, ...split };
+      if (finish === 'MAX_TOKENS') return { stopReason: 'length', totalTokens, ...split };
       const parts = asRecord(candidate['content'])['parts'];
       const text = Array.isArray(parts)
         ? parts.map((part) => asRecord(part)['text']).filter((t): t is string => typeof t === 'string').join('')
         : '';
-      if (text.trim() === '') return { malformed: true, stopReason: finish, totalTokens };
-      return { text, stopReason: finish, totalTokens };
+      if (text.trim() === '') return { malformed: true, stopReason: finish, totalTokens, ...split };
+      return { text, stopReason: finish, totalTokens, ...split };
     });
   }
 }
@@ -763,11 +787,14 @@ export class GeminiProvider implements LlmProvider {
 /**
  * Every provider the daemon builds masks personal data on the way out
  * (data-mask.ts, feature 84). Given an agent name, its calls are also
- * counted and capped by llm.budget (llm-budget.ts, part 2 feature 113).
+ * counted and capped by llm.budget (llm-budget.ts, part 2 feature 113),
+ * and observed (agent-observe.ts, part 3: telemetry spans, the trace
+ * record, per-feature usage and latency). The observer sits outside the
+ * budget so a refused call is seen too.
  */
-export function createProvider(settings: LlmSettings, agent?: string): LlmProvider {
+export function createProvider(settings: LlmSettings, agent?: string, variant?: string): LlmProvider {
   const masked = maskingProvider(createUnmaskedProvider(settings));
-  return agent === undefined ? masked : budgetedProvider(masked, agent);
+  return agent === undefined ? masked : observedProvider(budgetedProvider(masked, agent), agent, variant);
 }
 
 function createUnmaskedProvider(settings: LlmSettings): LlmProvider {

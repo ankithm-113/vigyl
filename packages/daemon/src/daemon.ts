@@ -124,6 +124,12 @@ import { SchedulesConfigSchema, WorkflowsConfigSchema } from './config';
 import { RecordingsConfigSchema } from './config';
 import { resolveBudgetFallback } from './config';
 import { configureLlmBudget, localReachable, LlmSpendLedger } from './llm-budget';
+import { configureObservability, observeDenial, runObserved } from './agent-observe';
+import { createAgentProvider } from './model-routing';
+import { LlmUsageLedger } from './llm-usage';
+import { OtlpHttpExporter, type SpanSink } from './telemetry';
+import { TraceStore } from './traces';
+import type { ClaimCheck } from './claims';
 import { RecordingStore, withRecordingContext, type RecordingContext } from './recordings';
 import { approvalRef } from './audit-log';
 import { RunbookService, alertTriageText, type AlertAssessment, type RunbookSuggestion } from './runbook-service';
@@ -285,7 +291,7 @@ export interface ToolCallResult {
   isError: boolean;
 }
 
-export type CommandResult =
+export type CommandResult = (
   | ToolCallResult
   | CompletedResult
   | FailedResult
@@ -293,7 +299,18 @@ export type CommandResult =
   | RejectedResult
   | LimitReachedResult
   | BusyResult
-  | ErrorResult;
+  | ErrorResult
+) & ObservedFields;
+
+/**
+ * Part 3, added by runObserved (agent-observe.ts): the trace record's id
+ * (vigyl why, /why/<id>, the app) and, when the final message stated
+ * checkable facts, how each one compared with the run's output. Additive.
+ */
+export interface ObservedFields {
+  traceId?: string;
+  claims?: ClaimCheck[];
+}
 
 /**
  * What the daemon has done since it started.
@@ -449,8 +466,36 @@ export interface DaemonProposal {
   approval?: ApprovalRequiredResult;
 }
 
+/**
+ * Part 3 feature 141: the OTLP exporter when telemetry.otlp is on, else
+ * undefined. A bad endpoint is logged and leaves export off; it never stops
+ * the daemon.
+ */
+function createSpanSink(config: VigylConfig): SpanSink | undefined {
+  const otlp = config.telemetry?.otlp;
+  if (otlp === undefined || !otlp.enabled || otlp.endpoint === undefined) return undefined;
+  try {
+    return new OtlpHttpExporter({
+      endpoint: otlp.endpoint,
+      headers: otlp.header_values,
+      serviceName: otlp.service_name,
+      serviceVersion: DAEMON_VERSION,
+      batchSize: otlp.batch_size,
+      flushIntervalMs: otlp.flush_interval_ms,
+      maxQueue: otlp.max_queue,
+      timeoutMs: otlp.timeout_ms,
+      maxRetries: otlp.max_retries,
+    });
+  } catch (err) {
+    logger.warn('Telemetry export is off: the endpoint is not usable', { reason: err instanceof Error ? err.message : String(err) });
+    return undefined;
+  }
+}
+
 export class VigylDaemon {
   private readonly config: VigylConfig;
+  private readonly traceStore: TraceStore;
+  private readonly spanSink: SpanSink | undefined;
   private readonly billing: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'> &
     Partial<Pick<BillingManager, 'seatLimit' | 'getUsageSummary' | 'refundCommand' | 'branding' | 'expertRequests' | 'reportHealth' | 'refresh'>>;
   private readonly security: SecurityLayer;
@@ -605,7 +650,8 @@ export class VigylDaemon {
     });
     this.security = new SecurityLayer(config.workspace_root);
     this.executor = parts.executor ?? new Executor(config);
-    this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config, 'supervisor'));
+    // Part 3 feature 148: llm.agents.supervisor may be a list (fallback) and llm.routing may apply.
+    this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config, 'supervisor'), { provider: createAgentProvider(config, 'supervisor') });
     this.selfHeal = new SelfHealingLoop(this.executor, this.supervisor, config);
     // A config built by hand (tests, embedders) may lack the section.
     this.channels = new ChannelRegistry(this, {
@@ -641,7 +687,7 @@ export class VigylDaemon {
     // llm.agents.reviewer when set. Otherwise the Supervisor's own model; an
     // injected (test) Supervisor without one leaves the second opinion
     // unavailable, which still asks a person.
-    this.reviewerLlm = parts.reviewer ?? (config.llm?.agents?.reviewer === undefined ? undefined : createProvider(resolveLlm(config, 'reviewer'), 'reviewer'));
+    this.reviewerLlm = parts.reviewer ?? (config.llm?.agents?.reviewer === undefined ? undefined : createAgentProvider(config, 'reviewer'));
     // Each tool call's outcome goes to .vigyl/integrations.json for `vigyl integrations` (Month 11).
     const health = createIntegrationHealthStore(config.workspace_root, config.mcp_servers ?? []);
     this.mcp = new McpHub(config.mcp_servers ?? [], parts.mcpFactory ? { factory: parts.mcpFactory, health } : { health });
@@ -727,6 +773,16 @@ export class VigylDaemon {
         : { hours: { start: config.triage.work_hours_start, end: config.triage.work_hours_end, weekendsOff: config.triage.weekends_off } }),
     });
     configureDataMask(config.data_mask);
+    // Part 3 features 141, 142, 145: spans (telemetry.otlp, off by default),
+    // trace records (.vigyl/traces, on by default) and per-feature usage.
+    this.traceStore = new TraceStore({ stateDir: path.join(config.workspace_root, '.vigyl'), settings: config.traces });
+    this.spanSink = createSpanSink(config);
+    configureObservability({
+      sink: this.spanSink,
+      captureContent: config.telemetry?.otlp.capture_content === true,
+      traces: this.traceStore,
+      usage: new LlmUsageLedger({ stateDir: path.join(config.workspace_root, '.vigyl'), prices: config.llm?.budget?.prices }),
+    });
     // Part 2 feature 113: every model call is counted (vigyl llm spend), and
     // capped when llm.budget is set. Read at call time by each provider.
     const budgetFallback = resolveBudgetFallback(config);
@@ -743,7 +799,7 @@ export class VigylDaemon {
         reachable: localReachable(budgetFallback.base_url ?? ''),
       }),
     });
-    this.llm = parts.llm ?? createProvider(resolveLlm(config), 'default');
+    this.llm = parts.llm ?? createAgentProvider(config, 'default');
     // Month 13. A config built by hand (tests, embedders) may lack the sections.
     this.incidents = new IncidentService({
       workspaceRoot: config.workspace_root,
@@ -787,8 +843,8 @@ export class VigylDaemon {
       audit: (input) => audit(this.auditState, input),
       llm: this.llm,
     });
-    this.analyzerLlm = parts.llm ?? createProvider(resolveLlm(config, 'analyzer'), 'analyzer');
-    this.investigateLlm = parts.llm ?? createProvider(resolveLlm(config, 'investigate'), 'investigate');
+    this.analyzerLlm = parts.llm ?? createAgentProvider(config, 'analyzer');
+    this.investigateLlm = parts.llm ?? createAgentProvider(config, 'investigate');
     // Only the config file and .env turn this on; no remote request reaches it.
     const pagerduty = config.escalation?.pagerduty;
     let serverId: string | undefined;
@@ -991,6 +1047,8 @@ export class VigylDaemon {
     if (!this.running) return;
     // First: no new commands or approvals may arrive while the rest stops.
     await this.channels.stopAll();
+    // Part 3: send the spans still queued (bounded by the exporter's retries).
+    await this.spanSink?.close().catch(() => undefined);
     this.executor.kill();
     // Before anything else: an interval that outlives stop() keeps the libuv
     // loop alive and the process never exits.
@@ -1146,12 +1204,26 @@ export class VigylDaemon {
     return limit === undefined ? 1 : limit;
   }
 
+  /**
+   * Part 3 feature 142: every request runs observed (agent-observe.ts). Its
+   * result carries `traceId` for vigyl why, the dashboard's /why/<id> and the
+   * app; nothing else about it changes.
+   */
   async handleCommand(
     userMessage: string,
     onProgress: ProgressReporter,
     options: HandleOptions = {},
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
+    return runObserved({ kind: 'command', request: userMessage, owner: options.owner === undefined ? undefined : String(options.owner) },
+      () => this.handleCommandObserved(userMessage, onProgress, options));
+  }
+
+  private async handleCommandObserved(
+    userMessage: string,
+    onProgress: ProgressReporter,
+    options: HandleOptions,
+  ): Promise<CommandResult> {
 
     // Month 13: incident commands run nothing, call no router and are not billed.
     if (isIncidentCommand(userMessage)) return this.incidentCommand(userMessage, options.owner);
@@ -1962,6 +2034,16 @@ export class VigylDaemon {
     options: HandleOptions = {},
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
+    // Part 3: the approval continues the trace of the request that asked for it.
+    return runObserved({ kind: 'approval', request: 'approval ' + approvalId.slice(0, 12), owner: options.owner === undefined ? undefined : String(options.owner), approvalId, decision: 'approved' },
+      () => this.approveObserved(approvalId, onProgress, options));
+  }
+
+  private async approveObserved(
+    approvalId: string,
+    onProgress: ProgressReporter,
+    options: HandleOptions,
+  ): Promise<CommandResult> {
 
     if (this.executor.isRunning) {
       return { status: 'busy', reason: 'A command is already running. Wait for it to finish.' };
@@ -2100,6 +2182,12 @@ export class VigylDaemon {
 
   /** Discard a pending approval. Returns false if it was already gone. */
   deny(approvalId: string, options: HandleOptions = {}): boolean {
+    const denied = this.denyUnobserved(approvalId, options);
+    observeDenial(approvalId, denied);
+    return denied;
+  }
+
+  private denyUnobserved(approvalId: string, options: HandleOptions): boolean {
     if (this.ciHealer.deny(approvalId, options.owner)) {
       this.counts.approvalsDenied += 1;
       return true;
@@ -3321,6 +3409,11 @@ export class VigylDaemon {
   /** Month 16: the session recordings, for the dashboard and the CLI (undefined when off). */
   get recordings(): RecordingStore | undefined {
     return this.recordingStore;
+  }
+
+  /** Part 3 feature 142: the trace records, for the dashboard's /why pages. */
+  get traces(): TraceStore {
+    return this.traceStore;
   }
 
   /**
