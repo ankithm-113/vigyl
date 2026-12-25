@@ -867,6 +867,39 @@ changes.
 Short-lived tokens ([TOKENS.md](TOKENS.md)) are on whenever the REST API is
 (`api.enabled`). The inventory ([NHI.md](NHI.md)) needs no configuration.
 
+## Agent payments and usage
+
+Part 3, features 179-183. Off unless you add the block; with none, nothing changes.
+
+```json
+{
+  "purchases": {
+    "enabled": true,
+    "provider": "stripe",
+    "approval_timeout_seconds": 900,
+    "payees": [{ "name": "certs-vendor", "stripe_account": "acct_..." }],
+    "stripe": { "customer": "cus_...", "payment_method": "pm_..." }
+  }
+}
+```
+
+| Setting | Default | Notes |
+|---|---|---|
+| `purchases.enabled` | `false` | nothing can be bought while off ([AGENT-PURCHASES.md](AGENT-PURCHASES.md)) |
+| `purchases.provider` | `"none"` | `"stripe"` pays; `"x402"` is a stub without a wallet signer ([AGENT-PAYMENTS-STATUS.md](AGENT-PAYMENTS-STATUS.md)) |
+| `purchases.approval_timeout_seconds` | `900` | 60 to 86400; an expired card spends nothing |
+| `purchases.payees` | `[]` | the only payees a purchase may name (up to 50); `stripe_account` for Stripe, `x402_pay_to` for x402 |
+| `purchases.stripe.customer`, `.payment_method` | none | Stripe ids (`cus_...`, `pm_...`), never card details; the key is `VIGYL_PURCHASES_STRIPE_KEY` in `.env` |
+
+There is no threshold setting: every purchase is approved in the Vigyl app, and a key such as
+`auto_approve_below` makes the config invalid. Budgets are not in this file: `vigyl purchases budget --currency
+usd --monthly 50.00 --per-purchase 20.00` writes them to `.vigyl/purchases.json`.
+
+Usage metering ([USAGE-METERING.md](USAGE-METERING.md)) needs no configuration: `vigyl usage`, the dashboard's
+`/usage` page and `vigyl usage --export`. The `paid:read` API key scope ([PAY-PER-CALL.md](PAY-PER-CALL.md))
+reaches only the read-only `/v1/paid/*` routes. Packaged agents ([AGENT-MARKETPLACE.md](AGENT-MARKETPLACE.md)) and
+savings share ([SAVINGS-SHARE.md](SAVINGS-SHARE.md)) are configured on the billing server.
+
 ## Environment variables
 
 | Variable | Overrides |
@@ -903,6 +936,7 @@ Short-lived tokens ([TOKENS.md](TOKENS.md)) are on whenever the REST API is
 | `DISCORD_BOT_TOKEN` | `discord.bot_token` (only from `.env`; a token in the config file is refused) |
 | `MICROSOFT_APP_ID` | `teams.app_id` (only from `.env`) |
 | `MICROSOFT_APP_PASSWORD` | `teams.app_password` (only from `.env`; a password in the config file is refused) |
+| `VIGYL_PURCHASES_STRIPE_KEY` | `purchases.stripe.secret_key` (only from `.env`; a key in the config file is refused) |
 | `VIGYL_CONFIG` | path to the config file itself |
 | `VIGYL_SHELL` | shell used to run commands |
 
