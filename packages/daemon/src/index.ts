@@ -1519,7 +1519,7 @@ export { DEFAULT_PRICES_PER_MILLION, LlmSpendLedger, formatSpend, priceFor, type
 export { parseExpertCommand, expertGrantRequest, EXPERT_PREFIX, type ExpertCommand } from './expert-access';
 export { type ExpertRequest, type HealthSummary } from './billing';
 // Part 3 features 141-148: watching and testing the agents.
-export { OtlpHttpExporter, MemorySpanSink, toOtlpJson, tracesUrl, isTraceId, SPAN_KIND, STATUS_CODE, RETRYABLE_STATUS, type SpanRecord, type SpanSink } from './telemetry';
+export { OtlpHttpExporter, MemorySpanSink, toOtlpJson, tracesUrl, isTraceId, newTraceId, SPAN_KIND, STATUS_CODE, RETRYABLE_STATUS, type SpanRecord, type SpanSink } from './telemetry';
 export { configureObservability, currentTraceId, observedProvider, runObserved, modelSpanAttributes, GEN_AI_PROVIDER, type ObservabilityWiring } from './agent-observe';
 export { TraceStore, formatTrace, cleanText, type TraceRecord } from './traces';
 export { LlmUsageLedger, formatUsage, percentile as usagePercentile, suggestCheaper, LOW_RISK_FEATURES, type UsageReport, type UsageRow } from './llm-usage';
