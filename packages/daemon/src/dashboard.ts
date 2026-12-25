@@ -54,7 +54,7 @@ import { TerminalController, originAllowed, type TerminalCommands, type Terminal
 import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
 import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard-workflows';
 import { RecordingsController, type DashboardRecordingsSource } from './dashboard-recordings';
-import { LLM_USAGE_PATH, WHY_PATH, renderLlmUsageBody, renderWhyBody, renderWhyList, type DashboardWhySource } from './dashboard-why';
+import { LLM_USAGE_PATH, TRAIL_PATH, WHY_PATH, renderLlmUsageBody, renderTrailBody, renderWhyBody, renderWhyList, type DashboardTrailSource, type DashboardWhySource } from './dashboard-why';
 import { PURCHASES_PATH, USAGE_PATH, renderPurchasesBody, renderUsageBody } from './dashboard-economy';
 import type { PurchasesFile } from './purchases';
 import type { UsageMeterReport } from './usage-metering';
@@ -164,6 +164,8 @@ export interface DashboardOptions {
   mcpApps?: { page(tool: string): Promise<McpAppPage | undefined> };
   /** Part 3: trace records at /why and /why/<id>, for the token session only. Without it they answer 404. */
   why?: DashboardWhySource;
+  /** Part 3 feature 191: reasoning trails at /trail/<ref>, for the token session only. Without it they answer 404. */
+  trails?: DashboardTrailSource;
   /** Part 3: model cost and latency at /llm, for the token session only. Without it /llm answers 404. */
   llmUsage?: () => UsageReport;
   /** Part 3: /memory and /infra, for the token session only. Without it both answer 404. */
@@ -996,6 +998,12 @@ export class DashboardServer {
         const record = this.options.why.load(url.pathname.slice(WHY_PATH.length + 1));
         if (record === undefined) this.send(res, 404, 'No trace record with that id.');
         else this.send(res, 200, page('Vigyl trace', renderWhyBody(record)), {}, pageHeaders);
+        return;
+      }
+      if (url.pathname.startsWith(TRAIL_PATH + '/') && this.options.trails !== undefined && session.email === undefined) {
+        const trail = this.options.trails.load(url.pathname.slice(TRAIL_PATH.length + 1));
+        if (trail === undefined) this.send(res, 404, 'No reasoning trail with that ref.');
+        else this.send(res, 200, page('Vigyl reasoning trail', renderTrailBody(trail)), {}, pageHeaders);
         return;
       }
       if (url.pathname === LLM_USAGE_PATH && this.options.llmUsage !== undefined && session.email === undefined) {

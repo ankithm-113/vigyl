@@ -975,6 +975,61 @@ Runtime state: `.vigyl/autonomy.json` (levels, pending raises, outcomes, autonom
 `.vigyl/investigators.json`, `.vigyl/incident-signals.json`, `.vigyl/gamedays/<name>.json`,
 `.vigyl/gameday-run.json`.
 
+## Governance: reasoning trail, data residency, approved models (part 3)
+
+One optional block (features 191-193). Without it the reasoning trail is on
+(30 days) and residency and the approved-model list are off. When either of
+those is on it **refuses**; it never only warns.
+
+```json
+{
+  "governance": {
+    "trail": { "enabled": true, "retention_days": 30 },
+    "residency": {
+      "enabled": false,
+      "allowed_regions": ["eu"],
+      "endpoints": { "eu.api.openai.com": "eu", "api.anthropic.com": "us" },
+      "tool_regions": { "github": "us" },
+      "tool_allowed_regions": ["eu", "us"],
+      "allow_local": true
+    },
+    "models": {
+      "enabled": false,
+      "allow": [
+        { "model": "ollama:*", "classes": ["public", "internal", "confidential", "secret"] },
+        { "model": "anthropic:*", "classes": ["public", "internal"] }
+      ],
+      "default_class": "internal",
+      "tier_classes": { "1": "confidential", "2": "internal", "3": "internal", "4": "internal" },
+      "mask_hit_class": "confidential",
+      "secret_hit_class": "secret"
+    }
+  }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `governance.trail.enabled` | true | write a reasoning trail for each action entry made inside a request ([REASONING-TRAIL.md](REASONING-TRAIL.md)) |
+| `governance.trail.retention_days` | 30 | trails older than this are pruned at start-up and once a day |
+| `governance.residency.enabled` | false | refuse model and tool calls whose region is not allowed or not known ([DATA-RESIDENCY.md](DATA-RESIDENCY.md)) |
+| `governance.residency.allowed_regions` | [] | regions where a model may process a request |
+| `governance.residency.endpoints` | {} | endpoint host (or `*.host`) to region; the only source of a model endpoint's region |
+| `governance.residency.tool_regions` | {} | `mcp_servers` name to region, above the region a server entry declares |
+| `governance.residency.tool_allowed_regions` | `allowed_regions` | regions for tool servers and plugins |
+| `governance.residency.allow_local` | true | 127.0.0.1, localhost and [::1] are region `local`, allowed |
+| `governance.models.enabled` | false | refuse a model call whose model is not approved for the request's data class ([APPROVED-MODELS.md](APPROVED-MODELS.md)) |
+| `governance.models.allow` | [] | `provider:model`, `provider:*`, `provider:<prefix>*` or `*:*`, with the classes it may see |
+| `governance.models.default_class` | internal | the class of a request nothing raises |
+| `governance.models.tier_classes` | 1 confidential, others internal | a catalog service tier to a class |
+| `governance.models.mask_hit_class` | confidential | a request the data mask would change is at least this |
+| `governance.models.secret_hit_class` | secret | a request carrying a token-shaped value is at least this |
+
+`mcp_servers[].region` (optional) declares where one server or plugin
+processes what it is sent. `vigyl governance export` ([AI-GOVERNANCE.md](AI-GOVERNANCE.md))
+needs no configuration. Runtime state: `.vigyl/trails/<ref>.json` (0600),
+`.vigyl/governance/<pack>/` (0600 files, 0700 folders).
+
 ## New ways to interact (part 3)
 
 All five blocks are optional and read with these defaults. Anything that can

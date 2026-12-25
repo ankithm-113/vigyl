@@ -74,7 +74,7 @@ function day(date: Date): string {
 }
 
 /** Do consecutive entries in the slice link up, and does each hash recompute? */
-function checkSlice(entries: readonly AuditEntry[]): { linked: boolean; firstProblem?: string } {
+export function checkSlice(entries: readonly AuditEntry[]): { linked: boolean; firstProblem?: string } {
   for (let i = 0; i < entries.length; i += 1) {
     const entry = entries[i] as AuditEntry;
     const { hash, ...body } = entry;

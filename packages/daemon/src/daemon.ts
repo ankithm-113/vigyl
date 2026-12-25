@@ -174,6 +174,8 @@ import { SECRETS_GATE_TOOLS, SecretsGate, SecretsGateConfigSchema, blockReason, 
 import { CertWatchConfigSchema, CertWatcher, RENEW_COMMAND, certWatchPath, type ExpiryAlert } from './cert-watch';
 import { BackupVerifier, BackupVerifyConfigSchema, backupVerifyPath, formatBackupRun, type BackupRun } from './backup-verify';
 import { configureDataMask } from './data-mask';
+import { configureGovernance } from './governance';
+import { TrailStore, configureReasoningTrail, startTrailPruning } from './reasoning-trail';
 import { configureCompaction } from './compactor';
 import { configurePromptCache } from './llm';
 import {
@@ -624,6 +626,8 @@ export class VigylDaemon {
   /** Part 2 feature 101: the junior and contractor policy rules (safe-mode.ts). */
   private readonly safeMode: SafeModeRules;
   private grantTimer: NodeJS.Timeout | undefined;
+  /** Part 3 feature 191: the daily reasoning-trail prune. */
+  private stopTrailPrune: (() => void) | undefined;
   /** Part 2 feature 114: re-validates an MSP client licence so its counts reach the board. */
   private healthReportTimer: NodeJS.Timeout | undefined;
   /** Month 13: runbooks (their own approval store), catalog and triage. */
@@ -921,6 +925,9 @@ export class VigylDaemon {
         : { hours: { start: config.triage.work_hours_start, end: config.triage.work_hours_end, weekendsOff: config.triage.weekends_off } }),
     });
     configureDataMask(config.data_mask);
+    // Part 3 features 191-193: residency and the approved-model list (read at call time) and the reasoning trail.
+    configureGovernance(config.governance, { workspaceRoot: config.workspace_root });
+    configureReasoningTrail(config.governance?.trail);
     // Part 3 features 141, 142, 145: spans (telemetry.otlp, off by default),
     // trace records (.vigyl/traces, on by default) and per-feature usage.
     this.traceStore = new TraceStore({ stateDir: path.join(config.workspace_root, '.vigyl'), settings: config.traces });
@@ -930,6 +937,7 @@ export class VigylDaemon {
       captureContent: config.telemetry?.otlp.capture_content === true,
       traces: this.traceStore,
       usage: new LlmUsageLedger({ stateDir: path.join(config.workspace_root, '.vigyl'), prices: config.llm?.budget?.prices }),
+      collectTrail: config.governance?.trail?.enabled !== false,
     });
     configureCompaction(config.context?.compaction !== false);
     configurePromptCache(config.llm?.prompt_cache !== false);
@@ -1226,6 +1234,7 @@ export class VigylDaemon {
       }
     }, 60_000);
     this.grantTimer.unref?.();
+    this.stopTrailPrune = startTrailPruning(this.auditState);
     // Only an MSP client licence does anything here (BillingManager.reportHealth).
     this.healthReportTimer = setInterval(() => {
       void this.billing.reportHealth?.().catch(() => undefined);
@@ -1269,6 +1278,8 @@ export class VigylDaemon {
     this.k8sTimer = undefined;
     if (this.grantTimer !== undefined) clearInterval(this.grantTimer);
     this.grantTimer = undefined;
+    this.stopTrailPrune?.();
+    this.stopTrailPrune = undefined;
     if (this.healthReportTimer !== undefined) clearInterval(this.healthReportTimer);
     this.healthReportTimer = undefined;
     if (this.automationTimer !== undefined) clearInterval(this.automationTimer);
@@ -4446,6 +4457,11 @@ export class VigylDaemon {
   /** Part 3 feature 142: the trace records, for the dashboard's /why pages. */
   get traces(): TraceStore {
     return this.traceStore;
+  }
+
+  /** Part 3 feature 191: the reasoning trails, for the dashboard's /trail pages. */
+  get trails(): TrailStore {
+    return new TrailStore({ stateDir: this.auditState, retentionDays: this.config.governance?.trail?.retention_days });
   }
 
   /**

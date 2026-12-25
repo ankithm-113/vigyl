@@ -218,6 +218,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       warRooms: daemon.warRooms,
       // Part 3: /why and /why/<id> (trace records) and /llm (model cost and latency), token session only.
       why: daemon.traces,
+      // Part 3 feature 191: /trail/<ref>, the reasoning trail behind an audit entry, token session only.
+      trails: daemon.trails,
       llmUsage: () => new LlmUsageLedger({ stateDir: path.join(workspaceRoot, '.vigyl'), prices: config.llm?.budget?.prices }).report(configuredModels(config)),
       // Part 3 features 179-180: /purchases (budget and receipts) and /usage (metered usage), read-only.
       purchases: () => daemon.purchasesView(),

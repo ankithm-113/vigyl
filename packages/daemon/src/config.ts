@@ -30,6 +30,8 @@ import { BuiltinHealthConfigSchema } from './builtin-health-config';
 import { AutoBanConfigSchema, DriftConfigSchema, LoginWatchConfigSchema, SafeModeConfigSchema } from './security-trust-config';
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { DataMaskConfigSchema } from './data-mask';
+import { GovernanceConfigSchema } from './governance-config';
+import { configureGovernance } from './governance';
 import { RedTeamConfigSchema, RESERVED_TELEMETRY_HEADERS, TelemetryConfigSchema, TracesConfigSchema } from './observability-config';
 import { vaultRefError } from './vault-refs';
 import { McpAccessConfigSchema } from './mcp-access';
@@ -1569,6 +1571,8 @@ export const VigylConfigSchema = z
             // Part 3 feature 135: send agent:<name> (and a delegation token after
             // a human approval) in each tools/call _meta. Off by default.
             agent_identity: z.boolean().default(false),
+            // Part 3 feature 192: where this server processes what it is sent (governance.residency).
+            region: z.string().regex(new RegExp('^[a-z0-9][a-z0-9-]{0,39}$'), 'a region name: lowercase letters, digits and -').optional(),
           })
           .strict()
           .refine((server) => (server.url === undefined) !== (server.command.trim() === ''), {
@@ -1744,6 +1748,8 @@ export const VigylConfigSchema = z
     builtin_health: BuiltinHealthConfigSchema.optional(),
     /** Part 2 feature 84: masking personal data in tool results, alerts and prompts (on by default). */
     data_mask: DataMaskConfigSchema.optional(),
+    /** Part 3 features 191-193: the reasoning trail (on), data residency and the approved-model list (both off). */
+    governance: GovernanceConfigSchema.optional(),
     /** Part 3 feature 159: the guard's optional topic list (guard.ts). */
     guard: GuardConfigSchema.optional(),
     /** Part 3 feature 160: per-task caps (task-limits.ts); defaults apply when absent. */
@@ -2517,6 +2523,8 @@ export function loadConfig(configPath?: string): VigylConfig {
 
   current = result.data;
   setLogLevel(current.daemon.log_level);
+  // Part 3 features 192-193: every provider and tool call this process makes is checked against it.
+  configureGovernance(current.governance, { workspaceRoot: current.workspace_root });
 
   logger.debug('Config loaded', {
     source,

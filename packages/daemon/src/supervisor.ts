@@ -23,7 +23,8 @@
 import { z } from 'zod/v4';
 import { logger } from './logger';
 import { SupervisorError } from './errors';
-import { AnthropicProvider, createProvider, type LlmProvider } from './llm';
+import { AnthropicProvider, DEFAULT_ANTHROPIC_URL, createProvider, type LlmProvider } from './llm';
+import { governedProvider } from './governance';
 import { limitedProvider } from './task-limits';
 import type { LlmSettings } from './config';
 import type { AgentName, AgentState, AgentStateReporter } from './agent-state';
@@ -407,7 +408,7 @@ export class Supervisor {
     this.provider = limitedProvider(
       options.provider ??
         (options.client !== undefined
-          ? new AnthropicProvider(settings.api_key, settings.model, options.client)
+          ? governedProvider(new AnthropicProvider(settings.api_key, settings.model, options.client), DEFAULT_ANTHROPIC_URL)
           : createProvider(settings, 'supervisor')),
     );
   }

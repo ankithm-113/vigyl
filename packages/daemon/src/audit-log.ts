@@ -112,6 +112,8 @@ export const AUDIT_EVENT_TYPES = [
   'gameday',
   // Part 3 feature 179: an agent purchase; detail.step is requested, refused, approved, paid, failed, denied or expired.
   'purchase',
+  // Part 3 features 192-193: data residency or the approved-model list refused a model or tool call (governance.ts).
+  'governance_decision',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
@@ -191,6 +193,29 @@ export function registerAuditSecrets(values: ReadonlyArray<string | undefined>):
   for (const value of values) {
     if (typeof value === 'string' && value.length >= 8) registeredSecrets.add(value);
   }
+}
+
+/**
+ * Part 3 feature 191: the reasoning trail (reasoning-trail.ts) stores what
+ * led to an action and hands back a ref, written as detail.trailRef after the
+ * detail is capped, so the cap can never cut it. Never throws into append.
+ */
+export type AuditTrailHook = (stateDir: string, input: AuditInput) => string | undefined;
+let trailHook: AuditTrailHook | undefined;
+
+export function setAuditTrailHook(hook: AuditTrailHook | undefined): void {
+  trailHook = hook;
+}
+
+function withTrailRef(detail: Record<string, unknown>, stateDir: string, input: AuditInput): Record<string, unknown> {
+  if (trailHook === undefined) return detail;
+  let ref: string | undefined;
+  try {
+    ref = trailHook(stateDir, input);
+  } catch (err) {
+    logger.debug('Reasoning trail skipped', { reason: err instanceof Error ? err.message : String(err) });
+  }
+  return ref === undefined ? detail : { ...detail, trailRef: ref };
 }
 
 /** Tests only. */
@@ -403,7 +428,7 @@ export class AuditLog {
         ...(agent === undefined ? {} : { agent }),
         target: capChars(stripControl(scrub(input.target ?? '')), MAX_TARGET_CHARS),
         outcome: input.outcome,
-        detail: prepareDetail(input.detail, scrub),
+        detail: withTrailRef(prepareDetail(input.detail, scrub), this.stateDir, input),
         prev: head.lastSeq === 0 ? head.firstPrev : head.lastHash,
       };
       const entry: AuditEntry = { ...body, hash: entryHash(body) };

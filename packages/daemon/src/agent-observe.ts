@@ -47,6 +47,8 @@ export interface ObservabilityWiring {
   traces?: TraceStore | undefined;
   usage?: LlmUsageLedger | undefined;
   now?: () => number;
+  /** Part 3 feature 191: collect what each request saw and did, for the reasoning trail (reasoning-trail.ts). */
+  collectTrail?: boolean | undefined;
 }
 
 let wiring: ObservabilityWiring = {};
@@ -68,6 +70,77 @@ interface RunContext {
   record?: TraceRecord;
   approvalWaitMs?: number;
   evidence: { commands: EvidenceCommand[]; tools: EvidenceTool[] };
+  trail?: TrailBuffer;
+}
+
+/**
+ * Part 3 feature 191: what a request saw and did so far, for the reasoning
+ * trail. Every string is scrubbed and masked as it is added (traces.ts
+ * cleanText), and each list is bounded.
+ */
+export interface TrailBuffer {
+  kind: TraceKind;
+  request: string;
+  owner?: string;
+  inputs: Array<{ source: string; text: string }>;
+  /** Each model call, with the model's own description and explanation fields, never anything else it produced. */
+  model: Array<{ agent: string; feature: string; provider: string; model: string; summary?: Record<string, string>; error?: string }>;
+  tools: Array<{ name: string; risk: string; outcome: 'ok' | 'error'; args: unknown; result: string }>;
+  commands: Array<{ command: string; exitCode: number; status: string }>;
+  truncated: boolean;
+}
+
+const TRAIL_MAX_ITEMS = 30;
+
+/**
+ * The fields of a parsed answer that are the model's own short account of
+ * why: the schema asked for them by name. Hidden reasoning (a provider's
+ * thinking blocks) never reaches a parsed answer, so it cannot be kept.
+ */
+export const REASONING_FIELDS: readonly string[] = ['description', 'explanation', 'reason', 'rationale', 'summary', 'why'];
+
+/** The reasoning fields of a parsed answer, top level and one level down, cleaned and capped. */
+export function reasoningSummary(parsed: unknown): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  const take = (value: unknown, prefix: string): void => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) return;
+    for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof nested === 'string' && REASONING_FIELDS.includes(key) && nested.trim() !== '') out[prefix + key] = cleanText(nested, 500);
+    }
+  };
+  take(parsed, '');
+  if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    for (const [key, nested] of Object.entries(parsed as Record<string, unknown>)) {
+      if (nested !== null && typeof nested === 'object' && !Array.isArray(nested)) take(nested, key + '.');
+    }
+  }
+  return Object.keys(out).length === 0 ? undefined : out;
+}
+
+function trailPush<T>(trail: TrailBuffer, list: T[], item: T): void {
+  if (list.length >= TRAIL_MAX_ITEMS) {
+    trail.truncated = true;
+    return;
+  }
+  list.push(item);
+}
+
+/** A copy of the current request's trail so far, with its trace id; undefined outside a request or when off. */
+export function currentTrail(): (TrailBuffer & { traceId: string }) | undefined {
+  const context = storage.getStore();
+  if (context?.trail === undefined) return undefined;
+  const trail = context.trail;
+  return {
+    traceId: context.traceId,
+    kind: trail.kind,
+    request: trail.request,
+    ...(trail.owner === undefined ? {} : { owner: trail.owner }),
+    inputs: trail.inputs.map((input) => ({ ...input })),
+    model: trail.model.map((call) => ({ ...call, ...(call.summary === undefined ? {} : { summary: { ...call.summary } }) })),
+    tools: trail.tools.map((tool) => ({ ...tool })),
+    commands: trail.commands.map((run) => ({ ...run })),
+    truncated: trail.truncated,
+  };
 }
 
 const storage = new AsyncLocalStorage<RunContext>();
@@ -210,6 +283,19 @@ function observeModel(
       ...(error === undefined ? {} : { error }),
     });
   }
+  const trail = run?.trail;
+  if (trail !== undefined) {
+    if (req.user.trim() !== '') trailPush(trail, trail.inputs, { source: req.schemaName, text: cleanText(req.user, 2000) });
+    const summary = response?.parsed === undefined ? undefined : reasoningSummary(response.parsed);
+    trailPush(trail, trail.model, {
+      agent,
+      feature: req.schemaName,
+      provider: provider.name,
+      model: provider.model,
+      ...(summary === undefined ? {} : { summary }),
+      ...(error === undefined ? {} : { error }),
+    });
+  }
   const record = run?.record;
   if (record !== undefined) {
     addInput(record, req.schemaName, req.user);
@@ -288,6 +374,9 @@ export async function observeToolCall<T extends { isError?: boolean; content?: A
           ...(failed ? { error: thrown !== undefined ? errorKind(thrown) : 'tool_error' } : {}),
         });
       }
+      if (run?.trail !== undefined) {
+        trailPush(run.trail, run.trail.tools, { name, risk: info.risk, outcome: failed ? 'error' : 'ok', args: cleanParsed(args), result: cleanTail(text, 500) });
+      }
       if (run !== undefined) {
         run.evidence.tools.push({ name, text: text.slice(-20_000), isError: failed });
         if (run.record !== undefined) {
@@ -336,6 +425,9 @@ export async function observeCommand(command: string, run: () => Promise<Executi
           attributes,
           ...(status === 'completed' ? {} : { error: status === 'refused' ? errorKind(thrown) : status === 'timed_out' ? 'timeout' : 'exit_code' }),
         });
+      }
+      if (context?.trail !== undefined) {
+        trailPush(context.trail, context.trail.commands, { command: cleanText(command, 500), exitCode, status });
       }
       if (context !== undefined) {
         const output = result?.cleanOutput ?? (thrown instanceof Error ? thrown.message : '');
@@ -420,7 +512,8 @@ function finalText(result: unknown): string {
  */
 export async function runObserved<T>(meta: RunMeta, work: () => Promise<T>): Promise<T> {
   const traces = wiring.traces?.enabled === true ? wiring.traces : undefined;
-  if (traces === undefined && wiring.sink === undefined) return work();
+  const collectTrail = wiring.collectTrail === true;
+  if (traces === undefined && wiring.sink === undefined && !collectTrail) return work();
 
   const pending = meta.approvalId === undefined ? undefined : pendingApprovals.get(meta.approvalId);
   if (meta.approvalId !== undefined) pendingApprovals.delete(meta.approvalId);
@@ -438,6 +531,9 @@ export async function runObserved<T>(meta: RunMeta, work: () => Promise<T>): Pro
     ...(record === undefined ? {} : { record }),
     ...(pending === undefined ? {} : { approvalWaitMs: Math.max(0, started - pending.requestedAt) }),
     evidence: { commands: [], tools: [] },
+    ...(collectTrail
+      ? { trail: { kind: meta.kind, request: cleanText(meta.request, 2000), ...(meta.owner === undefined ? {} : { owner: cleanText(meta.owner, 200) }), inputs: [], model: [], tools: [], commands: [], truncated: false } }
+      : {}),
   };
 
   let result: T | undefined;

@@ -14,7 +14,8 @@ import Anthropic from '@anthropic-ai/sdk';
 import OpenAI from 'openai';
 import type { LlmSettings } from './config';
 import { SupervisorError } from './errors';
-import { modelHttp } from './llm';
+import { endpointResidencyProblem } from './governance';
+import { DEFAULT_ANTHROPIC_URL, DEFAULT_OPENAI_URL, modelHttp, providerEndpoint } from './llm';
 import { DEFAULT_GEMINI_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL, trimBase } from './llm-endpoints';
 import { logger } from './logger';
 import { Supervisor } from './supervisor';
@@ -40,7 +41,10 @@ const CHECK_TIMEOUT_MS = 20_000;
 export async function checkAnthropicKey(apiKey: string, model: string): Promise<CheckResult> {
   if (apiKey.trim() === '') return { ok: false, detail: 'No API key provided.' };
 
-  const client = new Anthropic({ apiKey, maxRetries: 1, timeout: CHECK_TIMEOUT_MS });
+  // Part 3 feature 192: the same residency rule as a model call, before contacting it.
+  const refused = endpointResidencyProblem(DEFAULT_ANTHROPIC_URL);
+  if (refused !== '') return { ok: false, detail: refused };
+  const client = new Anthropic({ apiKey, maxRetries: 1, timeout: CHECK_TIMEOUT_MS, baseURL: DEFAULT_ANTHROPIC_URL });
 
   try {
     const found = await client.models.retrieve(model);
@@ -78,7 +82,9 @@ export async function checkAnthropicKey(apiKey: string, model: string): Promise<
 export async function checkOpenAIKey(apiKey: string, model: string): Promise<CheckResult> {
   if (apiKey.trim() === '') return { ok: false, detail: 'No API key provided.' };
 
-  const client = new OpenAI({ apiKey, maxRetries: 1, timeout: CHECK_TIMEOUT_MS });
+  const refused = endpointResidencyProblem(DEFAULT_OPENAI_URL);
+  if (refused !== '') return { ok: false, detail: refused };
+  const client = new OpenAI({ apiKey, maxRetries: 1, timeout: CHECK_TIMEOUT_MS, baseURL: DEFAULT_OPENAI_URL });
 
   try {
     const found = await client.models.retrieve(model);
@@ -129,6 +135,8 @@ function names(list: unknown, field: string): string[] {
 export async function checkModelEndpoint(settings: LlmSettings): Promise<CheckResult> {
   const offline = settings.offline === true;
   const common = { method: 'GET' as const, timeoutMs: CHECK_TIMEOUT_MS, offline, what: 'list its models' };
+  const refused = endpointResidencyProblem(providerEndpoint(settings));
+  if (refused !== '') return { ok: false, detail: refused };
   try {
     switch (settings.provider) {
       case 'ollama': {
