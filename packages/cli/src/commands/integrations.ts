@@ -8,6 +8,7 @@
  * starts each enabled server, lists its tools and stops it; without --check
  * nothing is started and nothing is written.
  */
+import * as path from 'path';
 import chalk from 'chalk';
 import {
   ConfigError,
@@ -29,6 +30,8 @@ export interface IntegrationStatus {
   name: string;
   enabled: boolean;
   plugin: boolean;
+  /** Part 3 feature 124: reached over Streamable HTTP. */
+  remote: boolean;
   /** The env names the entry refers to. Never values. */
   envNames: string[];
   missing: string[];
@@ -71,6 +74,7 @@ export function collectStatuses(config: VigylConfig, env: NodeJS.ProcessEnv): In
     name: server.name,
     enabled: server.enabled !== false,
     plugin: server.plugin === true,
+    remote: typeof server.url === 'string' && server.url !== '',
     envNames: referencedEnvNames(server),
     missing: missingEnvNames(server, env),
     record: records[server.name] ?? {},
@@ -97,6 +101,10 @@ function describe(status: IntegrationStatus, now: number): string {
         : chalk.red('✗ unreachable: ' + status.probe.error),
     );
   }
+
+  // Part 3 feature 121: the revision negotiated, from this probe or the daemon's last connection.
+  const protocol = status.probe?.ok === true && status.probe.protocol !== undefined ? status.probe.protocol : status.record.protocol;
+  if (protocol !== undefined) parts.push(chalk.gray('MCP ' + protocol.version + ' (' + protocol.transport + ')'));
 
   const ok = ago(status.record.lastSuccess, now);
   parts.push(ok ? chalk.gray('last ok ' + ok) : chalk.gray('no successful call yet'));
@@ -132,7 +140,11 @@ export async function integrations(options: IntegrationsOptions = {}): Promise<n
       statuses.map(async (status, index) => {
         if (!status.enabled) return;
         const server = servers[index] as McpServerConfig;
-        status.probe = await probe(server, { env, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
+        status.probe = await probe(server, {
+          env,
+          stateDir: path.join(config.workspace_root, '.vigyl'),
+          ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+        });
       }),
     );
   }
@@ -150,10 +162,10 @@ export async function integrations(options: IntegrationsOptions = {}): Promise<n
   }
 
   const now = (options.now ?? Date.now)();
-  const width = Math.max(...statuses.map((s) => s.name.length + (s.plugin ? 9 : 0)), 8) + 2;
+  const width = Math.max(...statuses.map((s) => s.name.length + (s.plugin || s.remote ? 9 : 0)), 8) + 2;
   console.log('');
   for (const status of statuses) {
-    const label = status.name + (status.plugin ? ' (plugin)' : '');
+    const label = status.name + (status.plugin ? ' (plugin)' : status.remote ? ' (remote)' : '');
     console.log('  ' + label.padEnd(width) + describe(status, now));
   }
   console.log('');
