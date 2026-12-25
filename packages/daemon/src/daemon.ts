@@ -1549,8 +1549,10 @@ export class VigylDaemon {
     onProgress: ProgressReporter,
     options: HandleOptions,
   ): Promise<CommandResult> {
-    // Part 3: a custom agent is agent:custom.<name>, with its own passport.
-    const agent = customAgentId(agentRequest.name);
+    // Part 3: a custom agent is agent:custom.<name>, with its own passport. A
+    // name that is not an agent name never runs (handleAgentRequest refuses it
+    // before any tool call), so its stand-in id is never consulted.
+    const agent = isAgentId('agent:custom.' + agentRequest.name) ? customAgentId(agentRequest.name) : 'agent:custom.invalid';
     const result = await handleAgentRequest(agentRequest, {
       workspaceRoot: this.security.workspaceRoot,
       configuredModel: resolveLlm(this.config).model,

@@ -81,7 +81,8 @@ describe('audit log: entries and the chain', () => {
     assert.equal(first.prev, GENESIS_HASH);
     assert.equal(second.seq, 2);
     assert.equal(second.prev, first.hash);
-    assert.deepEqual(Object.keys(first).sort(), ['actor', 'at', 'detail', 'hash', 'outcome', 'prev', 'seq', 'target', 'type']);
+    // Part 3: a command_run is caused by an agent, so it carries one beside the actor.
+    assert.deepEqual(Object.keys(first).sort(), ['actor', 'agent', 'at', 'detail', 'hash', 'outcome', 'prev', 'seq', 'target', 'type']);
     const { hash, ...body } = second;
     assert.equal(entryHash(body), hash);
     assert.equal(log.files()[0], 'audit-2026-12.jsonl');
