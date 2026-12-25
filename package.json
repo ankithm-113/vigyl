@@ -12,7 +12,8 @@
     "dev": "turbo dev",
     "test": "turbo test",
     "typecheck": "turbo typecheck",
-    "clean": "turbo clean"
+    "clean": "turbo clean",
+    "postinstall": "node scripts/fix-node-pty.js"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
