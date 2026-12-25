@@ -30,6 +30,7 @@ export {
   isConfigLoaded,
   loadConfig,
   loadDotenv,
+  knowledgeCredentials,
   resetConfig,
   resolveLlm,
   resolveAllLlms,
@@ -1518,3 +1519,53 @@ export { changelogBreaking, checkOutdated, formatCheck, parseDepsCommand, planUp
 export { DEFAULT_PRICES_PER_MILLION, LlmSpendLedger, formatSpend, priceFor, type LlmBudgetConfig, type SpendReport } from './llm-budget';
 export { parseExpertCommand, expertGrantRequest, EXPERT_PREFIX, type ExpertCommand } from './expert-access';
 export { type ExpertRequest, type HealthSummary } from './billing';
+// Part 3 features 149-154: memory, context and knowledge.
+export {
+  LayeredMemory,
+  MEMORY_LAYERS,
+  SERVER_SCOPE,
+  formatMemoryItems,
+  isMemoryLayer,
+  layerOfId,
+  ownerScope,
+  resolveScope,
+  teamScope,
+  type MemoryItem,
+  type MemoryLayer,
+  type MemoryScope,
+  type MemoryTeam,
+} from './layered-memory';
+export { compactLines, compactText, configureCompaction, compactionEnabled, type CompactOptions, type CompactResult } from './compactor';
+export {
+  KnowledgeError,
+  KnowledgeStore,
+  answerFromKnowledge,
+  citation,
+  formatAnswer,
+  type KnowledgeCredentials,
+  type KnowledgeDoc,
+  type KnowledgeHit,
+} from './knowledge';
+export {
+  buildRepoGraph,
+  fileFacts,
+  formatFileFacts,
+  formatGraphSummary,
+  formatSuspects,
+  rankSuspects,
+  type GitRunner,
+  type RepoGraph,
+  type Suspect,
+} from './repo-graph';
+export {
+  buildInfraGraph,
+  findNode,
+  formatImpact,
+  formatInfraSummary,
+  impactOf,
+  renderInfraSvg,
+  toJson as infraGraphJson,
+  type InfraGraph,
+  type InfraNode,
+} from './infra-graph';
+export { anthropicSystem, configurePromptCache, promptCacheEnabled } from './llm';

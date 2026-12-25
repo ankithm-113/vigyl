@@ -1143,7 +1143,7 @@ export class TelegramInterface {
    * and Slack get the same answers.
    */
   private installSmartCommands(): void {
-    for (const name of ['memory', 'remember', 'forget', 'dryrun', 'explain'] as const) {
+    for (const name of ['memory', 'remember', 'forget', 'dryrun', 'explain', 'note', 'notes', 'impact_of'] as const) {
       this.bot.command(name, async (ctx) => {
         const presenter = new ProgressPresenter(ctx);
         try {

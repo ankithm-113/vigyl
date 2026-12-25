@@ -160,6 +160,8 @@ import { TeamManager } from './team';
 import { confidenceReasons, confidenceView, type ConfidenceView } from './confidence';
 import { ServerMemory, formatFacts, parseMemoryCommand, type MemoryCommand } from './server-memory';
 import { buildRepoGraph, formatSuspects, rankSuspects, type RepoGraph } from './repo-graph';
+import { buildInfraGraph, dnsRecordsFrom, findNode, formatImpact, impactOf, parseImpactOfCommand, payloadOf, type InfraGraph } from './infra-graph';
+import { ReadOnlyHub } from './read-only';
 import { LayeredMemory, chatSession, formatMemoryItems, parseNoteCommand, type NoteCommand } from './layered-memory';
 import { ApprovalLearner, applySuggestion, commandShape, type Decision, type DecisionSubject, type PolicySuggestion } from './approval-learning';
 import { opinionReasons, reviewPlan, type ReviewPlan, type SecondOpinion } from './second-opinion';
@@ -1182,6 +1184,13 @@ export class VigylDaemon {
     // Month 15: "/grant ..." and "/grants". Not charged and never a model call.
     const grantCommand = parseGrantCommand(userMessage);
     if (grantCommand !== undefined) return this.handleGrantCommand(grantCommand, options);
+
+    // Part 3, feature 153: "/impact-of <node>". Read-only, no model, not charged.
+    const impactOfCommand = parseImpactOfCommand(userMessage);
+    if (impactOfCommand !== undefined) {
+      if ('usage' in impactOfCommand) return { status: 'rejected', reason: impactOfCommand.usage };
+      return this.impactOfCommand(impactOfCommand.node);
+    }
 
     // Part 3, feature 149: "/note <text>", "/notes", "/note clear". No model, not charged.
     const noteCommand = parseNoteCommand(userMessage);
@@ -2221,6 +2230,41 @@ export class VigylDaemon {
   }
 
   private repoGraphCache: { at: number; graph: Promise<RepoGraph> } | undefined;
+  private infraGraphCache: { at: number; graph: Promise<InfraGraph> } | undefined;
+
+  /**
+   * Feature 153: the infrastructure graph from the catalog, the built-in
+   * service map and, when a Cloudflare server is configured, its DNS records
+   * (a read tool, through the read-only hub). Cached for five minutes.
+   */
+  infraGraph(): Promise<InfraGraph> {
+    const now = Date.now();
+    if (this.infraGraphCache === undefined || now - this.infraGraphCache.at > 300_000) {
+      const catalog = loadCatalog(this.config.workspace_root);
+      const hub = new ReadOnlyHub(this.mcp);
+      const graph = buildInfraGraph({
+        ...(catalog.ok ? { catalog: catalog.catalog } : {}),
+        serviceMap: () => this.builtinHealth.serviceGraph(),
+        ...(hub.isReadTool('cf_list_dns')
+          ? { dnsRecords: async (zone: string) => dnsRecordsFrom(payloadOf(resultToText(await hub.callTool('cf_list_dns', { zone_id: zone, limit: 100 })))) }
+          : {}),
+      });
+      this.infraGraphCache = { at: now, graph };
+      graph.catch(() => {
+        this.infraGraphCache = undefined;
+      });
+    }
+    return this.infraGraphCache.graph;
+  }
+
+  private async impactOfCommand(query: string): Promise<CommandResult> {
+    const graph = await this.infraGraph();
+    const node = findNode(graph, query);
+    if (node === undefined) return { status: 'rejected', reason: 'No node "' + query.slice(0, 80) + '" in the infrastructure graph. Try a service name, or an id such as database:orders.' };
+    if ('ambiguous' in node) return { status: 'rejected', reason: '"' + query.slice(0, 80) + '" could be ' + node.ambiguous.map((entry) => entry.id).join(', ') + '. Use the full id.' };
+    const result = impactOf(graph, node.id);
+    return { status: 'tool_result', tool: 'infra', description: 'What breaks if ' + node.id + ' goes down', text: result === undefined ? 'Nothing found.' : formatImpact(result), isError: false };
+  }
 
   /** Feature 152: the workspace's repo graph, rebuilt at most every ten minutes. */
   private repoGraph(): Promise<RepoGraph> {
