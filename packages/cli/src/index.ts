@@ -455,6 +455,26 @@ agent
     finish(agentShow(name));
   });
 
+// Part 3 feature 182: packaged agents (an agent + its plugins + runbooks + one manifest).
+agent
+  .command('package-info')
+  .description("Show a packaged agent's listing, review, revenue split and permission manifest")
+  .argument('<file>', 'the package JSON file')
+  .action(async (file: string) => {
+    const { agentPackageInfo } = await import('./commands/economy');
+    finish(agentPackageInfo(file));
+  });
+
+agent
+  .command('install-package')
+  .description('Install a reviewed packaged agent; its plugins must be installed and approved first, then its manifest needs a typed yes')
+  .argument('<file>', 'the package JSON file')
+  .option('--upgrade', 'replace an installed package of the same name')
+  .action(async (file: string, options: { upgrade?: boolean }) => {
+    const { agentPackageInstall } = await import('./commands/economy');
+    finish(await agentPackageInstall(file, { upgrade: options.upgrade === true }));
+  });
+
 agent
   .command('validate')
   .description('Check an agent file, including that every tool it lists is connected')
@@ -1882,6 +1902,39 @@ migration
   .action(async (file: string, options: { json?: boolean; databaseUrlEnv?: string }) => {
     const { migrationCheck } = await import('./commands/migration');
     finish(await migrationCheck(file, options));
+  });
+
+// Part 3 feature 179: `vigyl purchases` and `vigyl purchases budget`. Approving is the app's alone.
+const purchases = program
+  .command('purchases')
+  .description('Agent purchases: the budget, what is waiting for the app, and receipts')
+  .option('--json', 'print purchases.json as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { purchasesList } = await import('./commands/economy');
+    finish(purchasesList({ json: options.json === true }));
+  });
+
+purchases
+  .command('budget')
+  .description('Set the hard caps every purchase is checked against before anyone is asked')
+  .requiredOption('--currency <code>', 'three-letter currency code, such as usd')
+  .requiredOption('--monthly <amount>', 'the most all purchases in a month may add up to, such as 50.00')
+  .requiredOption('--per-purchase <amount>', 'the most one purchase may be, such as 20.00')
+  .action(async (options: { currency: string; monthly: string; perPurchase: string }) => {
+    const { purchasesBudget } = await import('./commands/economy');
+    finish(purchasesBudget(options));
+  });
+
+// Part 3 feature 180: `vigyl usage` from the audit log and model ledger; no network call.
+program
+  .command('usage')
+  .description('Actions, tasks, agent time and model tokens for a month; --export writes a signed report for the billing server')
+  .option('--period <month>', 'YYYY-MM, default this month')
+  .option('--json', 'print as JSON')
+  .option('--export <file>', 'write a report signed with this server licence key')
+  .action(async (options: { period?: string; json?: boolean; export?: string }) => {
+    const { usageCommand } = await import('./commands/economy');
+    finish(usageCommand({ ...(options.period === undefined ? {} : { period: options.period }), ...(options.export === undefined ? {} : { export: options.export }) }, { json: options.json === true }));
   });
 
 // `vigyl llm spend` — this month's estimated model spend (part 2 feature 113).

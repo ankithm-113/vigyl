@@ -511,3 +511,24 @@ function realConfig(): VigylConfig {
     daemon: { log_level: 'error', log_retention_days: 7 },
   };
 }
+
+describe('paid:read (part 3 feature 181)', () => {
+  it('reaches only the read-only /v1/paid/* capabilities, GET only, and nothing else', async () => {
+    const daemon = new FakeDaemon();
+    await startServer({ daemon });
+    const paid = newKey(['paid:read']).key;
+    const status = await get('/v1/paid/status', paid);
+    assert.equal(status.status, 200);
+    assert.equal(((await status.json()) as { version: string }).version, '9.9.9');
+    assert.equal((await get('/v1/paid/metrics', paid)).status, 200);
+    // A paid key can run nothing, read no commands and use no other route.
+    assert.equal((await post(paid, { command: 'rm -rf build' })).status, 403);
+    assert.equal((await get('/v1/commands', paid)).status, 403);
+    assert.equal((await get('/v1/status', paid)).status, 403);
+    assert.equal((await fetch(base + '/v1/paid/status', { method: 'POST', headers: auth(paid) })).status, 405);
+    assert.equal((await get('/v1/paid/restart', paid)).status, 404);
+    assert.equal(daemon.calls.length, 0, 'no command reached the daemon');
+    // And other keys cannot use the paid routes.
+    assert.equal((await get('/v1/paid/status', newKey(['status:read']).key)).status, 403);
+  });
+});

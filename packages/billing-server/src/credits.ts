@@ -41,11 +41,16 @@ export function creditAccountByKeyHash(db: DatabaseSync, keyHash: string): Credi
   return db.prepare('SELECT * FROM credit_accounts WHERE key_hash = ?').get(keyHash) as CreditAccount | undefined;
 }
 
-/** Credits bought, minus what refunds took back. The daemon subtracts its own use. */
+/**
+ * Credits bought, minus what refunds took back, minus what paid API calls
+ * spent (part 3 feature 181). The daemon subtracts its own use.
+ */
 export function creditTotal(db: DatabaseSync, accountId: string): number {
   const row = db.prepare(`SELECT coalesce(sum(credits), 0) AS bought, coalesce(sum(applied), 0) AS taken
     FROM credit_purchases WHERE account_id = ?`).get(accountId) as { bought: number; taken: number };
-  return Math.max(0, row.bought - row.taken);
+  const calls = db.prepare(`SELECT coalesce(sum(credits), 0) AS spent FROM paid_calls
+    WHERE account_id = ? AND status = 'charged'`).get(accountId) as { spent: number };
+  return Math.max(0, row.bought - row.taken - calls.spent);
 }
 
 /**

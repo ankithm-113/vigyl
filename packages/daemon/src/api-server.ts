@@ -287,7 +287,9 @@ type Route =
   | { kind: 'metrics' }
   | { kind: 'a2a-card' }
   | { kind: 'a2a' }
-  | { kind: 'tokens' };
+  | { kind: 'tokens' }
+  // Part 3 feature 181: the read-only capabilities a paid:read key may call, GET only.
+  | { kind: 'paid'; capability: 'status' | 'metrics' };
 
 function route(pathname: string, a2a: boolean): Route | undefined {
   if (a2a && pathname === WELL_KNOWN_AGENT_CARD_PATH) return { kind: 'a2a-card' };
@@ -297,6 +299,8 @@ function route(pathname: string, a2a: boolean): Route | undefined {
   if (pathname === '/v1/status') return { kind: 'status' };
   if (pathname === '/v1/metrics') return { kind: 'metrics' };
   if (pathname === '/v1/tokens') return { kind: 'tokens' };
+  if (pathname === '/v1/paid/status') return { kind: 'paid', capability: 'status' };
+  if (pathname === '/v1/paid/metrics') return { kind: 'paid', capability: 'metrics' };
   const match = COMMAND_ID_PATTERN.exec(pathname);
   if (match !== null && match[1] !== undefined) return { kind: 'command', id: match[1] };
   return undefined;
@@ -458,6 +462,7 @@ export class ApiServer {
     const needed: ApiScope[] =
       found.kind === 'tokens' ? [...key.scopes]
       : found.kind === 'a2a' ? ['a2a:call']
+      : found.kind === 'paid' ? ['paid:read']
       : found.kind === 'status' ? ['status:read']
         : found.kind === 'metrics' ? ['metrics:read']
           // Explaining runs nothing, so a read-only key is enough (and is what the shell and extension use).
@@ -487,6 +492,12 @@ export class ApiServer {
       case 'status':
         req.resume();
         this.sendStatus(res);
+        return;
+      case 'paid':
+        // Read-only by construction: GET only, and only these two reads.
+        req.resume();
+        if (found.capability === 'status') this.sendStatus(res);
+        else await this.sendMetrics(res);
         return;
       case 'metrics':
         req.resume();

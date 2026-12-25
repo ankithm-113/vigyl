@@ -110,6 +110,8 @@ export const AUDIT_EVENT_TYPES = [
   // raise_denied, lowered) or an autonomous action (detail.autonomous, level, rule); a game-day step.
   'autonomy',
   'gameday',
+  // Part 3 feature 179: an agent purchase; detail.step is requested, refused, approved, paid, failed, denied or expired.
+  'purchase',
   // Part 3 features 192-193: data residency or the approved-model list refused a model or tool call (governance.ts).
   'governance_decision',
 ] as const;

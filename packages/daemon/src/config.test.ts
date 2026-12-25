@@ -46,6 +46,7 @@ const ENV_KEYS = [
   'VIGYL_WEBHOOKS_ENABLED',
   'VIGYL_WEBHOOKS_PORT',
   'PAGERDUTY_ROUTING_KEY',
+  'VIGYL_PURCHASES_STRIPE_KEY',
 ] as const;
 
 let tmpDir: string;
@@ -687,6 +688,39 @@ describe('metrics config (Month 7)', () => {
 
   it('is in the init skeleton, queries left to their defaults', () => {
     assert.deepEqual(getDefaultConfig(tmpDir)['metrics'], { datadog: { enabled: true, cache_seconds: 60 } });
+  });
+});
+
+describe('purchases config (part 3 feature 179)', () => {
+  const stripeKey = (): string => 'test-' + [...Array(24)].map(() => Math.floor(Math.random() * 16).toString(16)).join('');
+  const stripe = { customer: 'cus_TESTONLY01', payment_method: 'pm_TESTONLY01' };
+
+  it('is absent (off) by default', () => {
+    write(validConfig());
+    assert.equal(loadConfig(configPath).purchases, undefined);
+  });
+
+  it('takes the Stripe key from VIGYL_PURCHASES_STRIPE_KEY only', () => {
+    const key = stripeKey();
+    write({ ...validConfig(), purchases: { enabled: true, provider: 'stripe', stripe } });
+    process.env['VIGYL_PURCHASES_STRIPE_KEY'] = key;
+    const purchases = loadConfig(configPath).purchases;
+    assert.equal(purchases?.enabled, true);
+    assert.equal(purchases?.stripe?.secret_key, key);
+  });
+
+  it('refuses the key in the config file, without echoing it', () => {
+    const key = stripeKey();
+    write({ ...validConfig(), purchases: { enabled: true, provider: 'stripe', stripe: { ...stripe, secret_key: key } } });
+    assert.throws(
+      () => loadConfig(configPath),
+      (err: unknown) => err instanceof ConfigError && err.message.includes('VIGYL_PURCHASES_STRIPE_KEY') && !err.message.includes(key),
+    );
+  });
+
+  it('refuses an auto-approve threshold', () => {
+    write({ ...validConfig(), purchases: { enabled: true, auto_approve_below: 500 } });
+    assert.throws(() => loadConfig(configPath), ConfigError);
   });
 });
 
