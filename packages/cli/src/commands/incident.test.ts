@@ -16,6 +16,7 @@ import {
   incidentUpdate,
   statusPageBuild,
 } from './incident';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 const NL = String.fromCharCode(10);
 let workspace: string;
@@ -109,6 +110,13 @@ describe('vigyl incident', () => {
     assert.equal(await incidentUpdate(id, 'identified', { send: 'webhook' }, no), 1);
     assert.equal(posts.length, 0);
     assert.equal(questions.length, 1);
+    setPromptTerminal(closedTerminal());
+    try {
+      assert.equal(await incidentUpdate(id, 'identified', { send: 'webhook' }, options({ poster }, 'https://status-hook.example/in')), 1);
+    } finally {
+      setPromptTerminal();
+    }
+    assert.equal(posts.length, 0, 'no answer sends nothing');
     const yes = options({ poster, confirm: async () => true }, 'https://status-hook.example/in');
     assert.equal(await incidentUpdate(id, 'identified', { send: 'webhook' }, yes), 0);
     assert.equal(posts.length, 1);

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { loadPurchases, packageDigest, parseAgentPackage, type VigylConfig } from '@vigylx/daemon';
 import { agentPackageInstall, purchasesBudget, purchasesList, usageCommand } from './economy';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 let workspace: string;
 const out: string[] = [];
@@ -69,6 +70,17 @@ describe('vigyl agent install-package', () => {
     const file = path.join(workspace, 'pkg.json');
     fs.writeFileSync(file, JSON.stringify(pkg));
     assert.equal(await agentPackageInstall(file, { ...options(), prompt: async () => 'no' }), 1);
+    assert.equal(fs.existsSync(path.join(workspace, '.vigyl', 'agents', 'ssl-guardian.json')), false);
+    // A closed stdin: no answer is a no.
+    setPromptTerminal(closedTerminal());
+    const error = console.error;
+    console.error = () => undefined;
+    try {
+      assert.equal(await agentPackageInstall(file, { ...options() }), 1);
+    } finally {
+      console.error = error;
+      setPromptTerminal();
+    }
     assert.equal(fs.existsSync(path.join(workspace, '.vigyl', 'agents', 'ssl-guardian.json')), false);
     assert.equal(await agentPackageInstall(file, { ...options(), prompt: async () => 'yes' }), 0);
     assert.equal(fs.existsSync(path.join(workspace, '.vigyl', 'agents', 'ssl-guardian.json')), true);

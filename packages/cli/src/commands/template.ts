@@ -12,7 +12,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { askText, confirmTypedYes } from '../prompt';
 import {
   ConfigError,
   TemplateError,
@@ -35,13 +35,13 @@ export interface TemplateCommandOptions {
   templatesDir?: string;
   loadConfig?: () => VigylConfig;
   configPath?: string;
-  prompt?: (message: string, fallback: string) => Promise<string>;
+  /** Ask a question; undefined means no answer. */
+  prompt?: (message: string, fallback: string) => Promise<string | undefined>;
   isTTY?: boolean;
 }
 
-async function inquirerPrompt(message: string, fallback: string): Promise<string> {
-  const { value } = await inquirer.prompt<{ value: string }>([{ type: 'input', name: 'value', message, default: fallback }]);
-  return value;
+async function terminalPrompt(message: string, fallback: string): Promise<string | undefined> {
+  return askText(message, fallback === '' ? {} : { default: fallback });
 }
 
 function fail(err: unknown): number {
@@ -109,7 +109,9 @@ export async function templateApply(name: string, flags: TemplateApplyFlags = {}
     if (interactive) {
       for (const probe of template.data.health) {
         if (probe.url === undefined || urls[probe.name] !== undefined) continue;
-        const answer = (await (options.prompt ?? inquirerPrompt)(`URL for ${probe.name} (${probe.ask})`, probe.url)).trim();
+        // No answer: the same as not asking (a script); the URL stays unconfirmed.
+        const answer = (await (options.prompt ?? terminalPrompt)(`URL for ${probe.name} (${probe.ask})`, probe.url))?.trim();
+        if (answer === undefined) break;
         if (answer !== '') urls[probe.name] = answer;
       }
     }
@@ -135,8 +137,8 @@ export async function templateApply(name: string, flags: TemplateApplyFlags = {}
       return 0;
     }
     if (flags.yes !== true) {
-      const answer = await (options.prompt ?? inquirerPrompt)('Type yes to write these files', '');
-      if (answer.trim().toLowerCase() !== 'yes') {
+      const ask = options.prompt ?? terminalPrompt;
+      if (!(await confirmTypedYes('Type yes to write these files', (message) => ask(message, '')))) {
         console.log('Nothing was written.');
         return 1;
       }

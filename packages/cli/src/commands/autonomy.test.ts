@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { AutonomyStore, type GameDayCommand, type VigylConfig } from '@vigylx/daemon';
 import { autonomyDecide, autonomySet, autonomyShow, gamedayAbort, gamedayPlan, gamedayRun } from './autonomy';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 let root: string;
 let lines: string[];
@@ -78,5 +79,26 @@ describe('vigyl gameday', () => {
     assert.deepEqual(commands.map((command) => command.bin + ' ' + command.args.join(' ')), ['docker kill web-1']);
     assert.equal(await gamedayAbort(options({}, { exec })), 0);
     assert.deepEqual(commands.map((command) => command.bin + ' ' + command.args.join(' ')), ['docker kill web-1', 'docker start web-1']);
+  });
+});
+
+describe('vigyl gameday with a closed stdin', () => {
+  it('no answer to a step stops the drill before it runs', async () => {
+    writeScenario('staging');
+    const commands: GameDayCommand[] = [];
+    const exec = async (command: GameDayCommand) => {
+      commands.push(command);
+      return { status: 'ran' as const, code: 0, stdout: '', stderr: '' };
+    };
+    setPromptTerminal(closedTerminal());
+    const error = console.error;
+    console.error = () => undefined;
+    try {
+      assert.equal(await gamedayRun('drill', options({}, { exec, platform: 'linux' })), 1);
+    } finally {
+      console.error = error;
+      setPromptTerminal();
+    }
+    assert.deepEqual(commands, []);
   });
 });

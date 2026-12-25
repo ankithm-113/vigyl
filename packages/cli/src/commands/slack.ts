@@ -17,7 +17,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { askText, askYesNo } from '../prompt';
 import {
   ConfigError,
   SlackConfigSchema,
@@ -243,30 +243,18 @@ function slackBlockOf(config: Record<string, unknown>): Record<string, unknown> 
 
 // ---- prompts ---------------------------------------------------------------
 
+/** Each resolves undefined when there was no answer (no terminal, stdin closed, Ctrl-C). */
 export interface SlackPrompts {
   /** Hidden input, for tokens. */
-  secret(message: string): Promise<string>;
-  input(message: string): Promise<string>;
-  confirm(message: string, defaultValue: boolean): Promise<boolean>;
+  secret(message: string): Promise<string | undefined>;
+  input(message: string): Promise<string | undefined>;
+  confirm(message: string, defaultValue: boolean): Promise<boolean | undefined>;
 }
 
-const inquirerPrompts: SlackPrompts = {
-  async secret(message) {
-    const { value } = await inquirer.prompt<{ value: string }>([
-      { type: 'password', mask: '*', name: 'value', message },
-    ]);
-    return value;
-  },
-  async input(message) {
-    const { value } = await inquirer.prompt<{ value: string }>([{ type: 'input', name: 'value', message }]);
-    return value;
-  },
-  async confirm(message, defaultValue) {
-    const { value } = await inquirer.prompt<{ value: boolean }>([
-      { type: 'confirm', name: 'value', message, default: defaultValue },
-    ]);
-    return value;
-  },
+const terminalPrompts: SlackPrompts = {
+  secret: (message) => askText(message, { secret: true }),
+  input: (message) => askText(message),
+  confirm: (message, defaultValue) => askYesNo(message, defaultValue),
 };
 
 export interface SlackCommandOptions {
@@ -369,7 +357,9 @@ async function askToken(
   check: (token: string) => Promise<{ ok: boolean; error?: string }>,
 ): Promise<string | undefined> {
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-    const value = (await prompts.secret(label)).trim();
+    const answer = await prompts.secret(label);
+    if (answer === undefined) return undefined;
+    const value = answer.trim();
     if (!isShaped(value)) {
       console.log(chalk.red(`  ${shapeHelp}`));
     } else {
@@ -377,13 +367,14 @@ async function askToken(
       if (result.ok) return value;
       console.log(chalk.red(`  Slack said ${result.error ?? 'unknown_error'}${hint(result.error)}`));
     }
-    if (attempt === MAX_ATTEMPTS || !(await prompts.confirm('Try again?', true))) return undefined;
+    // No answer to "Try again?" is a no.
+    if (attempt === MAX_ATTEMPTS || (await prompts.confirm('Try again?', true)) !== true) return undefined;
   }
   return undefined;
 }
 
 export async function slackConnect(options: SlackCommandOptions = {}): Promise<number> {
-  const prompts = options.prompts ?? inquirerPrompts;
+  const prompts = options.prompts ?? terminalPrompts;
   const cwd = options.cwd ?? process.cwd();
   const configPath = options.configPath ?? resolveConfigPath();
   const envPath = path.join(cwd, '.env');
@@ -438,7 +429,9 @@ export async function slackConnect(options: SlackCommandOptions = {}): Promise<n
   console.log(chalk.gray('  the three-dot (More) button > Copy member ID. It starts with U.'));
   let allowedUsers: string[] | undefined;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS && allowedUsers === undefined; attempt++) {
-    const ids = splitIds(await prompts.input('Slack member ids allowed to command Vigyl (comma-separated, required):'));
+    const answer = await prompts.input('Slack member ids allowed to command Vigyl (comma-separated, required):');
+    if (answer === undefined) break;
+    const ids = splitIds(answer);
     const bad = ids.filter((id) => !isSlackUserId(id));
     if (ids.length === 0) console.log(chalk.red('  At least one is required: otherwise nobody can use it.'));
     else if (bad.length > 0) console.log(chalk.red(`  Not a member id: ${bad.join(', ')} (U… or W…, capital letters and digits).`));
@@ -455,7 +448,9 @@ export async function slackConnect(options: SlackCommandOptions = {}): Promise<n
   console.log(chalk.gray('  name > About (bottom of the panel); it starts with C, G or D. Blank: anywhere the bot is.'));
   let allowedChannels: string[] | undefined;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS && allowedChannels === undefined; attempt++) {
-    const ids = splitIds(await prompts.input('Channel ids (comma-separated, optional):'));
+    const answer = await prompts.input('Channel ids (comma-separated, optional):');
+    if (answer === undefined) break;
+    const ids = splitIds(answer);
     const bad = ids.filter((id) => !isSlackChannelId(id));
     if (bad.length > 0) console.log(chalk.red(`  Not a channel id: ${bad.join(', ')}.`));
     else allowedChannels = ids;
@@ -510,7 +505,7 @@ export async function slackConnect(options: SlackCommandOptions = {}): Promise<n
 export async function slackDisconnect(
   options: SlackCommandOptions & { removeTokens?: boolean } = {},
 ): Promise<number> {
-  const prompts = options.prompts ?? inquirerPrompts;
+  const prompts = options.prompts ?? terminalPrompts;
   const cwd = options.cwd ?? process.cwd();
   const configPath = options.configPath ?? resolveConfigPath();
   const envPath = path.join(cwd, '.env');
@@ -531,6 +526,12 @@ export async function slackDisconnect(
   const remove =
     options.removeTokens === true ||
     (await prompts.confirm(`Also remove ${ENV_BOT} and ${ENV_APP} from ${envPath}?`, false));
+  if (remove === undefined) {
+    // No answer is a no: Slack is off, the tokens stay.
+    console.error(chalk.yellow(`Not confirmed: the Slack tokens stay in ${envPath} (Slack itself is disabled; use --remove-tokens in scripts).`));
+    console.log('Restart the daemon to apply: vigyl stop && vigyl start');
+    return 1;
+  }
   if (remove) {
     const removed = removeEnvKeys(envPath, [ENV_BOT, ENV_APP]);
     console.log(removed > 0 ? `Removed ${removed} token line(s) from ${envPath}.` : chalk.gray('No Slack token lines in .env.'));

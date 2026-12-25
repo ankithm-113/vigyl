@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import type { VigylConfig } from '@vigylx/daemon';
 import { gatewayClientSnippet, mcpAdd, mcpGateway } from './mcp-hub';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 let dir: string;
 let file: string;
@@ -54,5 +55,21 @@ describe('vigyl mcp gateway / add (part 3)', () => {
     assert.equal(await mcpAdd('com.acme/tools', { configPath: file, loadConfig, fetch: answer('active'), yes: true }), 1, 'a name already taken');
     assert.equal(await mcpAdd('com.acme/tools', { configPath: file, loadConfig, fetch: answer('deleted'), yes: true, name: 'other' }), 1);
     assert.equal((read()['mcp_servers'] as unknown[]).length, 1);
+  });
+
+  it('with a closed stdin and no --yes, adds nothing', async () => {
+    const answer = async () =>
+      new Response(JSON.stringify({
+        server: { name: 'com.acme/tools', description: 'Acme', version: '2.0.0', remotes: [{ type: 'streamable-http', url: 'https://mcp.acme.example/mcp' }] },
+        _meta: { 'io.modelcontextprotocol.registry/official': { status: 'active' } },
+      }), { status: 200 });
+    const loadConfig = () => ({ workspace_root: dir, mcp_servers: [] }) as unknown as VigylConfig;
+    setPromptTerminal(closedTerminal());
+    try {
+      assert.equal(await mcpAdd('com.acme/tools', { configPath: file, loadConfig, fetch: answer }), 1);
+    } finally {
+      setPromptTerminal();
+    }
+    assert.deepEqual(read()['mcp_servers'], []);
   });
 });

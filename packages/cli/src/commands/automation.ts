@@ -13,7 +13,7 @@
  */
 import * as path from 'node:path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { confirmYesNo } from '../prompt';
 import {
   ConfigError,
   Executor,
@@ -214,16 +214,11 @@ export function workflowValidate(target: string, options: AutomationCommandOptio
   return 0;
 }
 
-async function defaultConfirm(question: string): Promise<boolean> {
-  const answer = await inquirer.prompt<{ ok: boolean }>([{ type: 'confirm', name: 'ok', message: question, default: false }]);
-  return answer.ok;
-}
-
 export async function workflowRun(name: string, flags: { dryRun?: boolean }, options: AutomationCommandOptions = {}): Promise<number> {
   const config = withConfig(options.loadConfig);
   if (config === undefined) return 1;
   const interactive = options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
-  const confirm = options.confirm ?? (interactive ? defaultConfirm : undefined);
+  const confirm = options.confirm ?? (interactive ? confirmYesNo : undefined);
   const stateDir = path.join(config.workspace_root, '.vigyl');
   return withHub(config, options, async (hub) => {
     const context = riskContext(config, hub);

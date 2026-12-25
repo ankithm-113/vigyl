@@ -11,8 +11,8 @@
  * skips it. `abort` (from any terminal) stops the drill and reverts what it can.
  */
 import * as path from 'node:path';
-import * as readline from 'node:readline/promises';
 import chalk from 'chalk';
+import { askText, notConfirmed } from '../prompt';
 import {
   AUTONOMY_LEVELS,
   ACTION_TYPES,
@@ -48,7 +48,8 @@ export interface AutonomyCliOptions {
   loadConfig?: () => VigylConfig;
   write?: (text: string) => void;
   /** Tests: the answer to each game-day step's question. */
-  ask?: (question: string) => Promise<string>;
+  /** Ask a question; undefined means no answer (the drill stops). */
+  ask?: (question: string) => Promise<string | undefined>;
   exec?: (command: GameDayCommand) => Promise<GameDayExecResult>;
   now?: () => number;
   platform?: NodeJS.Platform;
@@ -161,13 +162,8 @@ export function gamedayPlan(name: string, options: AutonomyCliOptions = {}): num
   return 0;
 }
 
-async function terminalAsk(question: string): Promise<string> {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    return await rl.question(question);
-  } finally {
-    rl.close();
-  }
+function terminalAsk(question: string): Promise<string | undefined> {
+  return askText(question);
 }
 
 function defaultExec(config: VigylConfig): (command: GameDayCommand) => Promise<GameDayExecResult> {
@@ -200,8 +196,14 @@ export async function gamedayRun(name: string, options: AutonomyCliOptions = {})
       ...(options.now === undefined ? {} : { now: options.now }),
       approve: async (step: GameDayPlannedStep) => {
         // Destructive: a typed "yes <step number>", every time. Anything else stops the drill.
-        const answer = await ask('Step ' + (step.index + 1) + ': ' + step.description + '. Type "yes ' + (step.index + 1) + '" to run it, anything else to stop: ');
-        const yes = answer.trim().toLowerCase() === 'yes ' + (step.index + 1);
+        let answer: string | undefined;
+        try {
+          answer = await ask('Step ' + (step.index + 1) + ': ' + step.description + '. Type "yes ' + (step.index + 1) + '" to run it, anything else to stop: ');
+        } catch {
+          answer = undefined;
+        }
+        if (answer === undefined) notConfirmed();
+        const yes = answer !== undefined && answer.trim().toLowerCase() === 'yes ' + (step.index + 1);
         audit(dir, { type: 'gameday', actor: ACTOR, target: name, outcome: yes ? 'success' : 'denied', detail: { step: 'approval', index: step.index + 1, description: step.description } });
         return yes;
       },

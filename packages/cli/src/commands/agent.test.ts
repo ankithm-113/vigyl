@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import { VigylConfigSchema, agentFilePath, type AgentStep, type LlmProvider, type McpTool } from '@vigylx/daemon';
 import { agentCreate, agentList, agentRemove, agentRun, agentShow, agentValidate, type AgentHub } from './agent';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 let workspace: string;
 
@@ -174,6 +175,24 @@ describe('vigyl agent run', () => {
     assert.equal(code, 1);
     assert.deepEqual(called, []);
     assert.match(read(), /no terminal to ask/);
+  });
+
+  it('a terminal whose stdin closes at the question runs nothing', async (t) => {
+    const read = output(t);
+    writeAgent('triage', ['create_issue']);
+    const called: string[] = [];
+    setPromptTerminal(closedTerminal());
+    try {
+      const code = await agentRun('triage', 'open an issue', {
+        loadConfig, hub: fakeHub(called), billing: billing().billing, isTTY: true,
+        llm: fakeLlm([step({ toolName: 'create_issue' }), step({ action: 'answer', answer: 'Opened.' })]),
+      });
+      assert.equal(code, 1);
+    } finally {
+      setPromptTerminal();
+    }
+    assert.deepEqual(called, []);
+    assert.match(read(), /Not confirmed: nothing changed/);
   });
 
   it('stops at the free tier before the model is called', async (t) => {

@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import { VigylConfigSchema, readSchedules, workflowsDir, type McpTool } from '@vigylx/daemon';
 import { scheduleAdd, scheduleDelete, workflowRun, workflowValidate, type AutomationHub } from './automation';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 const NL = String.fromCharCode(10);
 let workspace: string;
@@ -85,6 +86,15 @@ describe('vigyl workflow', () => {
     const called: string[] = [];
     assert.equal(await workflowRun('restart', {}, { loadConfig, hub: fakeHub(called), confirm: async () => false }), 1);
     assert.deepEqual(called, ['ssl_check']);
+    // A terminal whose stdin closes at the question: the write step does not run.
+    const closed: string[] = [];
+    setPromptTerminal(closedTerminal());
+    try {
+      assert.equal(await workflowRun('restart', {}, { loadConfig, hub: fakeHub(closed), isTTY: true }), 1);
+    } finally {
+      setPromptTerminal();
+    }
+    assert.deepEqual(closed, ['ssl_check']);
     const again: string[] = [];
     assert.equal(await workflowRun('restart', {}, { loadConfig, hub: fakeHub(again), confirm: async () => true }), 0);
     assert.deepEqual(again, ['ssl_check', 'k8s_restart']);

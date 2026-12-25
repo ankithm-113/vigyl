@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import { VigylConfigSchema, catalogPath, runbooksDir, type McpTool } from '@vigylx/daemon';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 import {
   catalogGraph,
   catalogImpact,
@@ -156,6 +157,17 @@ describe('vigyl runbook', () => {
     const noTerminal = await runbookRun('pg-pool', {}, { loadConfig, hub: fakeHub(called), billing: billing().billing, runShell, isTTY: false });
     assert.equal(noTerminal, 1);
     assert.deepEqual(called, ['pg_query', 'pg_query']);
+    assert.deepEqual(shell, []);
+
+    // A terminal whose stdin closes at the question: no answer is a no; nothing more runs.
+    setPromptTerminal(closedTerminal());
+    try {
+      const closed = await runbookRun('pg-pool', {}, { loadConfig, hub: fakeHub(called), billing: billing().billing, runShell, isTTY: true });
+      assert.equal(closed, 1);
+    } finally {
+      setPromptTerminal();
+    }
+    assert.deepEqual(called, ['pg_query', 'pg_query', 'pg_query']);
     assert.deepEqual(shell, []);
   });
 

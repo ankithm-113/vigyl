@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import { DelegationStore, VigylConfigSchema, type A2aTransport } from '@vigylx/daemon';
 import { a2aCall, a2aCard, delegationsCancel, delegationsList } from './a2a';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 import { skillsExport, skillsImport } from './skills';
 
 const NL = String.fromCharCode(10);
@@ -66,6 +67,15 @@ describe('vigyl a2a call', () => {
     const declined = peer();
     assert.equal(await a2aCall('https://peer.example.com', 'triage', {}, { loadConfig: loadConfig(), confirm: async () => false, transport: declined.transport }), 1);
     assert.equal(declined.posts, 0);
+    // A terminal whose stdin closes at the question sends nothing.
+    const closed = peer();
+    setPromptTerminal(closedTerminal());
+    try {
+      assert.equal(await a2aCall('https://peer.example.com', 'triage', {}, { loadConfig: loadConfig(), isTTY: true, transport: closed.transport }), 1);
+    } finally {
+      setPromptTerminal();
+    }
+    assert.equal(closed.posts, 0);
     const accepted = peer();
     assert.equal(await a2aCall('https://peer.example.com', 'triage', { timeLimit: '5' }, { loadConfig: loadConfig(), confirm: async () => true, transport: accepted.transport }), 0);
     assert.equal(accepted.posts, 1);

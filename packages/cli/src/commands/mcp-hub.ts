@@ -12,7 +12,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { confirmTypedYes } from '../prompt';
 import {
   ConfigError,
   DEFAULT_MCP_GATEWAY_PORT,
@@ -46,7 +46,7 @@ export interface McpHubCommandOptions {
   loadConfig?: () => VigylConfig;
   fetch?: FetchLike;
   npm?: NpmRunner;
-  prompt?: (message: string) => Promise<string>;
+  prompt?: (message: string) => Promise<string | undefined>;
   yes?: boolean;
   /** Opens or prints the sign-in URL (tests capture it). */
   open?: (url: string) => void;
@@ -76,8 +76,7 @@ function writeConfig(file: string, raw: Record<string, unknown>): void {
 
 async function confirmed(options: McpHubCommandOptions, question: string): Promise<boolean> {
   if (options.yes === true) return true;
-  const ask = options.prompt ?? (async (message: string) => (await inquirer.prompt<{ value: string }>([{ type: 'input', name: 'value', message }])).value);
-  return (await ask(question)).trim().toLowerCase() === 'yes';
+  return confirmTypedYes(question, options.prompt);
 }
 
 // ---- login / logout ----------------------------------------------------------

@@ -8,7 +8,7 @@
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import inquirer from 'inquirer';
+import { askText, askYesNo, confirmYesNo } from './prompt';
 import chalk from 'chalk';
 import ora from 'ora';
 import {
@@ -45,28 +45,23 @@ async function promptUntilValid(
   check: (value: string) => Promise<CheckResult>,
 ): Promise<{ value: string; result: CheckResult } | undefined> {
   for (;;) {
-    const answers = await inquirer.prompt<Record<string, string>>([
-      {
-        type: 'password',
-        mask: '*',
-        name: question.name,
-        message: question.message,
-        validate: (value: string) => {
-          const trimmed = value.trim();
-          if (trimmed === '') return 'Required.';
-          return question.validateShape?.(trimmed) ?? true;
-        },
+    const answer = await askText(question.message, {
+      secret: true,
+      validate: (value: string) => {
+        const trimmed = value.trim();
+        if (trimmed === '') return 'Required.';
+        return question.validateShape?.(trimmed) ?? true;
       },
-    ]);
+    });
+    // No answer (stdin closed, Ctrl-C): give up, nothing is written.
+    if (answer === undefined) return undefined;
 
-    const value = (answers[question.name] ?? '').trim();
+    const value = answer.trim();
     const result = await withSpinner('Checking...', () => check(value));
     if (result.ok) return { value, result };
 
-    const { retry } = await inquirer.prompt<{ retry: boolean }>([
-      { type: 'confirm', name: 'retry', message: 'Try a different value?', default: true },
-    ]);
-    if (!retry) return undefined;
+    // No answer is a no (the default yes is not used).
+    if ((await askYesNo('Try a different value?', true)) !== true) return undefined;
   }
 }
 
@@ -172,20 +167,17 @@ export async function runHeadless(cwd: string = process.cwd()): Promise<WizardRe
 
 export async function runWizard(cwd: string = process.cwd()): Promise<WizardResult | undefined> {
   // ---- workspace -----------------------------------------------------------
-  const { workspaceRoot } = await inquirer.prompt<{ workspaceRoot: string }>([
-    {
-      type: 'input',
-      name: 'workspaceRoot',
-      message: 'Project directory Vigyl may control:',
-      default: cwd,
-      validate: (value: string) => {
-        const resolved = path.resolve(value.trim());
-        if (!fs.existsSync(resolved)) return `No such directory: ${resolved}`;
-        if (!fs.statSync(resolved).isDirectory()) return `Not a directory: ${resolved}`;
-        return true;
-      },
+  // Every question below: no answer cancels the wizard (its default is not used) and nothing is written.
+  const workspaceRoot = await askText('Project directory Vigyl may control:', {
+    default: cwd,
+    validate: (value: string) => {
+      const resolved = path.resolve(value.trim());
+      if (!fs.existsSync(resolved)) return `No such directory: ${resolved}`;
+      if (!fs.statSync(resolved).isDirectory()) return `Not a directory: ${resolved}`;
+      return true;
     },
-  ]);
+  });
+  if (workspaceRoot === undefined) return undefined;
   const resolvedWorkspace = fs.realpathSync.native(path.resolve(workspaceRoot.trim()));
   console.log(chalk.gray(`  Vigyl will be confined to ${resolvedWorkspace}\n`));
 
@@ -209,15 +201,7 @@ export async function runWizard(cwd: string = process.cwd()): Promise<WizardResu
     checkCommandParsing(llm, resolvedWorkspace),
   );
   if (!parseCheck.ok) {
-    const { proceed } = await inquirer.prompt<{ proceed: boolean }>([
-      {
-        type: 'confirm',
-        name: 'proceed',
-        message: 'Command parsing failed. Save the config anyway?',
-        default: false,
-      },
-    ]);
-    if (!proceed) return undefined;
+    if (!(await confirmYesNo('Command parsing failed. Save the config anyway?'))) return undefined;
   }
 
   // ---- Telegram (optional) -------------------------------------------------
@@ -252,14 +236,8 @@ export async function runWizard(cwd: string = process.cwd()): Promise<WizardResu
  * user gave up on a token that would not check.
  */
 async function askTelegram(): Promise<{ botToken: string; allowedChatIds: number[]; botUsername: string } | undefined> {
-  const { wantTelegram } = await inquirer.prompt<{ wantTelegram: boolean }>([
-    {
-      type: 'confirm',
-      name: 'wantTelegram',
-      message: 'Set up a Telegram bot too? (optional: the app, dashboard, Slack and API work without it)',
-      default: false,
-    },
-  ]);
+  const wantTelegram = await askYesNo('Set up a Telegram bot too? (optional: the app, dashboard, Slack and API work without it)', false);
+  if (wantTelegram === undefined) return undefined;
   if (!wantTelegram) {
     console.log(chalk.gray('  Telegram: off. Pair the app with: vigyl device add (and set ws.enabled).'));
     return { botToken: '', allowedChatIds: [], botUsername: '' };
@@ -296,17 +274,13 @@ async function askTelegram(): Promise<{ botToken: string; allowedChatIds: number
 
   let allowedChatIds: number[] = captured.chatId === undefined ? [] : [captured.chatId];
   if (captured.chatId === undefined) {
-    const { manual } = await inquirer.prompt<{ manual: string }>([
-      {
-        type: 'input',
-        name: 'manual',
-        message: 'Enter your chat ID manually (or leave blank to add it later):',
-        validate: (value: string) =>
-          value.trim() === '' || Number.isInteger(Number(value.trim()))
-            ? true
-            : 'A chat ID is a whole number.',
-      },
-    ]);
+    const manual = await askText('Enter your chat ID manually (or leave blank to add it later):', {
+      validate: (value: string) =>
+        value.trim() === '' || Number.isInteger(Number(value.trim()))
+          ? true
+          : 'A chat ID is a whole number.',
+    });
+    if (manual === undefined) return undefined;
     if (manual.trim() !== '') allowedChatIds = [Number(manual.trim())];
   }
 

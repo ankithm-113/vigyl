@@ -11,9 +11,9 @@
  * enrolment, because the person has to put it in their authenticator.
  */
 import chalk from 'chalk';
+import { confirmTypedYes } from '../prompt';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as readline from 'node:readline';
 import {
   PASSPORT_AUTONOMY_LEVELS as AUTONOMY_LEVELS,
   AgentKeyStore,
@@ -308,14 +308,7 @@ export function nhiList(flags: { json?: boolean }, options: IdentityCommandOptio
 }
 
 function askOnTerminal(question: string): Promise<boolean> {
-  if (!process.stdin.isTTY) return Promise.resolve(false);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => {
-    rl.question(question, (answer) => {
-      rl.close();
-      resolve(answer.trim().toLowerCase() === 'yes');
-    });
-  });
+  return confirmTypedYes(question);
 }
 
 /**

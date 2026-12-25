@@ -24,7 +24,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { confirmTypedYes } from '../prompt';
 import {
   BillingManager,
   ConfigError,
@@ -68,7 +68,8 @@ export interface PluginCommandOptions {
   loadConfig?: () => VigylConfig;
   npm?: NpmRunner;
   /** Asks a question and returns the typed answer. */
-  prompt?: (message: string) => Promise<string>;
+  /** Ask a question; undefined means no answer (treated as no). */
+  prompt?: (message: string) => Promise<string | undefined>;
   /** Skip the typed confirmation (for scripts). */
   yes?: boolean;
   /** Where missing variables are looked for; defaults to process.env. */
@@ -112,11 +113,6 @@ export function bundledRegistryPath(): string {
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? (candidates[0] as string);
 }
 
-async function inquirerPrompt(message: string): Promise<string> {
-  const { value } = await inquirer.prompt<{ value: string }>([{ type: 'input', name: 'value', message }]);
-  return value;
-}
-
 function fail(err: unknown): number {
   const message = err instanceof PluginError || err instanceof ConfigError || err instanceof Error ? err.message : String(err);
   console.error(chalk.red('✗ ' + message));
@@ -158,8 +154,7 @@ function writeConfig(file: string, raw: Record<string, unknown>): void {
 
 async function confirmed(options: PluginCommandOptions, question: string): Promise<boolean> {
   if (options.yes === true) return true;
-  const answer = await (options.prompt ?? inquirerPrompt)(question);
-  return answer.trim().toLowerCase() === 'yes';
+  return confirmTypedYes(question, options.prompt);
 }
 
 function describeEntry(entry: PluginEntry): string[] {
