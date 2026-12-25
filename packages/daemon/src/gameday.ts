@@ -290,7 +290,11 @@ export function fillDisk(dir: string, percent: number, deps: Pick<GameDayDeps, '
   }
 }
 
-/** Runs the steps in order; each one asks first. An abort (file or a no) stops before the next step. */
+/**
+ * Runs the steps in order; each one asks first. The file is the record: an abort from another
+ * terminal is seen before each step and after each one, and then everything done so far is
+ * reverted (abortGameDay), including the step that was running when the abort came.
+ */
 export async function runGameDay(plan: Extract<PlanResult, { ok: true }>, deps: GameDayDeps): Promise<GameDayRun> {
   const now = deps.now ?? Date.now;
   const existing = loadRun(deps.stateDir);
@@ -310,49 +314,57 @@ export async function runGameDay(plan: Extract<PlanResult, { ok: true }>, deps: 
     steps: [],
   };
   saveRun(deps.stateDir, run);
+  const aborted = (): boolean => fs.existsSync(abortFile(deps.stateDir));
+  const revertAll = async (): Promise<GameDayRun> => (await abortGameDay({ stateDir: deps.stateDir, exec: deps.exec, now })) ?? { ...run, status: 'aborted' };
+  const record = (step: StepRecord): GameDayRun => {
+    const current = loadRun(deps.stateDir) ?? run;
+    current.steps.push(step);
+    saveRun(deps.stateDir, current);
+    return current;
+  };
+  const finish = (status: GameDayRun['status']): GameDayRun => {
+    const current = loadRun(deps.stateDir) ?? run;
+    current.status = status;
+    current.endedAt = new Date(now()).toISOString();
+    saveRun(deps.stateDir, current);
+    return current;
+  };
   for (const step of plan.steps) {
-    if (fs.existsSync(abortFile(deps.stateDir)) || loadRun(deps.stateDir)?.status === 'aborted') {
-      return loadRun(deps.stateDir) ?? { ...run, status: 'aborted' };
-    }
+    if (aborted()) return revertAll();
     const startedAt = new Date(now()).toISOString();
     const yes = await deps.approve(step);
-    if (!yes) {
-      run.steps.push({ index: step.index, description: step.description, status: 'declined', startedAt });
-      run.status = 'stopped';
-      run.endedAt = new Date(now()).toISOString();
-      saveRun(deps.stateDir, run);
-      return run;
-    }
     // A person may have aborted while the question was open.
-    if (fs.existsSync(abortFile(deps.stateDir))) return loadRun(deps.stateDir) ?? { ...run, status: 'aborted' };
+    if (aborted()) return revertAll();
+    if (!yes) {
+      record({ index: step.index, description: step.description, status: 'declined', startedAt });
+      return finish('stopped');
+    }
+    let result: StepRecord;
     if (step.step.kind === 'fill_disk') {
       const filled = fillDisk(step.step.dir, step.step.percent, deps);
-      if ('reason' in filled) run.steps.push({ index: step.index, description: step.description, status: 'failed', startedAt, detail: filled.reason });
-      else run.steps.push({ index: step.index, description: step.description, status: 'done', startedAt, detail: filled.bytes + ' bytes in ' + filled.file, revert: { kind: 'delete_file', file: filled.file, note: 'delete ' + filled.file } });
+      result = 'reason' in filled
+        ? { index: step.index, description: step.description, status: 'failed', startedAt, detail: filled.reason }
+        : { index: step.index, description: step.description, status: 'done', startedAt, detail: filled.bytes + ' bytes in ' + filled.file, revert: { kind: 'delete_file', file: filled.file, note: 'delete ' + filled.file } };
     } else if (step.command !== undefined) {
-      const result = await deps.exec(step.command);
-      const ok = result.status === 'ran' && result.code === 0;
-      run.steps.push({
+      const ran = await deps.exec(step.command);
+      const ok = ran.status === 'ran' && ran.code === 0;
+      result = {
         index: step.index,
         description: step.description,
         status: ok ? 'done' : 'failed',
         startedAt,
-        detail: describeExec(result, step.command.bin),
-        ...(ok && step.revert !== undefined ? { revert: { kind: 'command' as const, command: step.revert, note: step.revertNote } } : {}),
-      });
+        detail: describeExec(ran, step.command.bin),
+        // A failed step may still have changed something: its undo is kept either way.
+        ...(step.revert !== undefined ? { revert: { kind: 'command' as const, command: step.revert, note: step.revertNote } } : {}),
+      };
+    } else {
+      result = { index: step.index, description: step.description, status: 'skipped', startedAt };
     }
-    saveRun(deps.stateDir, run);
-    if (run.steps[run.steps.length - 1]?.status === 'failed') {
-      run.status = 'stopped';
-      run.endedAt = new Date(now()).toISOString();
-      saveRun(deps.stateDir, run);
-      return run;
-    }
+    record(result);
+    if (aborted()) return revertAll();
+    if (result.status === 'failed') return finish('stopped');
   }
-  run.status = 'finished';
-  run.endedAt = new Date(now()).toISOString();
-  saveRun(deps.stateDir, run);
-  return run;
+  return finish('finished');
 }
 
 /**
