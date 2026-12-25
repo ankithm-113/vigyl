@@ -2490,6 +2490,26 @@ function applyLlmAppsEnv(merged: Record<string, unknown>): void {
   }
   const value = isEnvName(envName) ? process.env[envName] : undefined;
   apps['key_value'] = value !== undefined ? value.trim() : '';
+  // Feature 184 follow-up: the providers' Admin keys, from .env only.
+  if (isRecord(apps['usage_apis'])) {
+    const apis = { ...apps['usage_apis'] };
+    for (const [provider, fallback] of [['openai', 'OPENAI_ADMIN_KEY'], ['anthropic', 'ANTHROPIC_ADMIN_KEY']] as const) {
+      if (!isRecord(apis[provider])) continue;
+      const block = { ...apis[provider] };
+      if ('admin_key_value' in block) {
+        throw new ConfigError('llm_apps.usage_apis.' + provider + '.admin_key_value must not be in ' + CONFIG_FILENAME + '. Put the Admin key in .env and name its variable in admin_key_env.');
+      }
+      const adminEnv = typeof block['admin_key_env'] === 'string' ? block['admin_key_env'] : fallback;
+      // Never the model key Vigyl itself uses, a chat token, or the key apps send to the receiver.
+      if (FOREIGN_SECRET_ENVS.includes(adminEnv) || adminEnv === envName) {
+        throw new ConfigError('llm_apps.usage_apis.' + provider + '.admin_key_env must not be ' + adminEnv + ': that variable holds another secret. Use a separate Admin key variable.');
+      }
+      const adminValue = isEnvName(adminEnv) ? process.env[adminEnv] : undefined;
+      block['admin_key_value'] = adminValue !== undefined ? adminValue.trim() : '';
+      apis[provider] = block;
+    }
+    apps['usage_apis'] = apis;
+  }
   merged['llm_apps'] = apps;
 }
 

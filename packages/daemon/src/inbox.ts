@@ -31,7 +31,7 @@ export type InboxRisk = 'read' | 'write' | 'destructive';
 /** One pending approval as a store holds it, plus where it came from. */
 export interface InboxApprovalInput {
   id: string;
-  /** commands, tools, workflows, runbooks, grants, schedules, handovers, suggestions, gui, ... */
+  /** commands, tools, ci_heal, workflows, runbooks, grants, schedules, handovers, suggestions, gui, ... */
   store: string;
   what: string;
   reasons: readonly string[];

@@ -68,11 +68,13 @@ const LOCAL: readonly Provider[] = ['ollama', 'lmstudio'];
 
 export type PriceSource = 'config' | 'estimate' | 'local' | 'unknown';
 
-export function priceFor(provider: Provider, model: string, overrides: Record<string, number> = {}):
+export function priceFor(provider: Provider, model: string, overrides: Record<string, number> = {}, local = false):
     { usdPerMillion: number; source: PriceSource } {
   const own = overrides[model];
   if (typeof own === 'number' && Number.isFinite(own) && own >= 0) return { usdPerMillion: own, source: 'config' };
-  if (LOCAL.includes(provider)) return { usdPerMillion: 0, source: 'local' };
+  // A local provider, or a call the provider says stayed on this machine (an
+  // openai_compatible server on a loopback URL, which has no URL in the ledger).
+  if (local || LOCAL.includes(provider)) return { usdPerMillion: 0, source: 'local' };
   const name = model.toLowerCase();
   let best: readonly [string, number] | undefined;
   for (const entry of DEFAULT_PRICES_PER_MILLION) {
@@ -137,9 +139,9 @@ export class LlmSpendLedger {
   }
 
   /** Count one call. Returns the estimated cost in USD. */
-  record(agent: string, provider: Provider, model: string, tokens: number, cache: CacheTokens = {}): number {
+  record(agent: string, provider: Provider, model: string, tokens: number, cache: CacheTokens = {}, local = false): number {
     const state = this.load();
-    const price = priceFor(provider, model, this.options.budget?.prices);
+    const price = priceFor(provider, model, this.options.budget?.prices, local);
     const count = Number.isFinite(tokens) && tokens > 0 ? Math.trunc(tokens) : 0;
     const usd = (count / 1_000_000) * price.usdPerMillion;
     const entry = state.agents[agent] ?? { usd: 0, tokens: 0, calls: 0 };
@@ -287,6 +289,9 @@ export function budgetedProvider(inner: LlmProvider, agent: string): LlmProvider
     get model() {
       return inner.model;
     },
+    get local() {
+      return inner.local;
+    },
     async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
       const current = wiring;
       if (current === undefined) return inner.structured(req);
@@ -299,11 +304,11 @@ export function budgetedProvider(inner: LlmProvider, agent: string): LlmProvider
         if (!reachable) throw refusal(ledger, req.what, ' and the local model (llm.budget.local) did not answer');
         fallback ??= current.fallback();
         const result = await fallback.structured(req);
-        ledger.record(agent, fallback.name, fallback.model, result.totalTokens, { read: result.cacheReadTokens, write: result.cacheWriteTokens });
+        ledger.record(agent, fallback.name, fallback.model, result.totalTokens, { read: result.cacheReadTokens, write: result.cacheWriteTokens }, fallback.local === true);
         return result;
       }
       const result = await inner.structured(req);
-      ledger.record(agent, inner.name, inner.model, result.totalTokens, { read: result.cacheReadTokens, write: result.cacheWriteTokens });
+      ledger.record(agent, inner.name, inner.model, result.totalTokens, { read: result.cacheReadTokens, write: result.cacheWriteTokens }, inner.local === true);
       return result;
     },
   };

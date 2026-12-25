@@ -6,7 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { loadOrCreateRelayKey, mintClientCredential, type RelayKey } from '@vigylx/daemon';
 import { issueServerCredential } from '@vigylx/billing-server/dist/relay';
-import { RelayServer, type RelayServerOptions } from './server';
+import { FRAME_TOO_LARGE_REASON, RelayServer, WRAP_OVERHEAD_BYTES, type RelayServerOptions } from './server';
 import { optionsFromEnv } from './index';
 import { closed, dial, nextMessage, opened, signingKey, waitFor } from './test-helpers';
 
@@ -156,6 +156,46 @@ test('frames over the size cap and binary frames close the phone', async t => {
   const doneBinary = closed(second);
   second.send(Buffer.from([1, 2, 3]));
   assert.equal((await doneBinary).code, 1003);
+});
+
+test('a frame that fits after wrapping reaches the daemon; one that would not closes only that phone', async t => {
+  const cap = 8192;
+  const r = await relay(t, { maxFrameBytes: cap });
+  const key = roomKey();
+  const id = room();
+  const daemon = await daemonIn(r.url, id, key);
+  const credential = mintClientCredential(key, id, 'phone_one').credential;
+  const phone = opened(await dial(r.url, { headers: { Authorization: 'Bearer ' + credential } }));
+  assert.equal(JSON.parse(await nextMessage(daemon)).t, 'open');
+
+  // Carried: the largest frame the relay accepts, wrapped, is still under the cap the daemon holds to.
+  const fits = 'y'.repeat(cap - WRAP_OVERHEAD_BYTES);
+  phone.send(fits);
+  const wrapped = await nextMessage(daemon);
+  assert.equal(JSON.parse(wrapped).d, fits);
+  assert.ok(Buffer.byteLength(wrapped) <= cap, 'the wrapped frame fits the daemon socket');
+
+  // Refused: under the socket cap, but too big once wrapped. The phone hears why; the daemon stays.
+  const done = closed(phone);
+  phone.send('z'.repeat(cap - 100));
+  const close = await done;
+  assert.equal(close.code, 1009);
+  assert.equal(close.reason, FRAME_TOO_LARGE_REASON);
+  assert.ok(r.logs.some((line) => line.includes('frame_too_large')));
+  assert.equal(daemon.readyState, 1, 'the room is still open');
+  const second = opened(await dial(r.url, { headers: { Authorization: 'Bearer ' + credential } }));
+  for (;;) {
+    const frame = JSON.parse(await nextMessage(daemon)) as { t: string; d?: string };
+    if (frame.t === 'open') break;
+  }
+  second.send('after');
+  for (;;) {
+    const frame = JSON.parse(await nextMessage(daemon)) as { t: string; d?: string };
+    if (frame.t === 'msg') {
+      assert.equal(frame.d, 'after');
+      break;
+    }
+  }
 });
 
 test('idle phones are closed; a dead daemon is dropped with its phones', async t => {

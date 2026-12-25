@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MAX_IMAGE_BYTES, attachmentFromPick, checkAttachment } from './imageAttach';
+import { MAX_IMAGE_BYTES, RELAY_IMAGE_REFUSAL, RELAY_MAX_IMAGE_BYTES, attachmentFromPick, checkAttachment } from './imageAttach';
 
 // Part 3 feature 164: the phone refuses what the daemon would refuse anyway.
 
@@ -29,4 +29,15 @@ test('a picked image: the type comes from its bytes, the limits are the same', (
   const big = attachmentFromPick({ mime: 'image/png', base64: PNG, size: MAX_IMAGE_BYTES + 1 });
   assert.equal(big.ok, false);
   assert.equal(big.ok ? '' : big.reason, 'The image is over 5 MB.');
+});
+
+test('through the relay: up to 128 KB passes, a bigger image is refused with the relay reason', () => {
+  const small = 'iVBORw0KGgo' + 'A'.repeat(Math.ceil(RELAY_MAX_IMAGE_BYTES / 3) * 4 - 12);
+  const big = 'iVBORw0KGgo' + 'A'.repeat(Math.ceil(RELAY_MAX_IMAGE_BYTES / 3) * 4);
+  assert.equal(checkAttachment('image/png', small, true).ok, true);
+  const refused = checkAttachment('image/png', big, true);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.ok ? '' : refused.reason, RELAY_IMAGE_REFUSAL);
+  // Directly connected, the same image is fine.
+  assert.equal(checkAttachment('image/png', big).ok, true);
 });

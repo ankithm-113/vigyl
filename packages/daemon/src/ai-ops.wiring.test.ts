@@ -119,7 +119,7 @@ describe('inference_restart during an incident (feature 186)', () => {
 });
 
 describe('llm_apps key (feature 184)', () => {
-  const VARS = ['VIGYL_CONFIG', 'VIGYL_WORKSPACE', 'TELEGRAM_BOT_TOKEN', 'VIGYL_ALLOWED_CHAT_IDS', 'OPENAI_API_KEY', 'VIGYL_PROVIDER', 'VIGYL_MODEL', 'VIGYL_LLM_APPS_KEY', 'AIOPS_TEST_APPS_KEY'];
+  const VARS = ['VIGYL_CONFIG', 'VIGYL_WORKSPACE', 'TELEGRAM_BOT_TOKEN', 'VIGYL_ALLOWED_CHAT_IDS', 'OPENAI_API_KEY', 'VIGYL_PROVIDER', 'VIGYL_MODEL', 'VIGYL_LLM_APPS_KEY', 'AIOPS_TEST_APPS_KEY', 'AIOPS_TEST_ADMIN_KEY', 'OPENAI_ADMIN_KEY', 'ANTHROPIC_ADMIN_KEY'];
   let saved: Record<string, string | undefined> = {};
   let file = '';
 
@@ -156,5 +156,28 @@ describe('llm_apps key (feature 184)', () => {
   it('refuses another service secret as the key variable', () => {
     write({ enabled: true, key_env: 'OPENAI_API_KEY' });
     assert.throws(() => loadConfig(file), /must not be OPENAI_API_KEY/);
+  });
+
+  it('the cost APIs are off by default, and their Admin keys come from .env only', () => {
+    write({ enabled: true });
+    const off = loadConfig(file).llm_apps?.usage_apis;
+    assert.equal(off?.openai.enabled, false);
+    assert.equal(off?.anthropic.enabled, false);
+    resetConfig();
+
+    write({ enabled: true, usage_apis: { anthropic: { enabled: true, admin_key_env: 'AIOPS_TEST_ADMIN_KEY' } } });
+    process.env['AIOPS_TEST_ADMIN_KEY'] = 'test-admin-value';
+    assert.equal(loadConfig(file).llm_apps?.usage_apis.anthropic.admin_key_value, 'test-admin-value');
+    resetConfig();
+
+    write({ enabled: true, usage_apis: { openai: { enabled: true, admin_key_value: 'in-the-file' } } });
+    assert.throws(() => loadConfig(file), /usage_apis.openai.admin_key_value must not be in/);
+    resetConfig();
+    // Not the model key Vigyl uses, nor the key apps send to the receiver.
+    write({ enabled: true, usage_apis: { openai: { enabled: true, admin_key_env: 'OPENAI_API_KEY' } } });
+    assert.throws(() => loadConfig(file), /admin_key_env must not be OPENAI_API_KEY/);
+    resetConfig();
+    write({ enabled: true, key_env: 'AIOPS_TEST_APPS_KEY', usage_apis: { anthropic: { enabled: true, admin_key_env: 'AIOPS_TEST_APPS_KEY' } } });
+    assert.throws(() => loadConfig(file), /admin_key_env must not be AIOPS_TEST_APPS_KEY/);
   });
 });

@@ -113,6 +113,12 @@ frame types never appear in it.
 
 ## Limits
 
+A phone's frame is passed on only when it is at least 1 KB under the frame cap,
+so the relay's own wrapper can never take the daemon's copy over the cap (which
+would close the whole room). A bigger frame closes only that phone, with 1009
+and "Frame too large for the relay". Images through the relay are capped at
+128 KB for this reason ([IMAGES.md](IMAGES.md)).
+
 | Limit | Default | Setting |
 |---|---|---|
 | Frame size | 256 KB (closes with 1009) | code |

@@ -11,6 +11,40 @@ import { isTelemetryEnvName } from './observability-config';
 /** USD per million tokens, input and output. */
 export const ModelPriceSchema = z.object({ input: z.number().min(0).max(10_000), output: z.number().min(0).max(10_000) }).strict();
 
+/**
+ * Feature 184 follow-up: one provider's organization cost API, polled
+ * read-only (llm-usage-apis.ts). Off by default. The admin key comes from the
+ * .env variable admin_key_env names; config.ts fills admin_key_value and
+ * refuses one written in the config file.
+ */
+function usageApiSchema(defaultEnv: string, defaultApp: string) {
+  return z
+    .object({
+      enabled: z.boolean().default(false),
+      admin_key_env: z.string().refine(isTelemetryEnvName, 'must be an environment variable name such as ' + defaultEnv).default(defaultEnv),
+      /** Filled by config.ts from .env; refused in the config file. */
+      admin_key_value: z.string().default(''),
+      /** The app name its daily spend is kept under, beside the OTLP apps. */
+      app: z.string().min(1).max(120).default(defaultApp),
+      /** Cost data is daily and late (each day appears after it ends): once an hour is plenty. */
+      interval_minutes: z.number().int().min(15).max(24 * 60).default(60),
+    })
+    .strict()
+    .prefault({});
+}
+
+export const UsageApisConfigSchema = z
+  .object({
+    /** GET /v1/organization/costs with an OpenAI Admin API key. */
+    openai: usageApiSchema('OPENAI_ADMIN_KEY', 'openai (organization)'),
+    /** GET /v1/organizations/cost_report with an Anthropic Admin API key. */
+    anthropic: usageApiSchema('ANTHROPIC_ADMIN_KEY', 'anthropic (organization)'),
+  })
+  .strict()
+  .prefault({});
+
+export type UsageApisConfig = z.infer<typeof UsageApisConfigSchema>;
+
 export const LlmAppsConfigSchema = z
   .object({
     /** Off by default: nothing listens until it is turned on. */
@@ -42,6 +76,8 @@ export const LlmAppsConfigSchema = z
       .prefault({}),
     /** One alert per app (and per provider for bursts) per this many minutes. */
     cooldown_minutes: z.number().int().min(1).max(24 * 60).default(30),
+    /** Feature 184 follow-up: the providers' own organization cost APIs, beside OTLP. Both off by default. */
+    usage_apis: UsageApisConfigSchema,
   })
   .strict();
 

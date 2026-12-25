@@ -21,6 +21,7 @@
  * executed verbatim when approved, so what the user approved is exactly what
  * runs.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -198,6 +199,7 @@ import { GrantError, GrantStore, parseGrantCommand, type GrantCommand, type Gran
 import { DevWorkflow, FLAG_CHANGE_TOOLS } from './dev-workflow';
 import { LlmAppsConfigSchema, ModelRolloutConfigSchema } from './ai-ops-config';
 import { LlmAppMonitor, LlmAppReceiver } from './llm-app-monitor';
+import { UsageApiPoller } from './llm-usage-apis';
 import { DevWorkflowConfigSchema } from './dev-workflow-config';
 import { describeExpertRequest, EXPERT_USAGE, expertGrantRequest, isExpertHolder, parseExpertCommand, type ExpertCommand } from './expert-access';
 import { TeamManager } from './team';
@@ -434,6 +436,26 @@ export interface AnalyzeOptions {
   onProgress?: (message: string) => void;
 }
 
+/**
+ * The other passports that bind a request sent as `acting` (feature 135
+ * follow-up): the path's default agent, when the request names a different
+ * one. A schedule's shell command is checked against agent:schedules AND
+ * agent:executor, so giving schedules their own identity can never lift a
+ * restriction an operator put on the executor.
+ */
+/**
+ * A policy suggestion's risk for the chat rule and the inbox (feature 167):
+ * an added deny rule only restricts, so it is a write; anything else (a rule
+ * removed) would loosen the policy and is destructive.
+ */
+export function suggestionRisk(suggestion: PolicySuggestion): ApprovalRisk {
+  return suggestion.kind === 'add_deny' && suggestion.rule.action === 'deny' ? 'write' : 'destructive';
+}
+
+export function passportChain(acting: string, fallback: string): readonly string[] {
+  return acting === fallback ? [] : [fallback];
+}
+
 export interface HandleOptions {
   /** Scopes the approval so one chat cannot approve another chat's command. */
   owner?: ApprovalOwner;
@@ -452,7 +474,11 @@ export interface HandleOptions {
   /**
    * Part 3 feature 135: the agent acting (agent:<name>), for its passport and
    * its audit entries. Defaults to agent:executor for a shell command and
-   * agent:mcp-guy for a routed tool call.
+   * agent:mcp-guy for a routed tool call. Schedules send agent:schedules and
+   * workflows agent:workflows. Naming an agent never widens anything: the
+   * default agent's passport for the path is checked as well
+   * (passportChain), so a narrow agent:executor passport still binds a
+   * schedule's command.
    */
   agent?: string;
   /** Part 3 feature 139: a TOTP code sent with an approval (the app's step-up). */
@@ -617,6 +643,8 @@ export class VigylDaemon {
   private readonly agentTokens: TokenService;
   /** approval id -> the agent it was asked for, so the approval's recheck and audit name it. */
   private readonly approvalAgents = new Map<string, string>();
+  /** The agent a request in flight was sent as (HandleOptions.agent), for its command_run entry. */
+  private readonly actingAgent = new AsyncLocalStorage<string>();
   /** Part 2: per-server memory, approval learning and its policy suggestions, the reviewer's model. */
   private readonly memory: ServerMemory;
   private readonly layeredMemory: LayeredMemory;
@@ -639,6 +667,8 @@ export class VigylDaemon {
   readonly llmApps: LlmAppMonitor | undefined;
   private llmAppReceiver: LlmAppReceiver | undefined;
   private llmAppTimer: NodeJS.Timeout | undefined;
+  /** Feature 184 follow-up: the providers' organization cost APIs (llm-usage-apis.ts), when turned on. */
+  private llmUsagePoller: UsageApiPoller | undefined;
   /** Month 13: runbooks (their own approval store), catalog and triage. */
   private readonly runbooks: RunbookService;
   private onRunbookSuggestion: ((chatIds: readonly number[], suggestions: readonly RunbookSuggestion[]) => void) | undefined;
@@ -996,6 +1026,15 @@ export class VigylDaemon {
       isAdmin: (claimer) => claimer !== undefined && !isApiOwner(claimer) && roleAtLeast(this.roleOf(claimer), 'admin'),
       appApprovers: () => this.appApprovers(),
       deviceAddresses: () => this.appRoute?.deviceAddresses?.() ?? [],
+      // Feature 157 follow-up: a config restore records its checkpoint before it writes, or does not write.
+      checkpoint: (input) => {
+        const point: import('./checkpoints').RestorePoint = input.inWorkspace && input.relative !== undefined && input.copy !== undefined
+          ? { kind: 'files', files: [{ path: input.relative, backup: input.copy }] }
+          : { kind: 'none', why: input.live + ' is outside the workspace, where /undo does not write. The drifted file is kept at ' + input.backup + ': copy it back by hand if you need it.' };
+        const recorded = this.safe.recordPoint(input.actor, 'Restored ' + input.live + ' from git (drift ' + input.id + ')', point);
+        if (recorded === undefined) throw new Error('no checkpoint');
+        return recorded.id;
+      },
       notify: (notice) => {
         this.alerts.publish({ source: notice.source, level: notice.level, title: notice.title, text: notice.text });
         const chatIds = this.monitor.subscribedChatIds;
@@ -1089,7 +1128,8 @@ export class VigylDaemon {
       graceMs: schedules.grace_minutes * 60_000,
       approvalTimeoutSeconds: config.hitl.timeout_seconds,
       security: this.security,
-      run: (request, owner) => this.handleCommand(request, () => undefined, { ...(owner === undefined ? {} : { owner }), unattended: true }),
+      // Their own identity (feature 135): passports and audit entries name the scheduler, never the executor alone.
+      run: (request, owner) => this.handleCommand(request, () => undefined, { ...(owner === undefined ? {} : { owner }), unattended: true, agent: 'agent:schedules' }),
       deny: (approvalId, owner) => void this.deny(approvalId, owner === undefined ? {} : { owner }),
       notify: (notice) => this.notifyAutomation(notice),
       audit: (input) => audit(this.auditState, input),
@@ -1105,7 +1145,7 @@ export class VigylDaemon {
         const result = await this.executor.execute(command);
         return { exitCode: result.exitCode, output: result.cleanOutput };
       },
-      runRequest: (text, owner, delegates) => this.handleCommand(text, () => undefined, { owner, delegates, unattended: true }),
+      runRequest: (text, owner, delegates) => this.handleCommand(text, () => undefined, { owner, delegates, unattended: true, agent: 'agent:workflows' }),
       deny: (approvalId, owner) => void this.deny(approvalId, { owner }),
       approvers: () => this.ciRoute?.approvers() ?? [],
       notify: (notice) => this.notifyAutomation(notice),
@@ -1285,6 +1325,16 @@ export class VigylDaemon {
       logger.warn('LLM app receiver did not start', { reason });
       this.alerts.publish({ source: 'health', level: 'warning', title: 'LLM app monitoring is off', text: reason });
     }
+    // The providers' own cost APIs, read-only, into the same daily baseline and alerts.
+    const poller = new UsageApiPoller({
+      config: () => config().usage_apis,
+      ingest: (days) => monitor.ingestDaily(days),
+      onError: (message) => logger.warn('LLM cost API poll failed', { reason: message }),
+    });
+    if (poller.enabled().length > 0) {
+      poller.start();
+      this.llmUsagePoller = poller;
+    }
     // Nothing awaits this timer: each check is self-contained.
     this.llmAppTimer = setInterval(() => {
       try {
@@ -1304,6 +1354,8 @@ export class VigylDaemon {
   private async stopLlmApps(): Promise<void> {
     if (this.llmAppTimer !== undefined) clearInterval(this.llmAppTimer);
     this.llmAppTimer = undefined;
+    this.llmUsagePoller?.stop();
+    this.llmUsagePoller = undefined;
     await this.llmAppReceiver?.stop().catch(() => undefined);
     this.llmAppReceiver = undefined;
     try {
@@ -1569,7 +1621,9 @@ export class VigylDaemon {
     // Feature 102: every fence built for this request records suspicious
     // content here; it can only add an approval reason and a warning.
     const scope = new InjectionScope((hit) => this.auditInjection(hit, options.owner));
-    const result = await withInjectionScope(scope, () => this.handleCommandInScope(userMessage, onProgress, options));
+    const inScope = (): Promise<CommandResult> => withInjectionScope(scope, () => this.handleCommandInScope(userMessage, onProgress, options));
+    const named = options.agent !== undefined && isAgentId(options.agent) ? options.agent : undefined;
+    const result = named === undefined ? await inScope() : await this.actingAgent.run(named, inScope);
     return withInjectionNotice(result, scope);
   }
 
@@ -1852,7 +1906,7 @@ export class VigylDaemon {
     // only add: a deny refuses here, require_approval adds its reasons and
     // approvers, and whatever it says approvalReasons still runs in full.
     const commandAgent = this.agentFor(options, 'agent:executor');
-    const policy = this.checkPolicy(options.owner, (context) => commandRequest(parsed, context), commandAgent);
+    const policy = this.checkPolicy(options.owner, (context) => commandRequest(parsed, context), commandAgent, passportChain(commandAgent, 'agent:executor'));
     if (policy.action === 'deny') {
       this.billing.refundCommand?.();
       const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason: policy.message };
@@ -1981,7 +2035,7 @@ export class VigylDaemon {
 
     // Month 15: policy before the gate; it can only refuse or add reasons.
     const toolAgent = this.agentFor(options, 'agent:mcp-guy');
-    const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context), toolAgent);
+    const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context), toolAgent, passportChain(toolAgent, 'agent:mcp-guy'));
     if (policy.action === 'deny') {
       this.billing.refundCommand?.();
       const refusal: CommandResult = { status: 'rejected', command: call.tool, reason: policy.message };
@@ -2769,7 +2823,7 @@ export class VigylDaemon {
       // Month 15: a deny added to the policy since the request still wins.
       // Part 3: and so does the agent's passport, revoked or narrowed since.
       const toolAgent = approvalAgent ?? 'agent:mcp-guy';
-      const recheck = this.checkPolicy(toolClaim.approval.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context), toolAgent);
+      const recheck = this.checkPolicy(toolClaim.approval.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context), toolAgent, passportChain(toolAgent, 'agent:mcp-guy'));
       if (recheck.action === 'deny') {
         auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'denied', { policy: recheck.ruleId, approvalRef: approvalRef(approvalId) }, toolAgent);
         return { status: 'rejected', command: call.tool, reason: recheck.message };
@@ -2795,7 +2849,7 @@ export class VigylDaemon {
       }
       onProgress('✅ ' + approvedForLine(String(options.owner ?? 'local'), toolAgent) + ': ' + call.description);
       const toolResult = await this.runTool(call, this.roleOf(toolClaim.approval.owner), this.outboundIdentity(call, toolAgent, options.owner), toolClaim.approval.owner ?? options.owner);
-      this.remember(options.owner, call.description, toolResult);
+      this.remember(options.owner, call.description, toolResult, toolAgent);
       this.automationSettled(approvalId, 'approved', toolResult);
       return toolResult;
     }
@@ -2871,7 +2925,7 @@ export class VigylDaemon {
 
     // Month 15: a deny added to the policy since the request still wins.
     const commandAgent = approvalAgent ?? 'agent:executor';
-    const recheck = this.checkPolicy(claim.approval.owner, (context) => commandRequest(claim.approval.subject, context), commandAgent);
+    const recheck = this.checkPolicy(claim.approval.owner, (context) => commandRequest(claim.approval.subject, context), commandAgent, passportChain(commandAgent, 'agent:executor'));
     if (recheck.action === 'deny') {
       auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'denied', { policy: recheck.ruleId, approvalRef: approvalRef(approvalId) }, commandAgent);
       return { status: 'rejected', command: claim.approval.subject.command, reason: recheck.message };
@@ -2888,7 +2942,7 @@ export class VigylDaemon {
     onProgress('✅ ' + approvedForLine(String(options.owner ?? 'local'), commandAgent));
     this.learnDecision(approvalId, 'approved');
     const result = await this.execute(claim.approval.subject, onProgress, options.owner);
-    this.remember(options.owner, claim.approval.subject.description, result);
+    this.remember(options.owner, claim.approval.subject.description, result, commandAgent);
     this.automationSettled(approvalId, 'approved', result);
     return result;
   }
@@ -2952,7 +3006,13 @@ export class VigylDaemon {
    * (GrantStore.active checks expiry) and every one that lifted a rule is
    * audit-logged.
    */
-  private checkPolicy(owner: ApprovalOwner | undefined, build: (context: RequestContext) => PolicyRequest, agent?: string): PolicyDecision {
+  private checkPolicy(
+    owner: ApprovalOwner | undefined,
+    build: (context: RequestContext) => PolicyRequest,
+    agent?: string,
+    /** More passports that also bind this request (passportChain): each can only make it stricter. */
+    inherited: readonly string[] = [],
+  ): PolicyDecision {
     const load = this.policyCache.get();
     let decision: PolicyDecision;
     let subject = '';
@@ -2963,7 +3023,10 @@ export class VigylDaemon {
       const policy = withSafeMode(load.policy, this.safeMode);
       // Part 3 feature 138: the acting agent's passport is read on every request.
       const passport = agent === undefined ? ({ status: 'none' } as PassportState) : this.passportState(agent);
-      if (policy.rules.length === 0 && passport.status === 'none') return { action: 'default', grantsUsed: [] };
+      const more = inherited.filter((name) => name !== agent).map((name) => ({ name, state: this.passportState(name) }));
+      if (policy.rules.length === 0 && passport.status === 'none' && more.every((entry) => entry.state.status === 'none')) {
+        return { action: 'default', grantsUsed: [] };
+      }
       const user = owner === undefined ? undefined : String(owner);
       const context: RequestContext = {
         role: resolveRole(owner, policy, this.teamRoles),
@@ -2977,6 +3040,7 @@ export class VigylDaemon {
       decision = evaluate(policy, request);
       // Only ever stricter than the policy alone (passports.ts combineWithPolicy).
       if (agent !== undefined) decision = combineWithPolicy(decision, evaluatePassport(agent, passport, request));
+      for (const entry of more) decision = combineWithPolicy(decision, evaluatePassport(entry.name, entry.state, request));
       if (decision.action !== 'deny' && user !== undefined) {
         for (const use of decision.grantsUsed) this.grants.recordUse(use.grantId, user, use.scope, use.ruleId, request.subject);
       }
@@ -3822,6 +3886,10 @@ export class VigylDaemon {
     if (runbookStep !== undefined) return this.runbookStepRisk(runbookStep.subject.runbook.steps[runbookStep.subject.index]);
     const grant = this.grantApprovals.peek(approvalId);
     if (grant !== undefined) return this.grantRisk(grant.subject.scope);
+    // Feature 167 follow-up: a policy suggestion. Adding a deny rule only restricts; removing a
+    // rule loosens the policy, so it stays destructive (no chat approves it).
+    const suggestion = this.suggestionApprovals.peek(approvalId);
+    if (suggestion !== undefined) return suggestionRisk(suggestion.subject);
     // A handover's send only delivers a note to a teammate.
     if (this.teamProcess.handovers.approvals.peek(approvalId) !== undefined) return 'write';
     const command = this.approvals.peek(approvalId);
@@ -3832,8 +3900,10 @@ export class VigylDaemon {
   /**
    * Part 3 feature 167: what the agent inbox (inbox.ts) lists, read on each
    * call. A view only: answering an item goes through approve() and deny()
-   * as for any other approval. The CI healer keeps its store private and is
-   * not listed; its approvals still reach the chats as before.
+   * as for any other approval. The CI healer's pending heals are listed from
+   * a read-only copy (ciHealer.pending()); an Approve or Deny on one reaches
+   * ciHealer.approve or deny through approve() and deny(), with the same
+   * owner check and channel rules as its chat card.
    */
   inboxSources(): InboxSources {
     const from = <T>(store: string, list: readonly InboxPending<T>[], what: (subject: T) => string, step?: (subject: T) => number): InboxApprovalInput[] =>
@@ -3854,6 +3924,7 @@ export class VigylDaemon {
       approvals: () => [
         ...from('commands', this.approvals.list(), (s) => s.command),
         ...from('tools', this.toolApprovals.list(), (s) => s.tool + (s.description === '' ? '' : ': ' + s.description)),
+        ...from('ci_heal', this.ciHealer.pending(), (s) => 'CI heal (' + s.provider + ' ' + s.repo + '): ' + s.summary),
         ...from('grants', this.grantApprovals.list(), (s) => 'grant ' + s.scope + ' to ' + s.user + ' for ' + s.minutes + ' min'),
         ...from('suggestions', this.suggestionApprovals.list(), (s) => 'policy suggestion: ' + s.summary),
         ...from('schedules', this.scheduler.drafts.list(), (s) => 'schedule (' + s.definition.cron + '): ' + s.definition.request),
@@ -4466,8 +4537,9 @@ export class VigylDaemon {
   }
 
   /** Store the outcome so the next message in this chat has context. */
-  private remember(owner: ChatKey | undefined, userMessage: string, result: CommandResult): void {
-    auditCommandResult(this.auditState, owner, userMessage, result);
+  private remember(owner: ChatKey | undefined, userMessage: string, result: CommandResult, agent?: string): void {
+    const acting = agent ?? this.actingAgent.getStore();
+    auditCommandResult(this.auditState, owner, userMessage, result, acting === undefined || !isAgentId(acting) ? undefined : acting);
     // No owner means no session. A shared bucket for anonymous callers would
     // be a cross-chat leak waiting to happen.
     if (owner === undefined) return;

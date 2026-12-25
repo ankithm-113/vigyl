@@ -222,6 +222,9 @@ export function limitedProvider(inner: LlmProvider): LlmProvider {
     get model() {
       return inner.model;
     },
+    get local() {
+      return inner.local;
+    },
     async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
       const tasks = currentTasks();
       if (tasks.length === 0) return inner.structured(req);
@@ -230,7 +233,7 @@ export function limitedProvider(inner: LlmProvider): LlmProvider {
         if (hit !== undefined) throw new LimitExceededError(hit);
       }
       const result = await inner.structured(req);
-      const usd = (Math.max(0, result.totalTokens) / 1_000_000) * priceFor(inner.name, inner.model, prices).usdPerMillion;
+      const usd = (Math.max(0, result.totalTokens) / 1_000_000) * priceFor(inner.name, inner.model, prices, inner.local === true).usdPerMillion;
       for (const task of tasks) {
         task.record(result.totalTokens, usd);
         // Mark the crossing now, so the person hears at once rather than at the next call.

@@ -20,6 +20,14 @@
  * version back ONLY through an approval in the app (destructive), only if the
  * git version is still the one that was shown (its sha-256), and only after a
  * backup of the live file is written to .vigyl/drift-backups (0600).
+ *
+ * Feature 157 follow-up: and only after a checkpoint (checkpoints.ts) is
+ * recorded, when the daemon wires one in. For a live file inside the
+ * workspace the checkpoint holds a copy in .vigyl/backups, so `/undo` can put
+ * the drifted file back (an undo is itself an approval). For a file outside
+ * the workspace (analyze.paths, such as /etc) undo cannot write there, so the
+ * checkpoint says so and names the backup. A checkpoint that cannot be
+ * recorded stops the restore: nothing is written.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -126,11 +134,29 @@ function gitArgs(clone: string, ...rest: string[]): string[] {
   return ['-C', clone, '-c', 'core.fsmonitor=false', ...rest];
 }
 
+/** What a restore hands the checkpoint hook before it writes. */
+export interface DriftCheckpointInput {
+  id: string;
+  /** The live file, by its real path. */
+  live: string;
+  /** Inside the workspace: /undo can write it back. */
+  inWorkspace: boolean;
+  /** Workspace-relative path, when inWorkspace. */
+  relative?: string;
+  /** The copy in <workspace>/.vigyl/backups, when inWorkspace. */
+  copy?: string;
+  /** The drift backup (.vigyl/drift-backups). */
+  backup: string;
+  actor?: string;
+}
+
 export interface DriftDeps {
   stateDir: string;
   paths: DriftPaths;
   runner?: CommandRunner;
   now?: () => number;
+  /** Records the checkpoint and returns its id; throws when it cannot. */
+  checkpoint?: (input: DriftCheckpointInput) => string;
 }
 
 export type AddResult = { ok: true; entry: DriftEntry } | { ok: false; reason: string };
@@ -404,7 +430,12 @@ export class ConfigDrift {
    * version must still hash to what the approver was shown, the live path is
    * checked against the allowed roots again, and a backup is written first.
    */
-  async restore(id: string, expectedGitSha256: string, expectedLive?: string): Promise<{ ok: true; backup: string; file: string } | { ok: false; reason: string }> {
+  async restore(
+    id: string,
+    expectedGitSha256: string,
+    expectedLive?: string,
+    actor?: string,
+  ): Promise<{ ok: true; backup: string; file: string; checkpoint?: string } | { ok: false; reason: string }> {
     const entry = this.find(id);
     if (entry === undefined) return { ok: false, reason: 'Drift entry ' + id + ' is no longer watched.' };
     // The file the approver was shown, not whatever drift.json says now.
@@ -422,6 +453,12 @@ export class ConfigDrift {
     } catch {
       return { ok: false, reason: 'The backup could not be written, so nothing was restored.' };
     }
+    let checkpoint: string | undefined;
+    if (this.deps.checkpoint !== undefined) {
+      const recorded = this.recordCheckpoint(entry, live, backup, stamp, actor);
+      if (!recorded.ok) return recorded;
+      checkpoint = recorded.id;
+    }
     try {
       const mode = fs.statSync(live.file).mode & 0o777;
       const temporary = path.join(path.dirname(live.file), '.' + path.basename(live.file) + '.vigyl-' + randomBytes(4).toString('hex') + '.tmp');
@@ -437,7 +474,43 @@ export class ConfigDrift {
       return { ok: false, reason: 'The file could not be written. The backup is at ' + backup + '.' };
     }
     this.alerted.delete(entry.id);
-    return { ok: true, backup, file: live.file };
+    return { ok: true, backup, file: live.file, ...(checkpoint === undefined ? {} : { checkpoint }) };
+  }
+
+  private recordCheckpoint(
+    entry: DriftEntry,
+    live: { file: string; text: string },
+    backup: string,
+    stamp: string,
+    actor: string | undefined,
+  ): { ok: true; id: string } | { ok: false; reason: string } {
+    let root: string;
+    try {
+      root = fs.realpathSync.native(this.deps.paths.workspaceRoot);
+    } catch {
+      return { ok: false, reason: 'The workspace could not be read, so no checkpoint was taken and nothing was restored.' };
+    }
+    const rel = path.relative(root, live.file);
+    const inWorkspace = rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+    let copy: string | undefined;
+    try {
+      if (inWorkspace) {
+        copy = path.join(root, '.vigyl', 'backups', path.basename(live.file) + '.' + stamp + '.before-drift-restore.bak');
+        writeFileAtomic(copy, live.text);
+      }
+      const id = this.deps.checkpoint!({
+        id: entry.id,
+        live: live.file,
+        inWorkspace,
+        ...(inWorkspace ? { relative: rel.split(path.sep).join('/') } : {}),
+        ...(copy === undefined ? {} : { copy }),
+        backup,
+        ...(actor === undefined ? {} : { actor }),
+      });
+      return { ok: true, id };
+    } catch {
+      return { ok: false, reason: 'The checkpoint could not be recorded, so nothing was restored.' };
+    }
   }
 }
 

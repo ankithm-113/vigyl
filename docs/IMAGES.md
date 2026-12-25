@@ -26,6 +26,17 @@ The reply is a `success` with `data.status: "tool_result"` and
 `tool: "image_diagnosis"`. It carries `kind`, `diagnosis`, `confidence`,
 `extractedText`, `checks`, `suspicious` and `findings`.
 
+## Through the relay
+
+The hosted relay ([RELAY.md](RELAY.md)) caps every frame at 256 KB, so a phone
+connected through it is told so in its hello (the `images_relay` feature) and
+refuses an image over 128 KB before sending it, with: "This phone reaches the
+server through the relay, which carries images up to 128 KB. Send a smaller
+image, or connect on the same network for images up to 5 MB." The daemon
+refuses the same image with the same words if an older app sends it anyway,
+and the relay closes only that phone (code 1009, "Frame too large for the
+relay") for a frame that would not fit; the room and the other phones stay.
+
 ## The rules
 
 - **Limits from the bytes.** PNG or JPEG only. The type is read from the

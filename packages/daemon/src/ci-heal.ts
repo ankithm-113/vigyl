@@ -607,6 +607,19 @@ export class CiHealer {
     return this.approvals.peek(approvalId)?.subject;
   }
 
+  /**
+   * Every pending heal, oldest first, for the agent inbox (feature 167). A
+   * read-only view: each plan is a copy, so nothing the inbox does with it can
+   * change what an approval would run. Answering one still goes through
+   * approve() and deny() here, by id.
+   */
+  pending(): PendingApproval<CiPlan>[] {
+    return this.approvals
+      .list()
+      .filter((approval) => this.pendingPlans.has(approval.id))
+      .map((approval) => ({ ...approval, subject: structuredClone(approval.subject) }));
+  }
+
   /** Is this approval id one of ours (still pending)? */
   owns(approvalId: string): boolean {
     return this.pendingPlans.has(approvalId);

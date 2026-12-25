@@ -96,6 +96,13 @@ export interface StructuredResponse<T> {
 export interface LlmProvider {
   readonly name: ProviderName;
   readonly model: string;
+  /**
+   * Part 3 features 175-176 follow-up: true when the calls stay on this
+   * machine (a local-model provider whose base URL is loopback). Such a call
+   * is priced at 0 by the spend and usage ledgers and the task limits, unless
+   * llm.budget.prices names the model. Wrappers pass it through.
+   */
+  readonly local?: boolean | undefined;
   structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>>;
 }
 
@@ -684,6 +691,7 @@ export async function modelHttp(call: ModelHttpCall): Promise<unknown> {
  */
 export class OllamaProvider implements LlmProvider {
   readonly name = 'ollama' as const;
+  readonly local: boolean;
   private readonly baseUrl: string;
 
   constructor(
@@ -692,6 +700,7 @@ export class OllamaProvider implements LlmProvider {
     private readonly options: ProviderOptions = {},
   ) {
     this.baseUrl = trimBase(baseUrl);
+    this.local = isLoopbackUrl(this.baseUrl);
     noteCreated(this);
   }
 
@@ -744,6 +753,8 @@ export class OllamaProvider implements LlmProvider {
 export class OpenAICompatibleProvider implements LlmProvider {
   readonly name: ProviderName = 'openai_compatible';
   protected readonly title: string = 'OpenAI-compatible server';
+  /** A loopback base URL: the model runs here, so its calls cost nothing (features 175-176). */
+  readonly local: boolean;
   private readonly baseUrl: string;
   /** Part 3 feature 175: the mode in use; auto steps down once per rejection. */
   private mode: Exclude<SchemaMode, 'auto'>;
@@ -756,6 +767,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
     private readonly options: ProviderOptions & { keyName?: string; schemaMode?: SchemaMode } = {},
   ) {
     this.baseUrl = trimBase(baseUrl);
+    this.local = isLoopbackUrl(this.baseUrl);
     const mode = options.schemaMode ?? 'auto';
     this.auto = mode === 'auto';
     this.mode = mode === 'auto' ? 'json_schema' : mode;
