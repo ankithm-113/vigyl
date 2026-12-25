@@ -162,7 +162,10 @@ export function vllmView(samples: readonly Sample[]): Obj {
     kv_cache_usage: kv?.value ?? null,
     kv_cache_metric: kv?.name ?? null,
     preemptions_total: sum(samples, 'vllm:num_preemptions_total') ?? sum(samples, 'vllm:num_preemptions') ?? null,
-    finished_by_reason: byLabel(samples, 'vllm:request_success_total', 'finished_reason'),
+    // The docs give base counter names; Prometheus clients add _total. Either is read.
+    finished_by_reason: Object.keys(byLabel(samples, 'vllm:request_success_total', 'finished_reason')).length > 0
+      ? byLabel(samples, 'vllm:request_success_total', 'finished_reason')
+      : byLabel(samples, 'vllm:request_success', 'finished_reason'),
     prompt_tokens_total: sum(samples, 'vllm:prompt_tokens_total') ?? null,
     generation_tokens_total: sum(samples, 'vllm:generation_tokens_total') ?? null,
     gpu_utilization: null,
