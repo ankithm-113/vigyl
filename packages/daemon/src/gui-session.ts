@@ -175,7 +175,8 @@ export function urlAllowed(raw: string | undefined, allow: GuiAllowList): boolea
     }
     if (base.origin !== url.origin) continue;
     const prefix = base.pathname.endsWith('/') ? base.pathname : base.pathname + '/';
-    if (url.pathname === base.pathname || url.pathname.startsWith(prefix) || base.pathname === '/') return true;
+    // "/app/" allows "/app" itself, "/app/x" and below; never "/apple".
+    if (base.pathname === '/' || url.pathname === base.pathname || url.pathname + '/' === prefix || url.pathname.startsWith(prefix)) return true;
   }
   return false;
 }

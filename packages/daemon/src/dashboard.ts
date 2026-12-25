@@ -57,6 +57,8 @@ import { RecordingsController, type DashboardRecordingsSource } from './dashboar
 import { HEALTH_MAP_PATH, HEALTH_PATH, renderHealthBody, type DashboardHealthSource } from './dashboard-health';
 import { WARROOM_PATH, renderWarRoomBody, warRoomRefreshHead, type WarRoomView } from './warroom';
 import { MCP_APP_PATH, renderMcpAppBody, type McpAppPage } from './mcp-ui';
+import { renderInboxBody, type InboxItem } from './inbox';
+import { isPanelId, renderPanelListBody, renderPanelsBody, type PanelOutcome, type PanelSpec } from './panels';
 import {
   TEAM_USAGE_PATH,
   TEAM_USAGE_SCAN_LIMIT,
@@ -154,6 +156,13 @@ export interface DashboardOptions {
    * a sandbox="" iframe (mcp-ui.ts). Token-file session only. Without it 404.
    */
   mcpApps?: { page(tool: string): Promise<McpAppPage | undefined> };
+  /**
+   * Part 3 feature 167: the agent inbox at /inbox, read-only. The token
+   * session sees every item; a SAML user only their own. Without it 404.
+   */
+  inbox?: { items(viewer: string): InboxItem[] };
+  /** Part 3 feature 165: saved panels at /panels and /panels/<id>, token session only. Without it 404. */
+  panels?: { list(): PanelSpec[]; show(id: string): Promise<PanelOutcome> };
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -264,6 +273,8 @@ export function renderHistoryPage(
   recordingsLink = false,
   healthLink = false,
   warRoomsLink = false,
+  /** Part 3: /inbox and /panels, when they are served to this session. */
+  extraLinks: ReadonlyArray<{ href: string; label: string }> = [],
 ): string {
   const devices = source.devices?.() ?? [];
   const rows = visibleCommands(source, scope)
@@ -300,6 +311,7 @@ export function renderHistoryPage(
     recordingsLink ? '<p><a href="/recordings">Recordings &rarr;</a></p>' : '',
     healthLink ? '<p><a href="' + HEALTH_PATH + '">Server health &rarr;</a></p>' : '',
     warRoomsLink ? '<p><a href="' + WARROOM_PATH + '">War rooms &rarr;</a></p>' : '',
+    ...extraLinks.map((link) => '<p><a href="' + escapeHtml(link.href) + '">' + escapeHtml(link.label) + ' &rarr;</a></p>'),
     items.length === 0 ? '<p>No commands yet.</p>' : items.join(NL),
   ].join(NL);
   return page('Vigyl history', body);
@@ -896,7 +908,10 @@ export class DashboardServer {
         this.send(
           res,
           200,
-          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined, this.options.health !== undefined && session.email === undefined, this.options.warRooms !== undefined),
+          renderHistoryPage(this.options.source, this.terminal !== undefined, scope, teamVisible, this.workflowEditor !== undefined && scope === undefined, this.recordings !== undefined, this.options.health !== undefined && session.email === undefined, this.options.warRooms !== undefined, [
+            ...(this.options.inbox !== undefined ? [{ href: '/inbox', label: 'Agent inbox' }] : []),
+            ...(this.options.panels !== undefined && session.email === undefined ? [{ href: '/panels', label: 'Saved panels' }] : []),
+          ]),
           {},
           pageHeaders,
         );
@@ -934,6 +949,34 @@ export class DashboardServer {
               return;
             }
             this.send(res, 200, page('Vigyl: ' + found.server + ' app', renderMcpAppBody(found)), {}, pageHeaders);
+          })(),
+          res,
+        );
+        return;
+      }
+      // Part 3 (167): read-only. A SAML user sees only what is theirs.
+      if (url.pathname === '/inbox' && this.options.inbox !== undefined) {
+        const items = this.options.inbox.items(scope === undefined ? DASHBOARD_OWNER : scope.owner);
+        const body = (scope === undefined ? '' : signedInBar(scope.viewer)) + renderInboxBody(items);
+        this.send(res, 200, page('Vigyl inbox', body), {}, pageHeaders);
+        return;
+      }
+      // Part 3 (165): saved panels, for the operator's token session only.
+      if ((url.pathname === '/panels' || url.pathname.startsWith('/panels/')) && this.options.panels !== undefined && session.email === undefined) {
+        const panels = this.options.panels;
+        if (url.pathname === '/panels') {
+          this.send(res, 200, page('Vigyl panels', renderPanelListBody(panels.list())), {}, pageHeaders);
+          return;
+        }
+        const id = url.pathname.slice('/panels/'.length);
+        this.runAsync(
+          (async () => {
+            const outcome = isPanelId(id) ? await panels.show(id) : undefined;
+            if (outcome === undefined || outcome.status !== 'panel') {
+              this.send(res, 404, 'No saved panel with that id.');
+              return;
+            }
+            this.send(res, 200, page('Vigyl: ' + outcome.spec.title, renderPanelsBody(outcome.spec, outcome.resolved)), {}, pageHeaders);
           })(),
           res,
         );

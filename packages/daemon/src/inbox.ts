@@ -91,8 +91,8 @@ export const INBOX_OPERATOR = 'dashboard:local';
 const RISK_WEIGHT: Readonly<Record<InboxRisk, number>> = { destructive: 50, write: 30, read: 10 };
 const KIND_WEIGHT: Readonly<Record<InboxKind, number>> = { approval: 20, question: 15, decision: 10, summary: 0 };
 const SEVERITY_WEIGHT: Readonly<Record<string, number>> = { SEV1: 40, SEV2: 25, SEV3: 10, SEV4: 0 };
-/** Age counts up to this many points (one per two minutes, up to an hour). */
-const MAX_AGE_POINTS = 30;
+/** Age counts up to this many points (one per four minutes, up to an hour), so it never lifts a write above a destructive. */
+const MAX_AGE_POINTS = 15;
 /** An approval that expires within this window jumps up. */
 export const EXPIRING_SOON_MS = 2 * 60 * 1000;
 
@@ -144,9 +144,10 @@ export function urgencyOf(input: { kind: InboxKind; risk?: InboxRisk; createdAt:
     // An open incident makes everything that waits on a person more urgent.
     score += boost;
     if (input.expiresAt !== undefined && input.expiresAt - now <= EXPIRING_SOON_MS) score += 20;
+    // A summary waits on nobody, so its age does not lift it above anything that does.
+    const ageMinutes = Math.max(0, (now - input.createdAt) / 60_000);
+    score += Math.min(MAX_AGE_POINTS, Math.floor(ageMinutes / 4));
   }
-  const ageMinutes = Math.max(0, (now - input.createdAt) / 60_000);
-  score += Math.min(MAX_AGE_POINTS, Math.floor(ageMinutes / 2));
   return score;
 }
 

@@ -37,6 +37,7 @@ import {
   billingCredentialSource,
   discordOptionsFromConfig,
   emailIntakeOptionsFromConfig,
+  interfacesWiring,
   investigationRequest,
   listDevices,
   loadOrCreateRelayKey,
@@ -118,6 +119,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   // reachable from Telegram, and killing a working interface because an
   // optional one could not start would be the wrong trade.
   let ws: VigylWebSocketServer | undefined;
+  // Part 3 (161-167): the inbox, images and panels, read-only, for the app and the dashboard.
+  const interfaces = interfacesWiring(daemon, config);
   // The relay (Month 10) serves its phones through this same server, so it is
   // built when either is on; only ws.enabled opens the LAN listener.
   let relay: RelayClient | undefined;
@@ -140,6 +143,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       team,
       onCall,
       relay: { grantFor: (deviceId) => relay?.grantFor(deviceId) },
+      ...interfaces.ws,
       // For /server: which interfaces are actually up right now.
       interfaces: () => ({
         telegram: telegramRunning,
@@ -214,6 +218,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       health: daemon.health,
       // Part 3 feature 123: a tool's MCP App page at /mcp-app, sandboxed, token session only.
       mcpApps: { page: (tool: string) => daemon.mcpAppPage(tool) },
+      ...interfaces.dashboard,
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),

@@ -46,6 +46,10 @@ import type { OnCallStore } from './oncall';
 import { METRICS_MESSAGES, type MetricsOutcome } from './metrics';
 import type { AnalysisOutcome, ApprovalRequiredResult, BillingStatus } from './daemon';
 import type { InvestigationOutcome } from './investigate-command';
+import { buildInbox, inboxText, type InboxItem, type InboxSources } from './inbox';
+import { checkImage, diagnosisText, maxBase64Chars, MAX_IMAGE_BYTES, type ImageDiagnosis, type ImageInput } from './image-diagnosis';
+import type { ModelImage } from './llm';
+import type { PanelService } from './panels';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource, type McpProgressEntry } from './agent-state';
 import { DeviceAlertLimiter, type AlertEvent, type AlertFeedLike, type AlertRecord } from './alerts';
 import type { WarRoomView } from './warroom';
@@ -101,6 +105,15 @@ export function lanBindingWarning(host: string): string | null {
 
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 
+/**
+ * Part 3 feature 164: the largest frame when images are on (images.enabled):
+ * a 5 MB image as base64 plus the rest of the frame. Only a `command` frame
+ * that carries an `image` may be this big; anything else over
+ * MAX_MESSAGE_BYTES is still refused. With images off the socket's own cap
+ * stays at MAX_MESSAGE_BYTES.
+ */
+export const MAX_IMAGE_FRAME_BYTES = maxBase64Chars(MAX_IMAGE_BYTES) + MAX_MESSAGE_BYTES;
+
 export const HEADER_DEVICE = 'x-vigyl-device';
 export const HEADER_SIGNATURE = 'x-vigyl-signature';
 export const HEADER_TIMESTAMP = 'x-vigyl-timestamp';
@@ -110,7 +123,8 @@ export const HEADER_NONCE = 'x-vigyl-nonce';
 // Protocol
 // ---------------------------------------------------------------------------
 
-export type ClientMessageType = 'command' | 'approve' | 'deny' | 'pong';
+/** 'inbox' (part 3 feature 167): the agent inbox for this device. Read-only. */
+export type ClientMessageType = 'command' | 'approve' | 'deny' | 'pong' | 'inbox';
 
 export interface ClientMessage {
   id: string;
@@ -125,6 +139,12 @@ export interface ClientMessage {
      * an older daemon drops the field and sends everything.
      */
     low_bandwidth?: boolean;
+    /**
+     * On `command` (part 3 feature 164): a screenshot or photo to diagnose,
+     * PNG or JPEG as base64. The daemon only reads it: nothing runs from an
+     * image. Refused unless images.enabled.
+     */
+    image?: ImageInput;
   };
 }
 
@@ -140,7 +160,9 @@ export type ServerEventType =
    * that request's readable `error`, under the same id, for the paywall.
    * Additive: older apps drop the unknown type and show the error text.
    */
-  | 'billing_limit';
+  | 'billing_limit'
+  /** Part 3 feature 167: the agent inbox, in reply to an `inbox` frame or /inbox. */
+  | 'inbox';
 
 /**
  * The four agents' state, sent to every connected device when it changes and
@@ -222,8 +244,9 @@ export interface ServerEvent {
  * Returns a reason instead of throwing: a malformed frame is an ordinary event
  * on a public-ish socket, not an exceptional one.
  */
-export function parseClientMessage(raw: string): { message?: ClientMessage; reason?: string } {
-  if (raw.length > MAX_MESSAGE_BYTES) return { reason: 'message too large' };
+export function parseClientMessage(raw: string, options: { allowImage?: boolean } = {}): { message?: ClientMessage; reason?: string } {
+  const big = raw.length > MAX_MESSAGE_BYTES;
+  if (big && (options.allowImage !== true || raw.length > MAX_IMAGE_FRAME_BYTES)) return { reason: 'message too large' };
 
   let parsed: unknown;
   try {
@@ -241,12 +264,26 @@ export function parseClientMessage(raw: string): { message?: ClientMessage; reas
   if (id.length > 128) return { reason: 'id too long' };
 
   const type = candidate.type;
-  if (type !== 'command' && type !== 'approve' && type !== 'deny' && type !== 'pong') {
+  if (type !== 'command' && type !== 'approve' && type !== 'deny' && type !== 'pong' && type !== 'inbox') {
     return { reason: `unknown type: ${String(type)}` };
   }
 
   const payload = (candidate.payload ?? {}) as ClientMessage['payload'];
   if (typeof payload !== 'object' || payload === null) return { reason: 'payload is not an object' };
+
+  const rawImage = (payload as { image?: unknown }).image;
+  if (rawImage !== undefined) {
+    // Only a command carries an image, and only where images are on.
+    if (type !== 'command' || options.allowImage !== true) return { reason: 'images are not accepted here' };
+    const image = rawImage as Partial<ImageInput> | null;
+    if (typeof image !== 'object' || image === null || typeof image.mime !== 'string' || typeof image.data !== 'string') return { reason: 'image must be { mime, data }' };
+    const note = typeof payload.text === 'string' ? payload.text.trim().slice(0, 500) : '';
+    return { message: { id, type, payload: { text: note, image: { mime: image.mime, data: image.data } } } };
+  }
+  // A big frame is only ever an image.
+  if (big) return { reason: 'message too large' };
+
+  if (type === 'inbox') return { message: { id, type, payload: {} } };
 
   if (type === 'command') {
     const text = typeof payload.text === 'string' ? payload.text.trim() : '';
@@ -567,6 +604,9 @@ export interface WsDaemonLike {
  */
 export const MOBILE_FEATURES: readonly string[] = ['low_bandwidth', 'logs', 'incidents'];
 
+/** /panel <what to show>, /panel show <id>, /panels (part 3 feature 165). */
+const PANEL_COMMAND = new RegExp('^/panels?( |$)', 'i');
+
 export interface WsServerOptions {
   port?: number;
   /** Defaults to loopback: this daemon runs shell commands. */
@@ -598,6 +638,12 @@ export interface WsServerOptions {
   serverInfoHost?: { hostname?: () => string; platform?: string; arch?: string; now?: () => number };
   /** Test seam: the per-device alert cap (20 a minute) and its clock. */
   alertLimiter?: ConstructorParameters<typeof DeviceAlertLimiter>[0];
+  /** Part 3 feature 167: the agent inbox (daemon.inboxSources()). Absent: /inbox is refused. */
+  inbox?: { sources: InboxSources; maxItems?: number; summaryDays?: number };
+  /** Part 3 feature 164: image diagnosis (images.enabled). Absent: an image frame is refused. */
+  images?: { maxBytes: number; diagnose(image: ModelImage, note: string | undefined, owner: string): Promise<ImageDiagnosis> };
+  /** Part 3 feature 165: /panel and /panels. Absent: refused. */
+  panels?: PanelService;
 }
 
 /** The one plain-HTTP route: a teammate trading an invite for device credentials. */
@@ -708,7 +754,8 @@ export class VigylWebSocketServer {
       void this.onHttp(request, response);
     });
 
-    this.wss = new WebSocketServer({ server: this.http, maxPayload: MAX_MESSAGE_BYTES });
+    // The socket's own cap: an image frame is the only thing allowed past 64 KB.
+    this.wss = new WebSocketServer({ server: this.http, maxPayload: this.options.images === undefined ? MAX_MESSAGE_BYTES : MAX_IMAGE_FRAME_BYTES });
     this.wss.on('connection', (socket, request) => this.onConnection(socket, request));
 
     const host = this.options.host ?? '127.0.0.1';
@@ -1345,6 +1392,9 @@ export class VigylWebSocketServer {
           ...(this.daemon.alerts ? ['alerts'] : []),
           ...MOBILE_FEATURES,
           ...(this.daemon.healthSnapshot ? ['health'] : []),
+          ...(this.options.inbox ? ['inbox'] : []),
+          ...(this.options.images ? ['images'] : []),
+          ...(this.options.panels ? ['panels'] : []),
         ],
       },
     });
@@ -1368,7 +1418,7 @@ export class VigylWebSocketServer {
   }
 
   private async onMessage(client: Connected, raw: string): Promise<void> {
-    const { message, reason } = parseClientMessage(raw);
+    const { message, reason } = parseClientMessage(raw, { allowImage: this.options.images !== undefined });
     if (!message) {
       this.send(client.socket, {
         id: 'unknown',
@@ -1392,6 +1442,20 @@ export class VigylWebSocketServer {
     const owner = { owner: client.deviceId };
 
     try {
+      // Part 3 (164): an image is read and diagnosed, never run. It never reaches the command runner.
+      if (message.type === 'command' && message.payload.image !== undefined) {
+        await this.sendImageDiagnosis(client, message.id, message.payload.image, message.payload.text);
+        return;
+      }
+      // Part 3 (167): the inbox is a view; its Approve and Deny are the ordinary frames below.
+      if (message.type === 'inbox' || (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/inbox')) {
+        this.sendInbox(client.socket, message.id, client.deviceId);
+        return;
+      }
+      if (message.type === 'command' && this.options.panels !== undefined && PANEL_COMMAND.test((message.payload.text ?? '').trim())) {
+        await this.sendPanel(client.socket, message.id, (message.payload.text ?? '').trim());
+        return;
+      }
       if (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/invite') {
         this.sendInvite(client.socket, message.id, client.deviceId);
         return;
@@ -1515,6 +1579,85 @@ export class VigylWebSocketServer {
         type: 'error',
         payload: { message: (error as Error).message },
       });
+    }
+  }
+
+  /** The inbox as this device may see it (inbox.ts): its own approvals and the summaries it may read. */
+  inboxFor(deviceId: string): InboxItem[] | undefined {
+    const inbox = this.options.inbox;
+    if (inbox === undefined) return undefined;
+    return buildInbox(inbox.sources, deviceId, {
+      ...(inbox.maxItems === undefined ? {} : { maxItems: inbox.maxItems }),
+      ...(inbox.summaryDays === undefined ? {} : { summaryDays: inbox.summaryDays }),
+    });
+  }
+
+  private sendInbox(socket: DeviceSocket, id: string, deviceId: string): void {
+    let items: InboxItem[] | undefined;
+    try {
+      items = this.inboxFor(deviceId);
+    } catch (err) {
+      logger.warn('Inbox could not be built', { reason: err instanceof Error ? err.message : String(err) });
+      this.send(socket, { id, type: 'error', payload: { message: 'The inbox could not be built on the server.', data: { status: 'refused' } } });
+      return;
+    }
+    if (items === undefined) {
+      this.send(socket, { id, type: 'error', payload: { message: 'The inbox is not enabled on this server.', data: { status: 'refused' } } });
+      return;
+    }
+    this.send(socket, { id, type: 'inbox', payload: { message: inboxText(items), data: { status: 'inbox', items } } });
+  }
+
+  private async sendImageDiagnosis(client: Connected, id: string, input: ImageInput, note: string | undefined): Promise<void> {
+    const refuse = (message: string): void => {
+      this.send(client.socket, { id, type: 'error', payload: { message, data: { status: 'refused' } } });
+    };
+    const images = this.options.images;
+    if (images === undefined) return refuse('Images are not enabled on this server (images.enabled).');
+    const checked = checkImage(input, images.maxBytes);
+    if (!checked.ok) return refuse(checked.reason);
+    let result: ImageDiagnosis;
+    try {
+      result = await images.diagnose(checked.image, note === '' ? undefined : note, client.deviceId);
+    } catch (err) {
+      logger.warn('Image diagnosis failed', { deviceId: client.deviceId, reason: err instanceof Error ? err.message : String(err) });
+      return refuse(err instanceof Error ? err.message.slice(0, 300) : 'The image could not be read.');
+    }
+    // A tool_result, like any read: the suggested checks are data, not commands.
+    this.send(client.socket, {
+      id,
+      type: 'success',
+      payload: { message: diagnosisText(result), data: { status: 'tool_result', tool: 'image_diagnosis', ...result } },
+    });
+  }
+
+  private async sendPanel(socket: DeviceSocket, id: string, text: string): Promise<void> {
+    const panels = this.options.panels;
+    if (panels === undefined) return;
+    const words = text.split(' ').filter(Boolean);
+    const verb = words[0]?.toLowerCase();
+    try {
+      if (verb === '/panels' && words.length === 1) {
+        const list = panels.list().map((spec) => ({ id: spec.id, title: spec.title, createdAt: spec.createdAt }));
+        const message = list.length === 0 ? 'No saved panels.' : list.map((p) => p.title + ' (' + p.id + ')').join(String.fromCharCode(10));
+        this.send(socket, { id, type: 'success', payload: { message, data: { status: 'tool_result', tool: 'panels', panels: list } } });
+        return;
+      }
+      const outcome = verb === '/panel' && words[1]?.toLowerCase() === 'show' && words.length === 3
+        ? await panels.show(words[2] ?? '')
+        : await panels.create(text.slice((words[0] ?? '').length).trim());
+      if (outcome.status === 'refused') {
+        this.send(socket, { id, type: 'error', payload: { message: outcome.message, data: { status: 'refused' } } });
+        return;
+      }
+      this.send(socket, {
+        id,
+        type: 'success',
+        payload: { message: outcome.text, data: { status: 'tool_result', tool: 'panel', spec: outcome.spec, panels: outcome.resolved, refused: outcome.refused } },
+      });
+    } catch (err) {
+      logger.warn('Panel failed', { reason: err instanceof Error ? err.message : String(err) });
+      this.send(socket, { id, type: 'error', payload: { message: err instanceof Error ? err.message.slice(0, 300) : 'The panel failed.', data: { status: 'refused' } } });
     }
   }
 

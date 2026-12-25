@@ -1749,3 +1749,27 @@ export {
   watchHandoff,
   type HandoffRecord,
 } from './handoff';
+export {
+  CdpBrowserDriver,
+  CdpConnection,
+  browserWebSocketUrl,
+  checkDebugUrl,
+  isSafeSelector,
+} from './browser-agent';
+export {
+  GUI_TOOLS,
+  GuiApprovalStoreGate,
+  GuiRecorder,
+  GuiSession,
+  READ_ACTIONS,
+  appAllowed,
+  classify as classifyGuiStep,
+  urlAllowed,
+  type GuiAction,
+  type GuiDriver,
+  type GuiElementInfo,
+} from './gui-session';
+export { checkImage, diagnoseImage, diagnosisText, type ImageDiagnosis } from './image-diagnosis';
+export { buildInbox, inboxText, renderInboxBody, type InboxItem, type InboxSources } from './inbox';
+export { PanelService, PanelStore, TEMPLATES as PANEL_TEMPLATES, validatePanelDef, type PanelSpec } from './panels';
+export { interfacesWiring, type InterfacesWiring } from './interfaces-wiring';
