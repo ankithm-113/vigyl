@@ -397,7 +397,11 @@ function stringField(value: unknown, key: string): string | undefined {
 
 /** The final message an agent gave: where checkable claims live. */
 function finalText(result: unknown): string {
-  return [stringField(result, 'message'), stringField(result, 'summary'), stringField(result, 'answer')].filter((t): t is string => t !== undefined).join(String.fromCharCode(10));
+  // A custom agent's answer comes back as a tool_result named agent:<name>; any other tool's text is output, not a claim.
+  const agentAnswer = stringField(result, 'status') === 'tool_result' && (stringField(result, 'tool') ?? '').startsWith('agent:') ? stringField(result, 'text') : undefined;
+  return [stringField(result, 'message'), stringField(result, 'summary'), stringField(result, 'answer'), agentAnswer]
+    .filter((t): t is string => t !== undefined)
+    .join(String.fromCharCode(10));
 }
 
 /**
