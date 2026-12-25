@@ -515,7 +515,7 @@ export class VigylDaemon {
   private readonly agentKeys: AgentKeyStore;
   private readonly passports: PassportStore;
   private readonly totp: TotpStore;
-  private readonly delegations: TokenService;
+  private readonly agentTokens: TokenService;
   /** approval id -> the agent it was asked for, so the approval's recheck and audit name it. */
   private readonly approvalAgents = new Map<string, string>();
   /** Part 2: per-server memory, approval learning and its policy suggestions, the reviewer's model. */
@@ -674,7 +674,7 @@ export class VigylDaemon {
     this.agentKeys = new AgentKeyStore(config.workspace_root);
     this.passports = new PassportStore(config.workspace_root, () => this.trustedIssuers());
     this.totp = new TotpStore(config.workspace_root);
-    this.delegations = new TokenService({
+    this.agentTokens = new TokenService({
       keys: new ApiKeyStore(config.workspace_root),
       issuer: () => this.agentKeys.issuer(),
       onIssued: (event) => audit(this.auditState, {
@@ -2552,7 +2552,7 @@ export class VigylDaemon {
   private outboundIdentity(call: McpToolCall, agent: string, approver: ApprovalOwner | undefined): OutboundIdentity {
     if (approver === undefined || !this.mcp.sendsAgentIdentity(call.serverId)) return { agent };
     try {
-      return { agent, delegation: this.delegations.delegation({ approver: String(approver), agent, audience: 'mcp:' + call.serverId, task: call.tool }) };
+      return { agent, delegation: this.agentTokens.delegation({ approver: String(approver), agent, audience: 'mcp:' + call.serverId, task: call.tool }) };
     } catch (err) {
       logger.warn('No delegation token for the tool call', { tool: call.tool, reason: err instanceof Error ? err.message : String(err) });
       return { agent };
