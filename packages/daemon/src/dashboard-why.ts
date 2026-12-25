@@ -123,5 +123,15 @@ export function renderLlmUsageBody(report: UsageReport): string {
     p95Ms: row.p95Ms,
   }))));
   if (report.suggestions.length > 0) parts.push('<h1>Suggestions</h1>' + report.suggestions.map((s) => '<div class="row">' + escapeHtml(s) + '</div>').join(''));
+  // Part 3 feature 176: what cost-aware routing saved, when it made any decision.
+  const savings = report.savings;
+  if (savings !== undefined && savings.answered + savings.fellBack > 0) {
+    parts.push('<h1>Saved by cost-aware routing</h1><p class="note">About ' + escapeHtml(money(savings.netUsd)) + ' this month (estimate): ' +
+      escapeHtml(savings.answered) + ' easy calls answered by the cheap model, ' + escapeHtml(savings.fellBack) + ' fell back to the frontier model.</p>' +
+      '<table><thead><tr><th>Agent / feature</th><th>Cheap model</th><th>Instead of</th><th>Answered</th><th>Fell back</th><th>Saved</th></tr></thead><tbody>' +
+      savings.rows.map((row) => '<tr><td>' + escapeHtml(row.agent + ' / ' + row.feature) + '</td><td>' + escapeHtml(row.cheap) + '</td><td>' + escapeHtml(row.primary) +
+        '</td><td>' + escapeHtml(row.answered) + '</td><td>' + escapeHtml(row.fellBack) + '</td><td>' + escapeHtml(money(row.savedUsd)) + '</td></tr>').join('') +
+      '</tbody></table>');
+  }
   return parts.join(NL);
 }

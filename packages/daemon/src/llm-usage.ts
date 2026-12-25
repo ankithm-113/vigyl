@@ -40,6 +40,68 @@ export const LOW_RISK_FEATURES: ReadonlySet<string> = new Set([
   'status_update',
 ]);
 
+/**
+ * Part 3 feature 176: the features cost-aware routing may send to a cheap or
+ * local model. The low-risk ones plus failure_explanation (read-only text for
+ * a person). Everything else (parsed_command, patch_proposal, confidence,
+ * second_opinion, tool_choice, agent_step, schedule_spec, log_query,
+ * investigation_verdicts) is a decision and stays on the frontier model.
+ */
+export const COST_EASY_FEATURES: ReadonlySet<string> = new Set([...LOW_RISK_FEATURES, 'failure_explanation']);
+
+/** One cost-routing decision (model-routing.ts), for the savings estimate. */
+export interface RoutingEntry {
+  agent: string;
+  feature: string;
+  /** The agent's own model, which the call would otherwise have used. */
+  primary: { provider: Provider; model: string; local: boolean };
+  cheap: { provider: Provider; model: string; local: boolean };
+  /** The cheap model's answer was used (false: it fell back to the primary). */
+  answered: boolean;
+  /** Tokens the cheap call used. */
+  tokens: number;
+  /** Why it fell back: invalid_output, low_confidence, no_answer or an error kind. */
+  reason?: string | undefined;
+}
+
+interface RoutingCell {
+  agent: string;
+  feature: string;
+  primary: string;
+  primaryLocal: boolean;
+  cheap: string;
+  cheapLocal: boolean;
+  answered: number;
+  fellBack: number;
+  answeredTokens: number;
+  fellBackTokens: number;
+  reasons: Record<string, number>;
+}
+
+export interface SavingsRow {
+  agent: string;
+  feature: string;
+  primary: string;
+  cheap: string;
+  answered: number;
+  fellBack: number;
+  /** What the answered calls would have cost on the primary, minus what they cost on the cheap model. */
+  savedUsd: number;
+  /** What the calls that fell back cost on the cheap model, on top of the primary's. */
+  wastedUsd: number;
+  reasons: Record<string, number>;
+}
+
+export interface SavingsReport {
+  answered: number;
+  fellBack: number;
+  savedUsd: number;
+  wastedUsd: number;
+  /** savedUsd - wastedUsd: the estimate shown as "saved". */
+  netUsd: number;
+  rows: SavingsRow[];
+}
+
 export interface UsageEntry {
   agent: string;
   feature: string;
@@ -72,6 +134,8 @@ interface UsageCell {
 interface UsageFile {
   month: string;
   cells: Record<string, UsageCell>;
+  /** Part 3 feature 176: cost-routing decisions. */
+  routing?: Record<string, RoutingCell>;
 }
 
 export interface UsageRow {
@@ -107,6 +171,8 @@ export interface UsageReport {
   byFeature: UsageGroup[];
   mostCostly?: UsageRow;
   suggestions: string[];
+  /** Part 3 feature 176: estimated savings from cost-aware routing this month (always set by the ledger). */
+  savings?: SavingsReport;
 }
 
 /** Nearest-rank percentile of the samples; 0 for none. */
@@ -166,6 +232,41 @@ export class LlmUsageLedger {
     this.save(state);
   }
 
+  /** Part 3 feature 176: one cost-routing decision. */
+  recordRouting(entry: RoutingEntry): void {
+    const state = this.load();
+    const primary = entry.primary.provider + ':' + entry.primary.model;
+    const cheap = entry.cheap.provider + ':' + entry.cheap.model;
+    const key = [entry.agent, entry.feature, primary, cheap].join('|');
+    const routing = state.routing ?? {};
+    const cell: RoutingCell = routing[key] ?? {
+      agent: entry.agent,
+      feature: entry.feature,
+      primary,
+      primaryLocal: entry.primary.local,
+      cheap,
+      cheapLocal: entry.cheap.local,
+      answered: 0,
+      fellBack: 0,
+      answeredTokens: 0,
+      fellBackTokens: 0,
+      reasons: {},
+    };
+    const tokens = Number.isFinite(entry.tokens) && entry.tokens > 0 ? Math.trunc(entry.tokens) : 0;
+    if (entry.answered) {
+      cell.answered += 1;
+      cell.answeredTokens += tokens;
+    } else {
+      cell.fellBack += 1;
+      cell.fellBackTokens += tokens;
+      const reason = entry.reason ?? 'unknown';
+      cell.reasons[reason] = (cell.reasons[reason] ?? 0) + 1;
+    }
+    routing[key] = cell;
+    state.routing = routing;
+    this.save(state);
+  }
+
   /** @param configured every model this config can use, for suggestions. */
   report(configured: ReadonlyArray<{ provider: Provider; model: string }> = []): UsageReport {
     return buildUsageReport(this.load(), configured, this.options.prices);
@@ -187,7 +288,18 @@ export class LlmUsageLedger {
           cells[key] = cell as UsageCell;
         }
       }
-      return { month, cells };
+      const routing: Record<string, RoutingCell> = {};
+      const savedRouting = (parsed as { routing?: unknown }).routing;
+      if (savedRouting !== null && typeof savedRouting === 'object') {
+        for (const [key, value] of Object.entries(savedRouting as Record<string, unknown>)) {
+          const cell = value as Partial<RoutingCell>;
+          if (typeof cell.answered === 'number' && typeof cell.fellBack === 'number' && typeof cell.primary === 'string' && typeof cell.cheap === 'string' &&
+            typeof cell.answeredTokens === 'number' && typeof cell.fellBackTokens === 'number' && typeof cell.agent === 'string' && typeof cell.feature === 'string') {
+            routing[key] = { ...cell, reasons: cell.reasons !== null && typeof cell.reasons === 'object' ? cell.reasons : {} } as RoutingCell;
+          }
+        }
+      }
+      return { month, cells, routing };
     } catch {
       return { month, cells: {} };
     }
@@ -245,7 +357,66 @@ function buildUsageReport(state: UsageFile, configured: ReadonlyArray<{ provider
     byFeature: group(cells, (cell) => cell.feature),
     ...(mostCostly === undefined ? {} : { mostCostly }),
     suggestions: suggestCheaper(rows, configured, prices),
+    savings: buildSavings(Object.values(state.routing ?? {}), prices),
   };
+}
+
+/** USD per million tokens for "provider:model": 0 for a local model unless llm.budget.prices names it. */
+function priceOfSpec(spec: string, local: boolean, prices?: Record<string, number>): number {
+  const at = spec.indexOf(':');
+  const provider = (at < 0 ? spec : spec.slice(0, at)) as Provider;
+  const model = at < 0 ? '' : spec.slice(at + 1);
+  const own = prices?.[model];
+  if (local && !(typeof own === 'number' && Number.isFinite(own) && own >= 0)) return 0;
+  return priceFor(provider, model, prices).usdPerMillion;
+}
+
+/**
+ * The savings estimate: answered tokens x (the primary's price - the cheap
+ * model's), less the tokens of calls that fell back x the cheap model's price.
+ * It assumes the primary would have used as many tokens as the cheap model
+ * did, which is an estimate like every cost here.
+ */
+export function buildSavings(cells: readonly RoutingCell[], prices?: Record<string, number>): SavingsReport {
+  const rows: SavingsRow[] = cells.map((cell) => {
+    const primary = priceOfSpec(cell.primary, cell.primaryLocal, prices);
+    const cheap = priceOfSpec(cell.cheap, cell.cheapLocal, prices);
+    return {
+      agent: cell.agent,
+      feature: cell.feature,
+      primary: cell.primary,
+      cheap: cell.cheap,
+      answered: cell.answered,
+      fellBack: cell.fellBack,
+      savedUsd: Math.max(0, (cell.answeredTokens / 1_000_000) * (primary - cheap)),
+      wastedUsd: (cell.fellBackTokens / 1_000_000) * cheap,
+      reasons: { ...cell.reasons },
+    };
+  }).sort((a, b) => b.savedUsd - a.savedUsd || b.answered - a.answered);
+  const savedUsd = rows.reduce((sum, row) => sum + row.savedUsd, 0);
+  const wastedUsd = rows.reduce((sum, row) => sum + row.wastedUsd, 0);
+  return {
+    answered: rows.reduce((sum, row) => sum + row.answered, 0),
+    fellBack: rows.reduce((sum, row) => sum + row.fellBack, 0),
+    savedUsd,
+    wastedUsd,
+    netUsd: savedUsd - wastedUsd,
+    rows,
+  };
+}
+
+/** The savings lines for `vigyl llm usage` and `vigyl observe llm`; [] when cost routing made no decision. */
+export function formatSavings(savings: SavingsReport | undefined): string[] {
+  if (savings === undefined || savings.answered + savings.fellBack === 0) return [];
+  const lines = ['Cost-aware routing (estimate):',
+    '  Saved about ' + money(savings.netUsd) + ': ' + savings.answered + ' easy calls answered by the cheap model, ' + savings.fellBack +
+      ' fell back to the frontier model (' + money(savings.wastedUsd) + ' spent on those).'];
+  for (const row of savings.rows) {
+    const reasons = Object.entries(row.reasons).map(([reason, n]) => reason + ' ' + n).join(', ');
+    lines.push('  ' + row.agent + ' / ' + row.feature + ': ' + row.cheap + ' instead of ' + row.primary + ', ' + row.answered + ' answered, ' +
+      row.fellBack + ' fell back' + (reasons === '' ? '' : ' (' + reasons + ')') + ', saved ' + money(row.savedUsd));
+  }
+  return lines;
 }
 
 /**
@@ -289,6 +460,7 @@ export function formatUsage(report: UsageReport): string {
     lines.push('  No model calls recorded this month.');
     return lines.join(NL);
   }
+  if (report.savings !== undefined && report.savings.answered > 0) lines.push('  Saved by cost-aware routing: about ' + money(report.savings.netUsd) + ' (estimate)');
   lines.push('', 'By agent:');
   for (const g of report.byAgent) lines.push('  ' + g.name + ': ' + money(g.usd) + ', ' + g.calls + ' calls, ' + g.tokens + ' tokens, p50 ' + g.p50Ms + ' ms, p95 ' + g.p95Ms + ' ms');
   lines.push('', 'By feature:');
@@ -306,5 +478,7 @@ export function formatUsage(report: UsageReport): string {
     lines.push('', 'Suggestions:');
     for (const suggestion of report.suggestions) lines.push('  - ' + suggestion);
   }
+  const savings = formatSavings(report.savings);
+  if (savings.length > 0) lines.push('', ...savings);
   return lines.join(NL);
 }

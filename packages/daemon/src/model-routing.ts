@@ -21,13 +21,26 @@
  * a command, a patch, a tool call, a second opinion, a confidence score or a
  * schedule always goes to the primary: those are the destructive decisions.
  * A failing candidate falls back to the list like any other provider error.
+ *
+ * llm.routing.cost (part 3 feature 176, off by default): an easy feature
+ * (COST_EASY_FEATURES: summaries, explanations, drafts) goes to a cheap or
+ * local model first. Its answer is used only when it parsed (validated() in
+ * llm.ts, the same check as any model) and, when it carries a numeric
+ * `confidence`, that is at least min_confidence. A parse failure, an empty
+ * answer, a refusal, a low confidence or a provider error falls back to the
+ * agent's own chain; 'budget' and 'offline' do not (the operator's rules).
+ * A decision (a command, a patch, a tool call, a confidence score, a second
+ * opinion, a schedule) never goes to the cheap model, whatever the config
+ * lists. Each decision is counted for the savings estimate (llm-usage.ts).
  */
 import type { z } from 'zod/v4';
 import { modelChainSpecs, offlineAllowed, resolveLlm, resolveModelSpec, type LlmAgent, type LlmSettings, type VigylConfig } from './config';
 import { DataMasker, activeDataMask } from './data-mask';
 import { SupervisorError } from './errors';
+import { currentObservability } from './agent-observe';
 import { createProvider, type LlmProvider, type StructuredRequest, type StructuredResponse } from './llm';
-import { LOW_RISK_FEATURES } from './llm-usage';
+import { COST_EASY_FEATURES, LOW_RISK_FEATURES, type RoutingEntry } from './llm-usage';
+import { resolveOpsModel } from './config';
 import { logger } from './logger';
 
 /** The SupervisorError kinds that are the provider's fault: worth the next model. */
@@ -57,11 +70,38 @@ export interface AbRoute {
   label: string;
 }
 
+/** Part 3 feature 176: may this request go to the cheap model? Only an easy feature, and one the rule lists when it lists any. */
+export function costEligible(feature: string, features?: readonly string[]): boolean {
+  if (!COST_EASY_FEATURES.has(feature)) return false;
+  return features === undefined || features.includes(feature);
+}
+
+export interface CostRoute {
+  provider: LlmProvider;
+  local: boolean;
+  label: string;
+  features?: readonly string[] | undefined;
+  minConfidence: number;
+  /** Where each decision is counted; the observability wiring's ledger when not given. */
+  record?: (entry: RoutingEntry) => void;
+}
+
+/** A numeric top-level `confidence` below the floor (0-1, or 0-100 when above 1). */
+export function lowConfidence(parsed: unknown, floor: number): boolean {
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+  const value = (parsed as Record<string, unknown>)['confidence'];
+  if (typeof value !== 'number' || !Number.isFinite(value)) return false;
+  const scaled = value > 1 ? value / 100 : value;
+  return scaled < floor;
+}
+
 export interface RoutedOptions {
   agent: string;
   entries: readonly RouteEntry[];
   sensitive?: 'off' | 'prefer_local' | 'local_only';
   ab?: AbRoute | undefined;
+  /** Part 3 feature 176. */
+  cost?: CostRoute | undefined;
   /** Injected by tests. */
   random?: () => number;
   /** Does this text hold something the data mask would change? */
@@ -110,8 +150,46 @@ export function routedProvider(options: RoutedOptions): LlmProvider {
         }
       }
       const ab = options.ab;
+      let abPicked = false;
       if (ab !== undefined && !restricted && abEligible(req.schemaName, ab.features) && random() * 100 < ab.percent) {
         chain = [{ provider: ab.provider, local: false, label: ab.label }, ...chain];
+        abPicked = true;
+      }
+      const cost = options.cost;
+      // A sensitive request restricted to local models may use the cheap one only when it is local too.
+      if (cost !== undefined && !abPicked && (!restricted || cost.local) && costEligible(req.schemaName, cost.features)) {
+        const primary = chain[0]!;
+        const note = (answered: boolean, tokens: number, reason?: string) => {
+          const entry: RoutingEntry = {
+            agent: options.agent,
+            feature: req.schemaName,
+            primary: { provider: primary.provider.name, model: primary.provider.model, local: primary.local },
+            cheap: { provider: cost.provider.name, model: cost.provider.model, local: cost.local },
+            answered,
+            tokens,
+            ...(reason === undefined ? {} : { reason }),
+          };
+          try {
+            (cost.record ?? ((e: RoutingEntry) => currentObservability().usage?.recordRouting(e)))(entry);
+          } catch (err) {
+            logger.debug('Cost-routing record skipped', { reason: err instanceof Error ? err.message : String(err) });
+          }
+        };
+        try {
+          const response = await cost.provider.structured(req);
+          if (response.parsed !== undefined && !lowConfidence(response.parsed, cost.minConfidence)) {
+            note(true, response.totalTokens);
+            return response;
+          }
+          const reason = response.parsed === undefined ? 'no_answer' : 'low_confidence';
+          note(false, response.totalTokens, reason);
+          logger.info('The cheap model did not settle an easy task; asking the agent model', { agent: options.agent, feature: req.schemaName, reason });
+        } catch (err) {
+          const kind = err instanceof SupervisorError ? err.kind : 'unknown';
+          if (kind !== 'invalid_output' && !shouldFallBack(err)) throw err;
+          note(false, 0, kind);
+          logger.info('The cheap model failed an easy task; asking the agent model', { agent: options.agent, feature: req.schemaName, reason: kind });
+        }
       }
       for (let i = 0; i < chain.length; i += 1) {
         const entry = chain[i]!;
@@ -134,6 +212,26 @@ export function routedProvider(options: RoutedOptions): LlmProvider {
 
 type RoutingConfig = Pick<VigylConfig, 'provider' | 'openai' | 'anthropic' | 'ollama' | 'lmstudio' | 'gemini' | 'openai_compatible' | 'llm'>;
 
+/** llm.routing.cost as a route, or undefined when it is off or its model is unusable. */
+function costRouteFor(config: RoutingConfig, agent: string, budgetAgent: string): CostRoute | undefined {
+  const rule = config.llm?.routing?.cost;
+  if (rule === undefined || !rule.enabled) return undefined;
+  try {
+    const settings = rule.cheap !== undefined ? resolveModelSpec(config, rule.cheap) : resolveOpsModel(config);
+    if (settings === undefined) return undefined;
+    return {
+      provider: createProvider(settings, budgetAgent, 'cost'),
+      local: offlineAllowed(settings),
+      label: rule.cheap ?? 'ops_model:' + settings.model,
+      features: rule.features,
+      minConfidence: rule.min_confidence,
+    };
+  } catch (err) {
+    logger.warn('The cost-routing model is not usable; cost routing is off for this agent', { agent, reason: err instanceof Error ? err.message : String(err) });
+    return undefined;
+  }
+}
+
 function entryFor(config: RoutingConfig, settings: LlmSettings, budgetAgent: string, label: string, variant?: string): RouteEntry {
   return { provider: createProvider(settings, budgetAgent, variant), local: offlineAllowed(settings), label };
 }
@@ -150,7 +248,8 @@ export function createAgentProvider(config: RoutingConfig, agent: LlmAgent | 'de
   const abRule = routing?.ab.find((rule) => rule.agent === agent);
   const sensitive = routing?.sensitive ?? 'off';
   const primaryLabel = specs[0] ?? primarySettings.provider + ':' + primarySettings.model;
-  if (specs.length <= 1 && abRule === undefined && sensitive === 'off') return createProvider(primarySettings, budgetAgent);
+  const cost = costRouteFor(config, agent, budgetAgent);
+  if (specs.length <= 1 && abRule === undefined && sensitive === 'off' && cost === undefined) return createProvider(primarySettings, budgetAgent);
 
   const entries: RouteEntry[] = [entryFor(config, primarySettings, budgetAgent, primaryLabel)];
   for (const spec of specs.slice(1)) {
@@ -173,5 +272,5 @@ export function createAgentProvider(config: RoutingConfig, agent: LlmAgent | 'de
       logger.warn('The A/B candidate model is not usable; A/B is off for this agent', { agent, reason: err instanceof Error ? err.message : String(err) });
     }
   }
-  return routedProvider({ agent: budgetAgent, entries, sensitive, ...(ab === undefined ? {} : { ab }) });
+  return routedProvider({ agent: budgetAgent, entries, sensitive, ...(ab === undefined ? {} : { ab }), ...(cost === undefined ? {} : { cost }) });
 }
