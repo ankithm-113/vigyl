@@ -7,6 +7,7 @@
   "types": "dist/index.d.ts",
   "bin": {
     "vigyl-mcp-firebase": "dist/firebase/index.js",
+    "vigyl-mcp-self": "dist/self/index.js",
     "vigyl-mcp-github": "dist/github/index.js",
     "vigyl-mcp-database": "dist/database/index.js",
     "vigyl-mcp-vercel": "dist/vercel/index.js",
