@@ -1,0 +1,4 @@
+# Data files with checksums or exact contents: always LF, on every platform.
+runbooks/** text eol=lf
+packages/cli/templates/** text eol=lf
+plugins/registry.json text eol=lf

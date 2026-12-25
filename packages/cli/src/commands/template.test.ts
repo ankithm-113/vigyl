@@ -14,7 +14,8 @@ let workspace: string;
 let configPath: string;
 
 beforeEach(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vigyl-template-'));
+  // The native realpath: on Windows it expands 8.3 short names (RUNNER~1), as the code's paths do.
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vigyl-template-')));
   workspace = path.join(dir, 'ws');
   fs.mkdirSync(workspace);
   configPath = path.join(dir, 'vigyl.config.json');
