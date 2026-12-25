@@ -229,6 +229,11 @@ export interface ServerEvent {
      * frames). Additive.
      */
     features?: string[];
+    /**
+     * Part 3 feature 142: the trace record behind this result or approval
+     * (vigyl why <id>, the dashboard's /why/<id>). Additive.
+     */
+    traceId?: string;
   };
 }
 
@@ -1660,6 +1665,12 @@ export function agentStateEvent(state: Readonly<AgentState>, progress?: readonly
  * two buttons, which is the reason this interface exists at all.
  */
 export function toEvent(id: string, result: unknown): ServerEvent {
+  const event = toEventUntraced(id, result);
+  const traceId = ((result ?? {}) as Record<string, unknown>)['traceId'];
+  return typeof traceId === 'string' ? { ...event, payload: { ...event.payload, traceId } } : event;
+}
+
+function toEventUntraced(id: string, result: unknown): ServerEvent {
   const value = (result ?? {}) as Record<string, unknown>;
 
   switch (value.status) {

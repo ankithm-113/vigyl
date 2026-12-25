@@ -32,6 +32,7 @@ import {
 } from './plugin-permissions';
 import { PluginNetworkProxy, proxyEnv } from './plugin-proxy';
 import { agentMeta, type OutboundIdentity } from './agent-identity';
+import { observeToolCall } from './agent-observe';
 
 import { checkMcpAccess, type McpAccessConfig } from './mcp-access';
 import { explainVersionRefusal, watchProtocolVersion, type ProtocolInfo } from './mcp-compat';
@@ -643,11 +644,18 @@ export class McpHub {
   async callTool(name: string, args: Record<string, unknown>, options: HubCallOptions = {}): Promise<McpCallResult> {
     // mcp_access first, before any agent shows as busy: a refused call never reaches a server.
     this.checkAccess(name, options);
-    if (!this.agentState) return this.callToolImpl(name, args, options.identity);
-    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args, options.identity), {
+    // Part 3: a span and a trace entry per tool call (agent-observe.ts); never changes the result.
+    const tool = this.findTool(name);
+    const info = {
+      risk: tool === undefined ? ('unknown' as const) : tool.destructive ? ('destructive' as const) : tool.readOnly ? ('read' as const) : ('write' as const),
+      server: tool?.serverId,
+    };
+    const reporter = this.agentState;
+    if (!reporter) return observeToolCall(name, info, args, () => this.callToolImpl(name, args, options.identity));
+    return observeToolCall(name, info, args, () => reporter.track('mcpGuy', 'calling', () => this.callToolImpl(name, args, options.identity), {
       // Tools report failure in the result, not by rejecting.
       succeeded: (result) => result?.isError !== true,
-    });
+    }));
   }
 
   /** Throws McpAccessError when the requester's role may not use the tool's server. */

@@ -142,7 +142,7 @@ describe('policy in handleCommand (before approvalReasons)', () => {
     const { d, s, b } = await start();
     s.parses.push(parsed());
     const result = await d.handleCommand('run ok', noop, { owner: 42 });
-    assert.deepEqual(result, { status: 'rejected', command: 'node ok.js', reason: 'Not this one.' });
+    assert.deepEqual({ ...result, traceId: undefined }, { status: 'rejected', command: 'node ok.js', reason: 'Not this one.', traceId: undefined });
     assert.equal(b.counts.refunded, 1);
     const logged = auditTypes('policy_decision');
     assert.equal(logged.length, 1);
@@ -191,7 +191,7 @@ describe('policy in handleCommand (before approvalReasons)', () => {
     const id = approvalId(await d.handleCommand('run ok', noop, { owner: 42 }));
     writePolicy({ version: 1, rules: [{ id: 'freeze', match: {}, action: 'deny', message: 'Change freeze.' }] });
     const result = await d.approve(id, noop, { owner: 42 });
-    assert.deepEqual(result, { status: 'rejected', command: 'node ok.js', reason: 'Change freeze.' });
+    assert.deepEqual({ ...result, traceId: undefined }, { status: 'rejected', command: 'node ok.js', reason: 'Change freeze.', traceId: undefined });
   });
 });
 

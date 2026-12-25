@@ -258,7 +258,10 @@ describe('a custom agent in the daemon', () => {
     running = h.daemon;
 
     const result = await h.daemon.handleCommand('/agent ci-checker did CI pass on main?', noProgress, { owner: 7 });
-    assert.deepEqual(result, {
+    // Part 3: the result also carries its trace id.
+    assert.equal(typeof result.traceId, 'string');
+    assert.deepEqual({ ...result, traceId: undefined }, {
+      traceId: undefined,
       status: 'tool_result', tool: 'agent:ci-checker', description: 'Agent ci-checker', text: 'CI on main is passing.', isError: false,
     });
     assert.deepEqual(h.toolCalls, [{ name: 'ci_status', arguments: { ref: 'main' } }]);

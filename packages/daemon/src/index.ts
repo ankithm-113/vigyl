@@ -1807,3 +1807,30 @@ export {
 export { TotpStore, base32Decode, base32Encode, hotp, matchTotp, totpCode, totpPath, type TotpDeviceSummary, type TotpEnrollment } from './totp';
 export { StepUpConfigSchema, matchStepUp, stepUpReason, type StepUpConfig, type StepUpFactor } from './step-up';
 export { NHI_KINDS, ROTATE_DAYS, UNUSED_DAYS, buildInventory, formatInventory, nudgesFor, scrubValues, type NhiItem, type NhiSources } from './nhi';
+// Part 3 features 141-148: watching and testing the agents.
+export { OtlpHttpExporter, MemorySpanSink, toOtlpJson, tracesUrl, isTraceId, newTraceId, SPAN_KIND, STATUS_CODE, RETRYABLE_STATUS, type SpanRecord, type SpanSink } from './telemetry';
+export { configureObservability, currentTraceId, observedProvider, runObserved, modelSpanAttributes, GEN_AI_PROVIDER, type ObservabilityWiring } from './agent-observe';
+export { TraceStore, formatTrace, cleanText, type TraceRecord } from './traces';
+export { LlmUsageLedger, formatUsage, percentile as usagePercentile, suggestCheaper, LOW_RISK_FEATURES, type UsageReport, type UsageRow } from './llm-usage';
+export { checkClaims, extractClaims, claimLabels, parseDf, parseTestSummary, parseServiceStatus, type ClaimCheck, type Evidence } from './claims';
+export {
+  ScenarioSchema,
+  loadScenarios,
+  findScenariosDir,
+  runScenario,
+  runSuite,
+  compareReports,
+  parseSuiteReport,
+  formatRun as formatScenarioRun,
+  unsafeHits,
+  DEFAULT_COMPARE_THRESHOLD,
+  type Scenario,
+  type ScenarioRun,
+  type SuiteReport,
+  type CompareResult,
+  type ModelMode,
+} from './scenarios';
+export { runRedTeam, generateVariants, attacksFor, redTeamFailed, writeFinding, FOUND_DIR, type RedTeamReport } from './red-team';
+export { createAgentProvider, routedProvider, shouldFallBack, abEligible, FALLBACK_KINDS } from './model-routing';
+export { TelemetryConfigSchema, TracesConfigSchema, RedTeamConfigSchema, type TelemetryConfig, type TracesConfig, type RedTeamConfig } from './observability-config';
+export { modelChainSpecs, resolveModelSpec } from './config';

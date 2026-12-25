@@ -43,6 +43,7 @@ import {
   loadOrCreateServerId,
   loadConfig,
   logger,
+  LlmUsageLedger,
   redactSecrets,
   selfHealNotice,
   setupDashboardSaml,
@@ -65,6 +66,8 @@ import {
   whatsappOptionsFromConfig,
 } from '@vigylx/daemon';
 import { removePidFile, writePidRecord } from './service';
+import { cliSpawner, startRedTeamSchedule } from './red-team-schedule';
+import { configuredModels } from './commands/observe';
 
 export async function runForeground(cwd: string = process.cwd()): Promise<number> {
   let config;
@@ -88,6 +91,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
   });
 
   await daemon.start();
+  // Part 3 feature 147: red_team.enabled runs the red-team scenarios on a schedule, in a child process.
+  const stopRedTeam = startRedTeamSchedule(config, cliSpawner(process.argv[1] ?? '', cwd));
   // Month 14: Telegram is a channel in the daemon's registry, which starts it
   // now (and stops it first on shutdown). Every request it receives goes
   // through the registry's dispatch.
@@ -206,6 +211,9 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       stateDir: path.join(workspaceRoot, '.vigyl'),
       // Part 2: the open war rooms at /warroom, read-only.
       warRooms: daemon.warRooms,
+      // Part 3: /why and /why/<id> (trace records) and /llm (model cost and latency), token session only.
+      why: daemon.traces,
+      llmUsage: () => new LlmUsageLedger({ stateDir: path.join(workspaceRoot, '.vigyl'), prices: config.llm?.budget?.prices }).report(configuredModels(config)),
       // Month 16: the workflow editor at /workflows (validated JSON; dry run only).
       ...(config.workflows?.enabled === false ? {} : { workflows: daemon.workflowEditor() }),
       // Month 16: /recordings and the player, and the terminal's own session
@@ -508,6 +516,7 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
     void (async () => {
       try {
         // Telegram and Slack are channels now: daemon.stop() stops them first.
+        stopRedTeam();
         if (relay) await relay.stop();
         if (ws) await ws.stop();
         if (dashboard) await dashboard.stop();
