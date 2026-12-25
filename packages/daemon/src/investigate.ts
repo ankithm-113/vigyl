@@ -322,7 +322,7 @@ export function evidenceBlock(parts: {
           .join(NL);
   return [
     'Incident:',
-    fence(cleanOutput(incidentText, 2_000)),
+    fence(cleanOutput(incidentText, 2_000), 'incident text'),
     '',
     'Recent alerts:',
     fence(cleanOutput(alertText, MAX_EVIDENCE_CHARS)),
@@ -330,7 +330,7 @@ export function evidenceBlock(parts: {
     `Health now (measured by Vigyl): ${healthText}`,
     '',
     'Log analysis of the service:',
-    fence(cleanOutput(parts.logs ?? 'not available', MAX_EVIDENCE_CHARS)),
+    fence(cleanOutput(parts.logs ?? 'not available', MAX_EVIDENCE_CHARS), 'investigation logs'),
     '',
     'Changes before the incident, most suspicious first:',
     fence(cleanOutput(changeText, MAX_EVIDENCE_CHARS)),
@@ -513,7 +513,7 @@ function checksBlock(hypotheses: ReadonlyArray<{ title: string; rationale: strin
     for (const check of hypothesis.checks) {
       const header = `Check ${check.id} (${check.kind} ${check.name} ${JSON.stringify(check.args)}): ${check.status}` + (check.reason ? ` (${check.reason})` : '');
       parts.push(header);
-      if (check.status === 'ok' || check.status === 'failed') parts.push(fence(check.output));
+      if (check.status === 'ok' || check.status === 'failed') parts.push(fence(check.output, 'investigation evidence'));
     }
     parts.push('');
   });

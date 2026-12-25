@@ -158,6 +158,73 @@ portsCommand
     finish(await portsBaseline(options));
   });
 
+// Part 2 (98-100): bans and drift, on this machine.
+const bansCommand = program.command('bans').description('Addresses banned by Vigyl (proposed by the login watcher, approved in the app)');
+bansCommand
+  .command('list')
+  .description('The ban list, with when each ban expires')
+  .option('--json', 'print the bans as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { bansList } = await import('./commands/security');
+    finish(await bansList(options));
+  });
+bansCommand
+  .command('remove <ip>')
+  .description('Lift a ban now')
+  .action(async (ip: string) => {
+    const { bansRemove } = await import('./commands/security');
+    finish(await bansRemove(ip));
+  });
+
+const driftCommand = program.command('drift').description('Config files compared with git, and the firewall snapshot');
+driftCommand
+  .command('add <path>')
+  .description('Watch a live config file against a file in a local git clone (Vigyl never clones)')
+  .requiredOption('--repo <repo>', 'a git URL (with --clone) or a local clone')
+  .requiredOption('--ref <ref>', 'the branch, tag or commit')
+  .requiredOption('--file <file>', 'the path of the file inside the repository')
+  .option('--clone <dir>', 'the local clone of --repo, when --repo is a URL')
+  .option('--json', 'print the entry as JSON')
+  .action(async (live: string, options: { repo: string; ref: string; file: string; clone?: string; json?: boolean }) => {
+    const { driftAdd } = await import('./commands/security');
+    finish(await driftAdd(live, options));
+  });
+driftCommand
+  .command('list')
+  .description('The watched config files')
+  .option('--json', 'print them as JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { driftList } = await import('./commands/security');
+    finish(await driftList(options));
+  });
+driftCommand
+  .command('check [id]')
+  .description('Compare now and show the diff, secrets redacted (exit 2 when a file differs)')
+  .option('--json', 'print the results as JSON')
+  .action(async (id: string | undefined, options: { json?: boolean }) => {
+    const { driftCheck } = await import('./commands/security');
+    finish(await driftCheck(id, options));
+  });
+driftCommand
+  .command('remove <id>')
+  .description('Stop watching a file')
+  .action(async (id: string) => {
+    const { driftRemove } = await import('./commands/security');
+    finish(await driftRemove(id));
+  });
+driftCommand
+  .command('baseline <what>')
+  .description('Approve the current firewall rules as the snapshot (what: firewall; for ports use vigyl ports baseline)')
+  .action(async (what: string) => {
+    if (what !== 'firewall') {
+      console.error('Only "vigyl drift baseline firewall" is here; the ports baseline is "vigyl ports baseline".');
+      finish(1);
+      return;
+    }
+    const { driftBaselineFirewall } = await import('./commands/security');
+    finish(await driftBaselineFirewall());
+  });
+
 program
   .command('service-map')
   .description('Discovered systemd services, containers and ports, linked, with unhealthy ones marked')

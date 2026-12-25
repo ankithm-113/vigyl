@@ -65,13 +65,17 @@ export const MAX_PATTERN_CHARS = 500;
 export const MAX_SUBJECT_CHARS = 8192;
 export const MAX_RULES = 200;
 
-export const POLICY_ROLES = ['owner', 'admin', 'member', 'viewer'] as const;
+export const POLICY_ROLES = ['owner', 'admin', 'member', 'viewer', 'junior', 'contractor'] as const;
 export type PolicyRole = (typeof POLICY_ROLES)[number];
 /** Who is asking. 'api' (a REST key) and 'system' (a webhook) are not people. */
 export type RequesterRole = PolicyRole | 'api' | 'system';
 
-/** owner > admin > member > viewer. role:admin is met by an admin or the owner. */
-const ROLE_RANK: Readonly<Record<RequesterRole, number>> = { owner: 4, admin: 3, member: 2, viewer: 1, api: 0, system: 0 };
+/**
+ * owner > admin > member > viewer, junior, contractor. role:admin is met by an
+ * admin or the owner. Junior and contractor (feature 101, safe-mode.ts) rank
+ * with viewer: they never meet role:member or above as approvers.
+ */
+const ROLE_RANK: Readonly<Record<RequesterRole, number>> = { owner: 4, admin: 3, member: 2, viewer: 1, junior: 1, contractor: 1, api: 0, system: 0 };
 
 export const RISKS = ['read', 'write', 'destructive'] as const;
 export type Risk = (typeof RISKS)[number];
@@ -288,7 +292,7 @@ export function normalizeEnv(name: string): string {
   return ENV_ALIASES[lower] ?? lower;
 }
 
-const APPROVER_PATTERN = new RegExp('^(?:role:(?:owner|admin|member|viewer)|user:[^ ]{1,256})$');
+const APPROVER_PATTERN = new RegExp('^(?:role:(?:owner|admin|member|viewer|junior|contractor)|user:[^ ]{1,256})$');
 
 const MatchSchema = z.strictObject({
   command: z.string().optional(),
@@ -339,6 +343,14 @@ export interface CompiledRule {
   approvers: readonly string[];
   message?: string;
   unlessGrant?: string;
+  /**
+   * Feature 101 (safe-mode.ts builds these; policy.json cannot): an
+   * allow_only rule that also allows these commands and tools, and that
+   * ESCALATES what it does not allow, as a require_approval with its
+   * approvers, instead of denying it.
+   */
+  allow?: { commands: readonly RegExp[]; tools: readonly string[] };
+  escalate?: boolean;
 }
 
 export interface Policy {
@@ -773,6 +785,15 @@ function ruleMatches(rule: CompiledRule, request: PolicyRequest): boolean {
   return true;
 }
 
+/** An allow_only rule's risk list, or (safe mode) one of its allowed commands or tools. */
+function allowOnlySatisfied(rule: CompiledRule, request: PolicyRequest): boolean {
+  if (rule.risk !== undefined && rule.risk.has(request.risk)) return true;
+  const allow = rule.allow;
+  if (allow === undefined) return false;
+  if (request.kind === 'tool') return request.tool !== undefined && allow.tools.includes(request.tool);
+  return allow.commands.some((pattern) => pattern.test(request.subject));
+}
+
 function windowApplies(rule: CompiledRule, at: Date): boolean {
   if (rule.window === undefined) return true;
   const inside = inWindow(rule.window.window, at);
@@ -803,7 +824,12 @@ export function evaluate(policy: Policy, request: PolicyRequest): PolicyDecision
       return { action: 'deny', ruleId: rule.id, message: rule.message ?? 'Policy rule "' + rule.id + '" does not allow this.' };
     }
     if (rule.action === 'allow_only') {
-      if (rule.risk === undefined || !rule.risk.has(request.risk)) {
+      if (!allowOnlySatisfied(rule, request)) {
+        // Safe mode: never refused silently, put to its approvers instead.
+        if (rule.escalate === true) {
+          approvals.push(rule);
+          continue;
+        }
         return {
           action: 'deny',
           ruleId: rule.id,

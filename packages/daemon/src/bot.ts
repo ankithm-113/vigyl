@@ -1164,7 +1164,8 @@ export class TelegramInterface {
    * only files a destructive command for approval.
    */
   private installBuiltinHealthCommands(): void {
-    for (const name of ['health', 'uptime', 'ports', 'servicemap', 'forecast'] as const) {
+    // Part 2 (97-100): /bans, /ban and /drift go the same way; a ban or restore is only proposed.
+    for (const name of ['health', 'uptime', 'ports', 'servicemap', 'forecast', 'bans', 'ban', 'drift'] as const) {
       this.bot.command(name, async (ctx) => {
         await ctx.replyWithChatAction('typing').catch(() => undefined);
         try {
@@ -1592,6 +1593,8 @@ const HELP = `<b>Vigyl command reference</b>
 /ports — what listens on which port (/ports stop &lt;pid&gt; asks first)
 /servicemap — systemd services, containers and ports, linked
 /forecast — when disk, memory or connections will run out
+/bans — addresses Vigyl has banned; /ban &lt;ip&gt; proposes one (approve in the app)
+/drift — ports, firewall and config files against what was approved (/drift restore &lt;id&gt; asks first)
 /analyze &lt;file or service&gt; — what is wrong in a log (commands it suggests are not run)
 /investigate &lt;incident or alert id&gt; — likely root causes, checked with read-only tools
 /agent &lt;name&gt; &lt;request&gt; — ask one of your custom agents (vigyl agent list)

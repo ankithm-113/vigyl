@@ -1588,3 +1588,54 @@ export {
   type FailureExplanation,
 } from './failure-explain';
 export { badgeSlug, badgesDir, buildBadges, lastDeployFromAudit, renderBadge, writeBadges, type BadgeFile } from './status-badges';
+
+// Part 2 (97-102): security and trust.
+export {
+  AutoBanConfigSchema,
+  DriftConfigSchema,
+  LoginWatchConfigSchema,
+  SafeModeConfigSchema,
+  type AutoBanConfig,
+  type DriftConfig,
+  type LoginWatchConfig,
+  type SafeModeConfig,
+} from './security-trust-config';
+export { cidrContains, isPrivateIp, networkKey, parseCidr, parseIp, parseIpv4, parseIpv6, type ParsedIp } from './ip-address';
+export { LoginDetector, LoginWatcher, formatLoginFinding, loginCommand, parseSshdLines, parseWindowsLogons, type LoginEvent, type LoginFinding } from './login-watch';
+export {
+  BanAllowList,
+  BanManager,
+  banCommand,
+  checkBanTarget,
+  readBans,
+  sshClientAddress,
+  unbanCommand,
+  type BanRecord,
+} from './auto-ban';
+export {
+  FirewallDriftTracker,
+  diffRules,
+  firewallCommand,
+  formatFirewallDiff,
+  normalizeFirewall,
+  readFirewall,
+  readFirewallBaseline,
+  snapshotFrom,
+  writeFirewallBaseline,
+  type FirewallSnapshot,
+} from './firewall-drift';
+export { PortDriftTracker, diffListeners, formatListenerChange, type ListenerChange } from './ports';
+export { ConfigDrift, diffText, formatDriftCheck, readDriftEntries, redactLine, type DriftCheck, type DriftEntry } from './config-drift';
+export { SecurityTrust, formatBans, parseSecurityCommand, type SecurityAction } from './security-trust';
+export { SAFE_MODE_ROLES, safeModeRules, withSafeMode } from './safe-mode';
+export {
+  InjectionScope,
+  addInjectionReasons,
+  checkUntrusted,
+  injectionReason,
+  injectionWarning,
+  scanForInjection,
+  withInjectionScope,
+  type InjectionFinding,
+  type InjectionScan,
+} from './injection-shield';

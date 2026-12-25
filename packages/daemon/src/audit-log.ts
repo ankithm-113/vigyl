@@ -79,6 +79,13 @@ export const AUDIT_EVENT_TYPES = [
   'handover',
   // Part 2, features 85-90: detail.feature is previews, freeze, canary or deps; detail.step says what happened.
   'dev_workflow',
+  // Part 2 features 97-102: a login-watch finding, a ban (detail.step proposed, applied,
+  // removed, expired or refused), a port, firewall or config drift (detail.kind), and
+  // suspicious content found in data given to a model (detail.kinds).
+  'login_alert',
+  'ip_ban',
+  'drift',
+  'injection_suspected',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

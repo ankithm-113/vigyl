@@ -164,6 +164,9 @@ import { explainFailure as explainFailureFlow, type FailureExplainRequest, type 
 import { buildDryRun, formatDryRun, parseDryRunCommand, type DryRunCommand } from './dry-run';
 import { commandRisk as policyCommandRisk } from './policy';
 import { loadCatalog } from './catalog';
+import { InjectionScope, addInjectionReasons, checkUntrusted, currentInjectionScope, injectionWarning, withInjectionScope, type InjectionHit } from './injection-shield';
+import { SecurityTrust, parseSecurityCommand } from './security-trust';
+import { safeModeRules, withSafeMode, type SafeModeRules } from './safe-mode';
 
 export const DAEMON_VERSION = '1.6.0';
 
@@ -395,6 +398,8 @@ export interface AppApprovalRoute {
   approvers(): readonly ApprovalDelegate[];
   /** Show a pending approval on those devices (a hitl_request frame). */
   push(result: ApprovalRequiredResult, requestedBy: string): void;
+  /** Part 2 feature 98: the address each paired device last connected from (never banned). */
+  deviceAddresses?(): readonly string[];
 }
 
 export class DaemonNotStartedError extends Error {
@@ -477,6 +482,10 @@ export class VigylDaemon {
   private readonly suggestionApprovals: ApprovalStore<PolicySuggestion>;
   private readonly reviewerLlm: LlmProvider | undefined;
   private readonly teamRoles: TeamRoles;
+  /** Part 2 (97-100): login watch, bans, port/firewall/config drift and their approvals. */
+  readonly securityTrust: SecurityTrust;
+  /** Part 2 feature 101: the junior and contractor policy rules (safe-mode.ts). */
+  private readonly safeMode: SafeModeRules;
   private grantTimer: NodeJS.Timeout | undefined;
   /** Part 2 feature 114: re-validates an MSP client licence so its counts reach the board. */
   private healthReportTimer: NodeJS.Timeout | undefined;
@@ -618,6 +627,8 @@ export class VigylDaemon {
       (call) => `${call.tool} ${JSON.stringify(call.args)}`,
     );
     this.policyCache = new PolicyCache(config.workspace_root);
+    this.safeMode = safeModeRules(config.safe_mode);
+    for (const error of this.safeMode.errors) logger.warn('safe_mode entry ignored', { error });
     this.grants = new GrantStore({ stateDir: path.join(config.workspace_root, '.vigyl') });
     this.grantApprovals = new ApprovalStore<GrantRequest>(
       config.hitl.timeout_seconds,
@@ -759,6 +770,26 @@ export class VigylDaemon {
     // An alert while an incident is open is kept on its timeline; the feed itself is a ring in memory.
     this.alerts.on((alert) => {
       this.incidents.recordAlert(alert);
+    });
+    // Part 2 (97-100). Everything it proposes is destructive: approved in the app, by an admin or the owner.
+    this.securityTrust = new SecurityTrust({
+      stateDir: this.auditState,
+      workspaceRoot: config.workspace_root,
+      analyzePaths: config.analyze?.paths ?? [],
+      config: { login_watch: config.login_watch, auto_ban: config.auto_ban, drift: config.drift },
+      timeoutSeconds: config.hitl.timeout_seconds,
+      isAdmin: (claimer) => claimer !== undefined && !isApiOwner(claimer) && roleAtLeast(this.roleOf(claimer), 'admin'),
+      appApprovers: () => this.appApprovers(),
+      deviceAddresses: () => this.appRoute?.deviceAddresses?.() ?? [],
+      notify: (notice) => {
+        this.alerts.publish({ source: notice.source, level: notice.level, title: notice.title, text: notice.text });
+        const chatIds = this.monitor.subscribedChatIds;
+        if (chatIds.length > 0) this.onHealthAlert?.(chatIds, [{ metric: 'security', message: notice.title + ': ' + notice.text }]);
+      },
+      propose: (title, text, approval) => {
+        this.counts.approvalsRequested += 1;
+        this.emitProposal({ title, text, approval });
+      },
     });
     // Part 2 (91, 92, 94-96). Every callback is read lazily: the hub and the policy come later.
     this.teamProcess = new TeamProcess({
@@ -960,6 +991,7 @@ export class VigylDaemon {
     this.backupVerifier.start();
     this.teamProcess.start();
     this.devWorkflow.start();
+    this.securityTrust.start();
     // Only logs expiries: GrantStore.active() checks the clock on every use.
     this.grantTimer = setInterval(() => {
       try {
@@ -1002,6 +1034,7 @@ export class VigylDaemon {
     this.backupVerifier.stop();
     this.teamProcess.stop();
     this.devWorkflow.stop();
+    this.securityTrust.stop();
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
     this.k8sTimer = undefined;
     if (this.grantTimer !== undefined) clearInterval(this.grantTimer);
@@ -1153,6 +1186,30 @@ export class VigylDaemon {
     options: HandleOptions = {},
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
+    // Feature 102: every fence built for this request records suspicious
+    // content here; it can only add an approval reason and a warning.
+    const scope = new InjectionScope((hit) => this.auditInjection(hit, options.owner));
+    const result = await withInjectionScope(scope, () => this.handleCommandInScope(userMessage, onProgress, options));
+    return withInjectionNotice(result, scope);
+  }
+
+  /** Feature 102: one audit entry per suspicious piece of data given to a model. */
+  private auditInjection(hit: InjectionHit, owner: ApprovalOwner | undefined): void {
+    audit(this.auditState, {
+      type: 'injection_suspected',
+      actor: owner === undefined ? 'system' : String(owner),
+      target: hit.source.slice(0, 100),
+      outcome: 'success',
+      detail: { kinds: hit.findings.map((finding) => finding.kind), samples: hit.findings.map((finding) => finding.sample).slice(0, 3) },
+    });
+  }
+
+  private async handleCommandInScope(
+    userMessage: string,
+    onProgress: ProgressReporter,
+    options: HandleOptions,
+  ): Promise<CommandResult> {
+    if (!this.running) throw new DaemonNotStartedError();
 
     // Month 13: incident commands run nothing, call no router and are not billed.
     if (isIncidentCommand(userMessage)) return this.incidentCommand(userMessage, options.owner);
@@ -1181,6 +1238,16 @@ export class VigylDaemon {
     // slash-command refusal below.
     const healthRequest = options.unattended === true ? undefined : parseBuiltinHealthCommand(userMessage);
     if (healthRequest !== undefined) return this.builtinHealthCommand(healthRequest, userMessage, options);
+
+    // Part 2 (97-100): /bans, /ban <ip>, /drift .... Bans, restores and new baselines are
+    // only ever proposed (destructive: approved in the app); the rest reads. Not billed.
+    const securityRequest = options.unattended === true ? undefined : parseSecurityCommand(userMessage);
+    if (securityRequest !== undefined) {
+      const result = await this.securityTrust.handle(securityRequest, options.owner, options.delegates);
+      if (result.status === 'approval_required') this.counts.approvalsRequested += 1;
+      else this.remember(options.owner, userMessage, result);
+      return result;
+    }
 
     const allowance = this.billing.checkCommandAllowed();
     if (!allowance.allowed) return { status: 'limit_reached', message: allowance.message, billing: this.billingStatus() };
@@ -1329,6 +1396,8 @@ export class VigylDaemon {
       ...approvalReasons(parsed, this.config.hitl.require_for, this.security),
       ...confidenceReasons(parsed),
     ];
+    // Feature 102: suspicious content in what the model was given adds one reason, nothing else.
+    reasons.splice(0, reasons.length, ...addInjectionReasons(reasons));
     // Part 2 feature 96: a low error budget adds a reason to a deploy; only slo.block_when_exhausted refuses one.
     if (isDeployCommand(parsed)) {
       const budget = this.teamProcess.deployBudget();
@@ -1442,7 +1511,8 @@ export class VigylDaemon {
     if (options.unattended === true && this.mcp.findTool(call.tool)?.destructive === true) {
       return { status: 'rejected', command: call.tool, reason: 'Scheduled jobs and workflows never run destructive actions (' + call.tool + ' declares itself destructive).' };
     }
-    const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons];
+    // Feature 102: suspicious content in the routing prompt adds one reason, nothing else.
+    const reasons = addInjectionReasons([...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons]);
     // Feature 66 for a tool that declares itself destructive (the gate already asks for it).
     let opinion: SecondOpinion | undefined;
     if (this.mcp.findTool(call.tool)?.destructive === true) {
@@ -1519,6 +1589,10 @@ export class VigylDaemon {
         if (policy.action === 'deny') return { text: 'Refused by policy: ' + policy.message, isError: true };
         if (policy.action === 'require_approval') {
           return { text: 'Refused: ' + policy.reasons.join('; ') + '. Ask for this tool on its own, so it can be approved.', isError: true };
+        }
+        // Feature 102: after suspicious content this call would need approval, and an agent cannot stop to ask.
+        if (currentInjectionScope()?.suspicious === true) {
+          return { text: 'Refused: ' + addInjectionReasons([]).join('; ') + '. Ask for this tool on its own, so it can be approved.', isError: true };
         }
         return this.runTool(call);
       },
@@ -1878,6 +1952,8 @@ export class VigylDaemon {
       const raw = await this.mcp.callTool(call.tool, call.args);
       if (raw.isError === true) this.counts.toolErrors += 1;
       const text = resultToText(raw);
+      // Feature 102: a tool result is untrusted data; a hit shows as a warning on the result.
+      checkUntrusted(text, 'tool result ' + call.tool);
       if (raw.isError !== true && DEPLOY_TOOLS.has(call.tool)) {
         this.deployWatch.deployed({ kind: 'tool', tool: call.tool, args: call.args, resultText: text });
       }
@@ -1963,9 +2039,28 @@ export class VigylDaemon {
     options: HandleOptions = {},
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
+    // Feature 102: a self-heal run after the approval fences command output; hits are audited.
+    const scope = new InjectionScope((hit) => this.auditInjection(hit, options.owner));
+    const result = await withInjectionScope(scope, () => this.approveInScope(approvalId, onProgress, options));
+    return withInjectionNotice(result, scope);
+  }
+
+  private async approveInScope(
+    approvalId: string,
+    onProgress: ProgressReporter,
+    options: HandleOptions,
+  ): Promise<CommandResult> {
+    if (!this.running) throw new DaemonNotStartedError();
 
     if (this.executor.isRunning) {
       return { status: 'busy', reason: 'A command is already running. Wait for it to finish.' };
+    }
+
+    // Part 2 (97-100): a ban, a config restore or a new baseline, from their own store.
+    const security = await this.securityTrust.approve(approvalId, options.owner);
+    if (security !== undefined) {
+      if (security.status === 'tool_result' && !security.isError) this.counts.approvalsGranted += 1;
+      return security;
     }
 
     // A CI heal's approval runs its retry or pull request, nothing else.
@@ -2116,7 +2211,7 @@ export class VigylDaemon {
     const deniedRunbook = this.runbooks.deny(approvalId, options.owner);
     const deniedGrant = this.denyGrant(approvalId, options.owner) || this.teamProcess.handovers.denySend(approvalId, options.owner);
     const deniedAutomation = this.scheduler.denyDraft(approvalId, options.owner) || this.workflows.deny(approvalId, options.owner);
-    const deniedSuggestion = this.suggestionApprovals.deny(approvalId, options.owner);
+    const deniedSuggestion = this.suggestionApprovals.deny(approvalId, options.owner) || this.securityTrust.deny(approvalId, options.owner);
     if (deniedSuggestion) audit(this.auditState, { type: 'policy_suggestion', actor: options.owner === undefined ? 'system' : String(options.owner), target: approvalId, outcome: 'denied' });
     if (deniedTool || deniedCommand) this.learnDecision(approvalId, 'denied');
     const denied = deniedTool || deniedCommand || deniedRunbook || deniedGrant || deniedAutomation || deniedSuggestion;
@@ -2150,7 +2245,7 @@ export class VigylDaemon {
     if (load.status === 'invalid') {
       decision = invalidPolicyDecision(load.errors);
     } else {
-      const policy = load.policy;
+      const policy = withSafeMode(load.policy, this.safeMode);
       if (policy.rules.length === 0) return { action: 'default', grantsUsed: [] };
       const user = owner === undefined ? undefined : String(owner);
       const context: RequestContext = {
@@ -2356,7 +2451,7 @@ export class VigylDaemon {
     if (load.status === 'invalid') {
       decision = invalidPolicyDecision(load.errors);
     } else {
-      const policy = load.policy;
+      const policy = withSafeMode(load.policy, this.safeMode);
       decision = evaluate(policy, commandRequest(parsed, {
         role: resolveRole(options.owner, policy, this.teamRoles),
         ...(options.owner === undefined ? {} : { owner: options.owner }),
@@ -2808,6 +2903,8 @@ export class VigylDaemon {
   approvalRisk(approvalId: string): ApprovalRisk | undefined {
     // The same stores, in the same order, as approve() claims them, so the
     // risk is that of the approval an Approve press would run.
+    // Part 2 (97-100): bans, restores and baselines are all destructive.
+    if (this.securityTrust.peek(approvalId) !== undefined) return 'destructive';
     const ci = this.ciHealer.peek(approvalId);
     if (ci !== undefined) return toolRisk(this.mcp.findTool(ci.tool), { tool: ci.tool });
     const dev = this.devWorkflow.peekRisk(approvalId, (tool, call) => toolRisk(tool, call));
@@ -3468,4 +3565,10 @@ class AppAlertingHealthMonitor extends HealthMonitor {
     }
     return due;
   }
+}
+
+/** Feature 102: a warning line on a tool result built from suspicious data. Approvals already carry the reason. */
+function withInjectionNotice(result: CommandResult, scope: InjectionScope): CommandResult {
+  if (!scope.suspicious || result.status !== 'tool_result') return result;
+  return { ...result, text: injectionWarning(scope.findings) + String.fromCharCode(10, 10) + result.text };
 }

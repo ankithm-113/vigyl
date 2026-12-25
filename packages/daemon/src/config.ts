@@ -20,6 +20,7 @@ import { SecretsGateConfigSchema } from './secrets-gate';
 import { DevWorkflowConfigSchema } from './dev-workflow-config';
 import { CertWatchConfigSchema } from './cert-watch';
 import { BuiltinHealthConfigSchema } from './builtin-health-config';
+import { AutoBanConfigSchema, DriftConfigSchema, LoginWatchConfigSchema, SafeModeConfigSchema } from './security-trust-config';
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { DataMaskConfigSchema } from './data-mask';
 import { vaultRefError } from './vault-refs';
@@ -1493,6 +1494,12 @@ export const VigylConfigSchema = z
 
     /** Part 2, features 85-90: previews, deploy freezes, canary, dependency upgrades. Optional, read with defaults. */
     dev_workflow: DevWorkflowConfigSchema.optional(),
+
+    /** Part 2 (97-101): optional, read with defaults; login watch, bans and drift checks are off. */
+    login_watch: LoginWatchConfigSchema.optional(),
+    auto_ban: AutoBanConfigSchema.optional(),
+    drift: DriftConfigSchema.optional(),
+    safe_mode: SafeModeConfigSchema.optional(),
 
     daemon: z
       .object({

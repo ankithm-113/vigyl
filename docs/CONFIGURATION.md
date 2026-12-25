@@ -739,6 +739,49 @@ and runs nothing ([API.md](API.md)).
 | `VIGYL_SHELL_CAPTURE` | unset | `1` before the snippet runs turns on output capture (zsh and bash). Off: only the command and exit code are sent. |
 | `VIGYL_API_URL` | `http://127.0.0.1:<api.port>` | Another port for `vigyl shell explain`. Must be `http` on 127.0.0.1 or ::1; anything else is refused. |
 
+## Security and trust
+
+Four optional blocks (part 2, features 97-101), all read with defaults.
+Everything that watches or bans is off until you turn it on:
+
+```json
+{
+  "login_watch": {
+    "enabled": false,
+    "interval_seconds": 60,
+    "files": [],
+    "journal_units": ["ssh", "sshd"],
+    "brute_force": { "failures": 5, "window_minutes": 10 },
+    "odd_login": { "new_network": true, "history_days": 14 },
+    "propose_ban": true
+  },
+  "auto_ban": {
+    "enabled": false,
+    "threshold": { "failures": 30, "window_minutes": 10 },
+    "duration_hours": 24,
+    "allow": ["198.51.100.0/24"],
+    "ban_private": false,
+    "backend": "auto"
+  },
+  "drift": {
+    "ports": { "enabled": false, "interval_seconds": 300 },
+    "firewall": { "enabled": false, "interval_seconds": 300 },
+    "config": { "enabled": true, "interval_seconds": 900 }
+  },
+  "safe_mode": { "allow": [], "allow_read": true, "escalate_to": ["role:admin"] }
+}
+```
+
+| Block | Default | See |
+|---|---|---|
+| `login_watch` | off | [LOGIN-WATCH.md](LOGIN-WATCH.md) |
+| `auto_ban` | bans are proposed and approved in the app; automatic bans off; every ban expires after 24h | [AUTO-BAN.md](AUTO-BAN.md) |
+| `drift` | port and firewall checks off; config files checked once added with `vigyl drift add` | [DRIFT.md](DRIFT.md) |
+| `safe_mode` | the `junior` and `contractor` roles may run read-only actions; the rest waits for an admin | [SAFE-MODE.md](SAFE-MODE.md) |
+
+The prompt-injection shield ([INJECTION-SHIELD.md](INJECTION-SHIELD.md)) is
+always on and has no settings.
+
 ## Environment variables
 
 | Variable | Overrides |

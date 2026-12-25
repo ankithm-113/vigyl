@@ -652,6 +652,8 @@ export class VigylWebSocketServer {
   private readonly devices: Map<string, AuthorizedDevice>;
   private readonly nonces = new NonceCache();
   private readonly clients = new Map<string, Connected>();
+  /** Part 2 feature 98: where each device last connected from directly (never banned). */
+  private readonly lastAddresses = new Map<string, string>();
   private readonly redeemAttempts = new Map<string, number[]>();
   private readonly keepaliveMs: number;
   private http?: HttpServer;
@@ -1113,6 +1115,11 @@ export class VigylWebSocketServer {
    * Each is checked again when it acts: a device revoked or put on the team
    * after the request cannot claim it.
    */
+  /** The address each device last connected from directly (not through the relay). */
+  deviceAddresses(): string[] {
+    return [...this.lastAddresses.values()];
+  }
+
   appApprovers(): ApprovalDelegate[] {
     return [...this.devices.keys()]
       .filter((deviceId) => this.isOwnerDevice(deviceId))
@@ -1278,6 +1285,8 @@ export class VigylWebSocketServer {
       socket.close(4001, 'Unauthorized');
       return;
     }
+    const remote = request.socket.remoteAddress;
+    if (typeof remote === 'string' && remote !== '') this.lastAddresses.set(auth.device.deviceId, remote);
     this.admit(socket as unknown as DeviceSocket, auth.device);
   }
 
