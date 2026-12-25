@@ -42,7 +42,8 @@ check, exactly as for a request made from the app.
 itself, never from the chat message: a command by the model's flag, its action
 and its text (rm, kill, drop, delete, push --force, reset --hard and the like);
 a tool call, a CI heal or a Kubernetes playbook step by the tool's annotations
-and name; a runbook or workflow step by its own action and tag; a schedule by
+and name; a ban, a config restore or a new ports or firewall baseline
+([AUTO-BAN.md](AUTO-BAN.md), [DRIFT.md](DRIFT.md)) always; a runbook or workflow step by its own action and tag; a schedule by
 the request it will send; a grant by its scope. Anything unclear, or an
 approval that is no longer pending, counts as destructive.
 
