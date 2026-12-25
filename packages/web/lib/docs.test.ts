@@ -11,6 +11,7 @@ const topics = {
   integrations: ['slack', 'datadog', 'pagerduty', 'github', 'firebase', 'database'],
   features: ['self-healing', 'approvals', 'dashboard', 'desktop', 'webhooks', 'teams', 'saml', 'audit-log', 'plans-and-licences'],
   automation: ['rest-api', 'plugins', 'custom-agents'],
+  releases: ['v2-0', 'v1-9', 'v1-6', 'v1-3', 'v1-1'],
   reference: ['cli', 'troubleshooting'],
 };
 

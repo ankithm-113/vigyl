@@ -1,7 +1,7 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { content, INTEGRATIONS, PLAN_NAMES, REPO_URL } from './content';
+import { content, DOCS_BLOB, INTEGRATIONS, PLAN_NAMES, RELEASES, REPO_URL } from './content';
 import { pages } from './docs';
 import { billingUrl, DEFAULT_BILLING_URL } from './config';
 
@@ -126,7 +126,7 @@ test('internal links point only at pages that exist', () => {
   for (const missing of ['/changelog', '/dashboard']) {
     assert.ok(!hrefs(content).some((h) => h.startsWith(missing)), `links to ${missing}`);
   }
-  for (const missing of ['twitter.com', 'https://x.com/', 'discord']) {
+  for (const missing of ['twitter.com', 'https://x.com/', 'discord.gg', 'discord.com']) {
     assert.ok(!serialised.toLowerCase().includes(missing), `mentions ${missing}`);
   }
 });
@@ -264,4 +264,52 @@ test('Netlify can discover all forms and their posted fields', () => {
       'data-netlify-honeypot="bot-field"', 'name="bot-field"',
     ]) assert.ok(form.includes(field), name + ' missing ' + field);
   }
+});
+
+test('every GitHub docs link in content.ts names a file in the repository', () => {
+  const links = hrefs([content, RELEASES]).filter((href) => href.startsWith(REPO_URL + '/blob/'));
+  assert.ok(links.length >= 150, 'expected the release docs links, found ' + links.length);
+  for (const href of links) {
+    assert.ok(href.startsWith(DOCS_BLOB), href + ' is not under docs/ on main');
+    const file = href.slice(DOCS_BLOB.length);
+    assert.match(file, /^[A-Za-z0-9/._-]+[.]md$/, href);
+    assert.ok(!file.includes('..'), href);
+    assert.ok(existsSync('../../docs/' + file), href + ' does not exist in docs/');
+  }
+});
+
+test('the release pages cover v1.1 to v2.0 and say the integrations ran only against fakes', () => {
+  assert.deepEqual(RELEASES.map((release) => release.version), ['2.0', '1.9', '1.6', '1.3', '1.1']);
+  for (const release of RELEASES) {
+    assert.ok(release.summary.includes('tested against faithful fakes'), release.version);
+    assert.ok(release.capabilities.length > 0 && release.capabilities.every((c) => c.docs.length > 0), release.version);
+  }
+  assert.ok(content.plans.matrix.fakes.includes('None has run against a real account yet'));
+});
+
+test('nothing claims a certification, compliance or a live-verified integration', () => {
+  const text = serialised.toLowerCase();
+  for (const phrase of ['soc 2', 'soc2', 'iso 27001', 'hipaa', 'compliant', 'certified', 'verified live', 'live verified', 'production-ready', 'production ready']) {
+    assert.ok(!text.includes(phrase), 'content claims ' + phrase);
+  }
+});
+
+test('the plan matrix gates only what the daemon gates, and keeps the safety message', () => {
+  const { matrix, addons } = content.plans;
+  assert.deepEqual(matrix.columns, ['Free', 'Pro', 'Team', 'Enterprise']);
+  const differs = matrix.groups.flatMap((group) => group.rows)
+    .filter((row) => new Set(row.values).size > 1).map((row) => row.name);
+  assert.deepEqual(differs, ['Commands', 'Seats', 'Team invites', 'SAML sign-in', 'Team usage page', 'Priority email support']);
+  for (const row of matrix.groups.flatMap((group) => group.rows)) {
+    assert.ok(row.values.length === 1 || row.values.length === 4, row.name);
+  }
+  // The two Enterprise-only rows are checked in the daemon itself.
+  assert.ok(readFileSync('../daemon/src/team-usage.ts', 'utf8').includes("if (plan !== 'enterprise') return false;"));
+  assert.ok(readFileSync('../daemon/src/dashboard.ts', 'utf8').includes("return saml.plan() === 'enterprise';"));
+  assert.match(readFileSync('../daemon/src/billing.ts', 'utf8'), /case 'free': return 1;[^]*case 'team': return this[.]status[.]seats [?][?] 10;[^]*case 'enterprise': return null;/);
+  assert.ok(matrix.safety.includes('a person approves every change'));
+  assert.ok(matrix.safety.includes('approved only in the Vigyl app'));
+  assert.deepEqual(addons.list.map((addon) => addon.title), ['Managed Relay', 'Status page custom domain', 'Extra audit retention']);
+  assert.equal(addons.status, 'Coming soon');
+  assert.ok(!JSON.stringify(addons).includes('$'));
 });

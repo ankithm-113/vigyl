@@ -4,6 +4,7 @@ import { configuration } from './configuration';
 import { features } from './features';
 import { integrations } from './integrations';
 import { reference } from './reference';
+import { releases } from './releases';
 import { gettingStarted, intro } from './start';
 import type { Block } from './format';
 
@@ -15,6 +16,7 @@ export const groups = [
   { section: 'integrations', label: 'Integrations', pages: integrations },
   { section: 'features', label: 'Features', pages: features },
   { section: 'automation', label: 'Automation', pages: automation },
+  { section: 'releases', label: 'What’s new', pages: releases },
   { section: 'reference', label: 'Reference', pages: reference },
 ].map(group => ({
   ...group,
@@ -32,6 +34,7 @@ function blockText(block: Block) {
   if ('code' in block) return block.code.join(' ');
   if ('rows' in block) return block.rows.flat().join(' ');
   if ('note' in block) return block.note;
+  if ('links' in block) return block.links.map(item => item.label).join(' ');
   return block.label;
 }
 

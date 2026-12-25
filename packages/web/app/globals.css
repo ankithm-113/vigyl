@@ -674,3 +674,25 @@ footer nav a:hover { color: white }
   .invitation::before { rotate: 22deg; opacity: .6 }
   .invitation::after { rotate: -22deg; opacity: .6 }
 }
+
+/* Plan comparison */
+.matrix-note { max-width: 760px; margin-bottom: 16px; color: var(--color-muted) }
+.matrix { width: 100%; margin-top: 40px; border-collapse: collapse; font-size: 15px; table-layout: fixed }
+.matrix th, .matrix td { padding: 14px 12px; text-align: left; vertical-align: top; border-top: 1px solid var(--color-border); overflow-wrap: anywhere }
+.matrix thead th { font: 400 13px/1.4 var(--font-mono); letter-spacing: .04em; text-transform: uppercase; color: var(--color-hint) }
+.matrix thead th:first-child { width: 34% }
+.matrix tbody th { font-weight: 400; color: white }
+.matrix td { color: var(--color-muted) }
+.matrix .matrix-group th { padding-top: 36px; font-size: 21px; font-weight: 355; letter-spacing: -.02em }
+@media (max-width: 850px) {
+  .matrix, .matrix tbody, .matrix tr, .matrix th, .matrix td { display: block; width: 100% }
+  .matrix thead { display: none }
+  .matrix tr { padding-block: 10px; border-top: 1px solid var(--color-border) }
+  .matrix th, .matrix td { border: none; padding: 4px 0 }
+  .matrix .matrix-group { border: none }
+  .matrix .matrix-group th { padding-top: 28px }
+  .matrix td { display: grid; grid-template-columns: minmax(0, 40%) minmax(0, 1fr); gap: 12px }
+  .matrix td::before { content: attr(data-label); font: 400 12px/1.7 var(--font-mono); text-transform: uppercase; color: var(--color-hint) }
+}
+.guide .doc-links { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-block: 16px; padding: 0; list-style: none }
+.guide .doc-links a { color: var(--doc-accent) }
