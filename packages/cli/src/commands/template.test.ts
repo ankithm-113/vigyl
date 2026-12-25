@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import { SecurityLayer, VigylConfigSchema, buildCatalog, loadRunbooks, loadTemplates, type VigylConfig } from '@vigylx/daemon';
 import { bundledTemplatesDir, parseUrlFlags, templateApply, templateList } from './template';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 const LF = String.fromCharCode(10);
 const EXPECTED = ['django', 'laravel', 'nextjs', 'node-api', 'static-site', 'wordpress'];
@@ -104,6 +105,14 @@ describe('vigyl template apply', () => {
   it('needs a typed yes, then writes catalog, probes, runbooks and notes', async (t) => {
     output(t);
     assert.equal(await templateApply('wordpress', {}, options({ prompt: async (q: string, d: string) => (q.startsWith('Type yes') ? 'no' : d) })), 1);
+    assert.equal(fs.existsSync(path.join(workspace, '.vigyl', 'catalog.json')), false);
+    // A terminal whose stdin closes: no URL answers, no typed yes, nothing written.
+    setPromptTerminal(closedTerminal());
+    try {
+      assert.equal(await templateApply('wordpress', {}, options({ isTTY: true })), 1);
+    } finally {
+      setPromptTerminal();
+    }
     assert.equal(fs.existsSync(path.join(workspace, '.vigyl', 'catalog.json')), false);
 
     const asked: string[] = [];

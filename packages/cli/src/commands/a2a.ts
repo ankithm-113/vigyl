@@ -9,7 +9,7 @@
  */
 import * as path from 'node:path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { confirmYesNo } from '../prompt';
 import {
   A2aClientError,
   ConfigError,
@@ -57,11 +57,6 @@ function stateDir(config: VigylConfig): string {
   return path.join(config.workspace_root, '.vigyl');
 }
 
-async function askTerminal(question: string): Promise<boolean> {
-  const answer = await inquirer.prompt<{ ok: boolean }>([{ type: 'confirm', name: 'ok', message: question, default: false }]);
-  return answer.ok;
-}
-
 const ENV_NAME = new RegExp('^[A-Z_][A-Z0-9_]{0,63}$');
 
 export async function a2aCall(cardUrl: string, task: string, flags: A2aCallFlags, options: A2aCommandOptions = {}): Promise<number> {
@@ -95,7 +90,7 @@ export async function a2aCall(cardUrl: string, task: string, flags: A2aCallFlags
     console.error(chalk.red('✗ vigyl a2a call asks before sending anything, and there is no terminal to ask. Run it in a terminal.'));
     return 1;
   }
-  const confirm = options.confirm ?? askTerminal;
+  const confirm = options.confirm ?? confirmYesNo;
   const store = new DelegationStore({ stateDir: stateDir(config) });
   try {
     const result = await callAgent({

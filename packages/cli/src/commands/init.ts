@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import boxen from 'boxen';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { askYesNo, notConfirmed, stdinIsTTY } from '../prompt';
 import { CONFIG_FILENAME, runHeadless, runWizard } from '../config-wizard';
 
 export interface InitOptions {
@@ -22,19 +22,16 @@ export async function init(
   );
 
   // A wizard needs somewhere to type. Fail with an instruction rather than
-  // an inquirer stack trace when there is no terminal attached.
-  const headless = options.nonInteractive === true || process.stdin.isTTY !== true;
+  // a prompt error when there is no terminal attached.
+  const headless = options.nonInteractive === true || !stdinIsTTY();
 
   const configPath = path.join(cwd, CONFIG_FILENAME);
   if (fs.existsSync(configPath) && !headless) {
-    const { overwrite } = await inquirer.prompt<{ overwrite: boolean }>([
-      {
-        type: 'confirm',
-        name: 'overwrite',
-        message: `${CONFIG_FILENAME} already exists. Replace it?`,
-        default: false,
-      },
-    ]);
+    const overwrite = await askYesNo(`${CONFIG_FILENAME} already exists. Replace it?`, false);
+    if (overwrite === undefined) {
+      notConfirmed();
+      return 1;
+    }
     if (!overwrite) {
       console.log(chalk.gray('\nLeft the existing config alone.\n'));
       return 0;

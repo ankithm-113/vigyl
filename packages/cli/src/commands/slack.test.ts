@@ -16,6 +16,7 @@ import {
   type FetchLike,
   type SlackPrompts,
 } from './slack';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 // Fake Slack tokens are assembled at run time: written out whole, they look
 // real enough for GitHub's push protection to block the push.
@@ -406,5 +407,34 @@ describe('doctor Slack line', () => {
     const outcome = await slackDoctorOutcome(broken, { offline: true });
     assert.equal(outcome.status, 'fail');
     assert.match(outcome.detail, /no allowed users/);
+  });
+});
+
+describe('vigyl slack with a closed stdin', () => {
+  beforeEach(() => setPromptTerminal(closedTerminal()));
+  afterEach(() => setPromptTerminal());
+
+  it('connect gets no answer and changes nothing', async (t) => {
+    const out = output(t);
+    writeJson({ workspace_root: '/srv/app' });
+    const before = fs.readFileSync(configPath, 'utf-8');
+    assert.equal(await slackConnect({ cwd: dir, configPath }), 1);
+    assert.equal(fs.readFileSync(configPath, 'utf-8'), before);
+    assert.equal(fs.existsSync(envPath), false);
+    assert.match(out(), /Nothing was changed/);
+  });
+
+  it('disconnect turns Slack off but leaves the tokens, and exits 1', async (t) => {
+    const out = output(t);
+    writeJson({ workspace_root: '/srv/app', slack: { enabled: true } });
+    const env = ['A=1', 'SLACK_BOT_TOKEN=' + BOT, 'SLACK_APP_TOKEN=' + APP, ''].join(LF);
+    fs.writeFileSync(envPath, env);
+    assert.equal(await slackDisconnect({ cwd: dir, configPath }), 1);
+    assert.equal(fs.readFileSync(envPath, 'utf-8'), env);
+    assert.equal(JSON.parse(fs.readFileSync(configPath, 'utf-8')).slack.enabled, false);
+    assert.match(out(), /Not confirmed: the Slack tokens stay/);
+    // --remove-tokens still works without asking.
+    assert.equal(await slackDisconnect({ removeTokens: true, cwd: dir, configPath }), 0);
+    assert.equal(fs.readFileSync(envPath, 'utf-8'), 'A=1' + LF);
   });
 });

@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import { UNREVIEWED_BANNER, VigylConfigSchema, loadHubRegistry, sha256Hex, type VigylConfig } from '@vigylx/daemon';
 import { bundledHubPath, runbookInstall, runbookList, runbookSearch } from './runbook';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 const LF = String.fromCharCode(10);
 const TEXT = ['---', 'id: cache-clear', 'title: Clear the cache', '---', '1. [read] Size: `du -sh cache`', '2. [destructive] Delete it: `rm -rf cache`', ''].join(LF);
@@ -84,5 +85,19 @@ describe('vigyl runbook search / install', () => {
 
   it('the bundled hub is found in a checkout and validates', () => {
     assert.ok(loadHubRegistry(bundledHubPath()).runbooks.length >= 1);
+  });
+});
+
+describe('vigyl runbook install with a closed stdin', () => {
+  it('installs nothing when the typed yes gets no answer', async (t) => {
+    const out = output(t);
+    setPromptTerminal(closedTerminal());
+    try {
+      assert.equal(await runbookInstall('cache-clear', { unreviewed: true }, { hub, loadConfig: config() }), 1);
+    } finally {
+      setPromptTerminal();
+    }
+    assert.equal(fs.existsSync(path.join(workspace, '.vigyl', 'runbooks', 'cache-clear.md')), false);
+    assert.match(out(), /Not confirmed: nothing changed/);
   });
 });

@@ -13,7 +13,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { confirmTypedYes } from '../prompt';
 import {
   AgentPackageError,
   ConfigError,
@@ -45,7 +45,7 @@ export interface EconomyOptions {
   now?: () => Date;
   /** Skip the typed yes (scripts). */
   yes?: boolean;
-  prompt?: (question: string) => Promise<string>;
+  prompt?: (question: string) => Promise<string | undefined>;
 }
 
 function configOf(options: EconomyOptions): VigylConfig {
@@ -153,11 +153,6 @@ export function agentPackageInfo(file: string, options: EconomyOptions = {}): nu
   }
 }
 
-async function inquirerPrompt(message: string): Promise<string> {
-  const { value } = await inquirer.prompt<{ value: string }>([{ type: 'input', name: 'value', message }]);
-  return value;
-}
-
 export async function agentPackageInstall(file: string, options: EconomyOptions & { upgrade?: boolean } = {}): Promise<number> {
   try {
     const pkg = readPackage(file);
@@ -168,7 +163,7 @@ export async function agentPackageInstall(file: string, options: EconomyOptions 
     write(describeAgentPackage(pkg).join(NL));
     if (!check.ok) throw new AgentPackageError(check.problems.join(' '));
     write(['Permissions this package asks for (enforced through its plugins):', ...check.manifest.map((line) => '  ' + line)].join(NL));
-    const approved = options.yes === true || (await (options.prompt ?? inquirerPrompt)('Type yes to approve these permissions and install')).trim().toLowerCase() === 'yes';
+    const approved = options.yes === true || (await confirmTypedYes('Type yes to approve these permissions and install', options.prompt));
     if (!approved) {
       write('Not installed.');
       return 1;

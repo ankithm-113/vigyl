@@ -13,8 +13,8 @@
  * the terminal; with no terminal to ask in, nothing is sent.
  */
 import * as path from 'node:path';
-import * as readline from 'node:readline';
 import chalk from 'chalk';
+import { confirmYesNo } from '../prompt';
 import {
   ConfigError,
   IncidentError,
@@ -214,14 +214,7 @@ export async function incidentSimilar(text: string, options: IncidentCommandOpti
 }
 
 function terminalConfirm(question: string): Promise<boolean> {
-  if (process.stdin.isTTY !== true) return Promise.resolve(false);
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => {
-    rl.question(question + ' [y/N] ', (answer) => {
-      rl.close();
-      resolve(answer.trim().toLowerCase() === 'y' || answer.trim().toLowerCase() === 'yes');
-    });
-  });
+  return confirmYesNo(question);
 }
 
 export async function incidentUpdate(

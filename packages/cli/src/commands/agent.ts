@@ -12,7 +12,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { confirmYesNo } from '../prompt';
 import {
   AGENT_LIMITS,
   BillingManager,
@@ -44,7 +44,7 @@ export interface AgentCommandOptions {
   hub?: (servers: readonly McpServerConfig[]) => AgentHub;
   llm?: LlmProvider;
   billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'>;
-  /** Ask the person at the terminal. Default: an inquirer prompt when stdin is a TTY. */
+  /** Ask the person at the terminal. Default: a terminal prompt (prompt.ts) when stdin is a TTY. */
   confirm?: (question: string) => Promise<boolean>;
   isTTY?: boolean;
 }
@@ -191,11 +191,6 @@ export async function agentValidate(name: string, options: AgentCommandOptions =
   );
 }
 
-async function defaultConfirm(question: string): Promise<boolean> {
-  const answer = await inquirer.prompt<{ ok: boolean }>([{ type: 'confirm', name: 'ok', message: question, default: false }]);
-  return answer.ok;
-}
-
 function render(result: CommandResult): { text: string; ok: boolean } {
   switch (result.status) {
     case 'tool_result':
@@ -218,7 +213,7 @@ export async function agentRun(name: string, request: string, options: AgentComm
   const config = withConfig(options);
   if (config === undefined) return 1;
   const interactive = options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
-  const confirm = options.confirm ?? (interactive ? defaultConfirm : undefined);
+  const confirm = options.confirm ?? (interactive ? confirmYesNo : undefined);
 
   return quietly(async () => {
     const billing = options.billing ?? new BillingManager({

@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it, type TestContext } from 'node:test';
 import { AgentKeyStore, ApiKeyStore, AuditLog, PassportStore, VigylConfigSchema, agentKeysDir } from '@vigylx/daemon';
 import { agentsIdentities, nhiList, nhiRevoke, passportIssue, passportRevoke, passportShow, passportVerify } from './identity';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 let workspace: string;
 /** Built at run time: an env value that must never be printed. */
@@ -90,6 +91,25 @@ describe('vigyl nhi', () => {
     assert.ok(!text.includes(created.key));
     assert.ok(!text.includes(ENV_SECRET));
     for (const secret of privateHalves()) assert.ok(!text.includes(secret));
+  });
+
+  // Not through output(): it mocks process.stdout.write, and this test awaits a
+  // prompt, so the test runner's own report would be written into the mock.
+  it('with a closed stdin, revokes nothing', async () => {
+    const store = new ApiKeyStore(workspace);
+    const created = store.create({ name: 'ci', scopes: ['status:read'] });
+    const saved = { log: console.log, error: console.error };
+    console.log = () => undefined;
+    console.error = () => undefined;
+    setPromptTerminal(closedTerminal());
+    try {
+      assert.equal(await nhiRevoke(created.record.id, {}, options()), 1);
+    } finally {
+      setPromptTerminal();
+      console.log = saved.log;
+      console.error = saved.error;
+    }
+    assert.ok(store.authenticate(created.key), 'still valid after no answer');
   });
 
   it('revokes a key only once the person says yes', async (t) => {

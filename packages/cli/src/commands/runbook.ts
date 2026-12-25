@@ -19,7 +19,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { confirmTypedYes, confirmYesNo } from '../prompt';
 import {
   AuditLog,
   BillingManager,
@@ -70,7 +70,7 @@ export interface RunbookCommandOptions {
   /** Default: the Executor, with its sandbox and blocklist. */
   runShell?: (command: string) => Promise<{ exitCode: number; output: string }>;
   billing?: Pick<BillingManager, 'init' | 'checkCommandAllowed' | 'recordCommand'>;
-  /** Ask the person at the terminal. Default: an inquirer prompt when stdin is a TTY. */
+  /** Ask the person at the terminal. Default: a terminal prompt (prompt.ts) when stdin is a TTY. */
   confirm?: (question: string) => Promise<boolean>;
   isTTY?: boolean;
   /** Part 3 feature 157 (vigyl runs resume): the stored definition, where to start, and the run's journal. */
@@ -156,7 +156,7 @@ export function bundledHubPath(): string {
 
 export interface HubCommandOptions extends Omit<RunbookCommandOptions, 'hub'> {
   hub?: string;
-  prompt?: (message: string) => Promise<string>;
+  prompt?: (message: string) => Promise<string | undefined>;
 }
 
 export function runbookSearch(query: string | undefined, options: HubCommandOptions = {}): number {
@@ -187,11 +187,6 @@ export interface RunbookInstallFlags {
   yes?: boolean;
 }
 
-async function hubPrompt(message: string): Promise<string> {
-  const { value } = await inquirer.prompt<{ value: string }>([{ type: 'input', name: 'value', message }]);
-  return value;
-}
-
 export async function runbookInstall(name: string, flags: RunbookInstallFlags = {}, options: HubCommandOptions = {}): Promise<number> {
   const config = withConfig(options.loadConfig);
   if (config === undefined) return 1;
@@ -210,8 +205,7 @@ export async function runbookInstall(name: string, flags: RunbookInstallFlags = 
     const steps = dryRun(runbook, { findTool: () => undefined, triggers: config.hitl.require_for, security });
     console.log(formatDryRun(runbook, steps).split(String.fromCharCode(10)).slice(1).join(String.fromCharCode(10)));
     if (flags.yes !== true) {
-      const answer = await (options.prompt ?? hubPrompt)('Type yes to install it into ' + runbooksDir(config.workspace_root));
-      if (answer.trim().toLowerCase() !== 'yes') {
+      if (!(await confirmTypedYes('Type yes to install it into ' + runbooksDir(config.workspace_root), options.prompt))) {
         console.log('Not installed.');
         return 1;
       }
@@ -274,11 +268,6 @@ export function runbookValidate(file: string): number {
   return 0;
 }
 
-async function defaultConfirm(question: string): Promise<boolean> {
-  const answer = await inquirer.prompt<{ ok: boolean }>([{ type: 'confirm', name: 'ok', message: question, default: false }]);
-  return answer.ok;
-}
-
 export async function runbookRun(id: string, flags: { dryRun?: boolean }, options: RunbookCommandOptions = {}): Promise<number> {
   const config = withConfig(options.loadConfig);
   if (config === undefined) return 1;
@@ -288,7 +277,7 @@ export async function runbookRun(id: string, flags: { dryRun?: boolean }, option
     return 1;
   }
   const interactive = options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
-  const confirm = options.confirm ?? (interactive ? defaultConfirm : undefined);
+  const confirm = options.confirm ?? (interactive ? confirmYesNo : undefined);
   const stateDir = path.join(config.workspace_root, '.vigyl');
   const security = new SecurityLayer(config.workspace_root);
 

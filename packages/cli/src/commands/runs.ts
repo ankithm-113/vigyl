@@ -14,7 +14,7 @@
  */
 import * as path from 'node:path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
+import { confirmYesNo } from '../prompt';
 import {
   CHECKPOINT_ID_PATTERN,
   CheckpointStore,
@@ -126,11 +126,6 @@ export async function runsResume(id: string, options: RunsCommandOptions = {}): 
   return code;
 }
 
-async function defaultConfirm(question: string): Promise<boolean> {
-  const answer = await inquirer.prompt<{ ok: boolean }>([{ type: 'confirm', name: 'ok', message: question, default: false }]);
-  return answer.ok;
-}
-
 export async function undoCommand(id: string | undefined, options: RunsCommandOptions & { list?: boolean } = {}): Promise<number> {
   const config = withConfig(options.loadConfig);
   if (config === undefined) return 1;
@@ -158,7 +153,7 @@ export async function undoCommand(id: string | undefined, options: RunsCommandOp
     return 1;
   }
   const interactive = options.isTTY ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
-  const confirm = options.confirm ?? (interactive ? defaultConfirm : undefined);
+  const confirm = options.confirm ?? (interactive ? confirmYesNo : undefined);
   if (confirm === undefined) {
     console.error(chalk.red('✗ There is no terminal to ask, so nothing was undone.'));
     return 1;

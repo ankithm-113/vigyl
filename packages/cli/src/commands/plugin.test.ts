@@ -18,6 +18,7 @@ import {
   pluginSearch,
 } from './plugin';
 import type { PluginBilling } from './plugin';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 const LF = String.fromCharCode(10);
 const INTEGRITY = sha512Integrity('demo tarball');
@@ -421,5 +422,31 @@ describe('vigyl plugin approve / upgrade (permission manifests)', () => {
     registryWith({ version: '2.0.0' });
     assert.equal(await pluginApprove('demo', options({ yes: true })), 1);
     assert.match(out(), /vigyl plugin upgrade demo/);
+  });
+});
+
+describe('vigyl plugin with a closed stdin (no answer is a no)', () => {
+  beforeEach(() => setPromptTerminal(closedTerminal()));
+  afterEach(() => setPromptTerminal());
+
+  it('install asks, gets no answer, and installs nothing', async (t) => {
+    const out = output(t);
+    const calls: NpmCall[] = [];
+    assert.equal(await pluginInstall('demo', options({ npm: fakeNpm(calls) })), 1);
+    assert.equal(calls.length, 0);
+    assert.equal(servers().length, 1);
+    assert.match(out(), /Not confirmed: nothing changed/);
+  });
+
+  it('enable prints its warning, then exits 1 and leaves the plugin disabled (the live crash)', async (t) => {
+    const out = output(t);
+    assert.equal(await pluginInstall('demo', options({ npm: fakeNpm([]), yes: true })), 0);
+    assert.equal(await pluginEnable('demo', options()), 1);
+    assert.equal(servers()[1]?.['enabled'], false);
+    assert.match(out(), /third-party code/);
+    assert.match(out(), /Not confirmed: nothing changed/);
+    // --yes still enables without asking.
+    assert.equal(await pluginEnable('demo', options({ yes: true })), 0);
+    assert.equal(servers()[1]?.['enabled'], true);
   });
 });

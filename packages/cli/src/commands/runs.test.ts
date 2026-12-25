@@ -5,6 +5,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CheckpointStore, RunStore, VigylConfigSchema } from '@vigylx/daemon';
 import { runsCancel, runsList, runsResume, runsShow, undoCommand } from './runs';
+import { closedTerminal, setPromptTerminal } from '../prompt';
 
 const NL = String.fromCharCode(10);
 let workspace: string;
@@ -118,6 +119,17 @@ describe('vigyl undo', () => {
     const out: string[] = [];
     const no = await undoCommand(undefined, { loadConfig, isTTY: false, confirm: async () => false, write: (text) => out.push(text) });
     assert.equal(no, 1);
+    assert.equal(fs.readFileSync(path.join(workspace, 'a.txt'), 'utf-8'), 'after');
+    // A terminal whose stdin closes at the question: nothing is undone.
+    setPromptTerminal(closedTerminal());
+    const error = console.error;
+    console.error = () => undefined;
+    try {
+      assert.equal(await undoCommand(undefined, { loadConfig, isTTY: true, write: (text) => out.push(text) }), 1);
+    } finally {
+      console.error = error;
+      setPromptTerminal();
+    }
     assert.equal(fs.readFileSync(path.join(workspace, 'a.txt'), 'utf-8'), 'after');
     assert.match(out.join(NL), /can be undone: restores 1 file/);
     const yes = await undoCommand(undefined, { loadConfig, isTTY: false, confirm: async () => true, write: (text) => out.push(text) });
