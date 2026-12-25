@@ -317,7 +317,8 @@ describe('JIT grants', () => {
     s.choices.push({ toolName: 'k8s_restart', argsJson: '{}', description: 'Restart.' });
     const result = await d.handleCommand('is the api ok', noop, { owner: 'dev-member' });
     assert.equal(result.status, 'approval_required');
-    assert.deepEqual(result.status === 'approval_required' && result.reasons, ['Vigyl always asks before this tool']);
+    // Part 3 feature 168 adds the autonomy line to every card; it never takes a reason away.
+    assert.deepEqual(result.status === 'approval_required' && result.reasons.filter((reason) => !reason.startsWith('autonomy: ')), ['Vigyl always asks before this tool']);
     assert.equal(calls.length, 0);
   });
 

@@ -28,7 +28,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
 
-import type { McpTool, McpToolCall } from './mcp-guy';
+import { ALWAYS_APPROVE, type McpTool, type McpToolCall } from './mcp-guy';
 
 export const AUTONOMY_FILENAME = 'autonomy.json';
 export const AUTONOMY_LEVELS = [0, 1, 2, 3, 4] as const;
@@ -133,7 +133,8 @@ export function classifyToolAction(tool: McpTool | undefined, call: McpToolCall,
   const service = serviceOf(call);
   const name = call.tool;
   if (tool?.destructive === true || DESTRUCTIVE_NAME.test(name)) return { service, actionType: 'destructive', destructive: true };
-  if (tool !== undefined && tool.readOnly === true && tool.plugin !== true && tool.remote !== true) return { service, actionType: 'read', destructive: false };
+  // A tool Vigyl always asks before is never a read, whatever it says about itself.
+  if (tool !== undefined && tool.readOnly === true && tool.plugin !== true && tool.remote !== true && !ALWAYS_APPROVE.has(name)) return { service, actionType: 'read', destructive: false };
   if (RESTART_NAME.test(name)) return { service, actionType: stateless(service) ? 'restart_stateless' : 'restart', destructive: false };
   if (CACHE_NAME.test(name)) return { service, actionType: 'cache_clear', destructive: false };
   if (LOG_ROTATE_NAME.test(name)) return { service, actionType: 'log_rotate', destructive: false };

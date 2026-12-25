@@ -166,6 +166,11 @@ describe('classifyToolAction', () => {
     assert.equal(classifyToolAction(tool('svc_restart'), call, none).service, 'web');
   });
 
+  it('a tool Vigyl always asks before is never a read, even when it says read-only', () => {
+    const action = classifyToolAction(tool('rerun_failed_jobs', { readOnly: true }), { serverId: 'gh', tool: 'rerun_failed_jobs', args: {}, description: '' }, none);
+    assert.equal(action.actionType, 'ci_retry');
+  });
+
   it('a plugin read-only claim is not a read', () => {
     const action = classifyToolAction(tool('clear_cache', { readOnly: true, plugin: true }), { serverId: 'p', tool: 'clear_cache', args: {}, description: '' }, none);
     assert.equal(action.actionType, 'cache_clear');
