@@ -87,6 +87,8 @@
           ]
         }
       ]
-    ]
+    ],
+    "extra": { "eas": { "projectId": "2d3eac65-f636-468b-8a0d-4d6ceeb1b3ab" } },
+    "owner": "ankithm103"
   }
 }
