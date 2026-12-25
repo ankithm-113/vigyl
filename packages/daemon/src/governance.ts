@@ -340,6 +340,18 @@ export function governedProvider<P extends LlmProvider>(provider: P, endpoint: s
   return wrapped;
 }
 
+/**
+ * For checks that contact an endpoint without sending request data (vigyl
+ * doctor's key and model checks): '' when residency allows the endpoint,
+ * otherwise why not. Refused the same way as a model call, but not audited:
+ * nothing about a request was going to be sent.
+ */
+export function endpointResidencyProblem(endpoint: string, config: GovernanceConfig = state.config): string {
+  if (!config.residency.enabled) return '';
+  const decision = decideModelCall({ provider: 'check', model: 'check', endpoint }, { system: '', user: '' }, { ...config, models: { ...config.models, enabled: false } });
+  return decision.allowed ? '' : 'Data residency (governance.residency) refused it: ' + decision.reason + '.';
+}
+
 /** What the evidence pack records as the governance settings in force. */
 export function governanceSnapshot(config: GovernanceConfig = state.config): Record<string, unknown> {
   return {
