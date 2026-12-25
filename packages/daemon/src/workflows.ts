@@ -64,6 +64,8 @@ import {
   type RunbookRisk,
 } from './runbooks';
 import type { AuditInput } from './audit-log';
+import { limitHit } from './task-limits';
+import { journalFor, planResume, type DurableRun, type DurableStatus, type RunStore, type StepJournal } from './durable-runs';
 import type { CommandResult } from './daemon';
 import { decideDue, describeResult, isValidTimeZone, parseCron, requestRisk, type AutomationNotice } from './schedules';
 
@@ -666,6 +668,8 @@ export interface WorkflowRunRecord {
   /** While waiting. */
   approvalId?: string;
   expiresAt?: number;
+  /** Part 3 feature 157: its record in .vigyl/runs. */
+  durableId?: string;
 }
 
 export const WORKFLOW_RUNS_FILE = 'workflow-runs.json';
@@ -742,6 +746,8 @@ export interface WorkflowRunDeps extends WorkflowRiskContext {
   runId: string;
   sleep(ms: number): Promise<void>;
   onProgress?(line: string): void;
+  /** Part 3 feature 157: per-step state for .vigyl/runs (durable-runs.ts). */
+  journal?: StepJournal;
 }
 
 export interface WorkflowRunOptions {
@@ -791,14 +797,23 @@ export async function runWorkflow(workflow: Workflow, deps: WorkflowRunDeps, opt
     const step = workflow.steps[index] as WorkflowStep;
     const plan = assessWorkflowStep(step, deps);
     const base = { index: step.index, run: step.run, risk: plan.risk };
+    // Part 3 feature 160: a run out of budget or time runs no further step.
+    const hit = limitHit();
+    if (hit !== undefined) {
+      results.push({ ...base, status: 'refused', output: hit.message });
+      deps.journal?.finished(index, 'denied', hit.message, results);
+      return { status: 'refused', results, index };
+    }
     if (step.if !== undefined && !evaluateCondition(step.if, results)) {
       results.push({ ...base, status: 'skipped' });
+      deps.journal?.finished(index, 'skipped', undefined, results);
       stepAudit(deps, workflow, step, plan.risk, 'skipped');
       continue;
     }
     deps.onProgress?.('Step ' + step.index + ' [' + plan.risk + '] ' + step.run);
     if (plan.risk === 'destructive' || plan.verdict === 'refused') {
       results.push({ ...base, status: 'refused', output: plan.reasons.join('; ') });
+      deps.journal?.finished(index, 'denied', plan.reasons.join('; '), results);
       stepAudit(deps, workflow, step, plan.risk, 'refused', { reasons: plan.reasons.slice(0, 5) });
       return { status: 'refused', results, index };
     }
@@ -811,17 +826,20 @@ export async function runWorkflow(workflow: Workflow, deps: WorkflowRunDeps, opt
         return { status: 'refused', results, index };
       }
       let outcome: RequestOutcome;
+      deps.journal?.started(index);
       try {
         outcome = await deps.runRequest(action.text);
       } catch (err) {
         outcome = { status: 'failed', output: err instanceof Error ? err.message : String(err) };
       }
       if (outcome.status === 'pending') {
+        deps.journal?.waiting(index, results);
         results.push({ ...base, status: 'waiting', output: outcome.description });
         stepAudit(deps, workflow, step, plan.risk, 'waiting');
         return { status: 'waiting', results, index, external: { approvalId: outcome.approvalId, expiresAt: outcome.expiresAt, description: outcome.description } };
       }
       results.push({ ...base, status: outcome.status, output: cut(outcome.output) });
+      deps.journal?.finished(index, outcome.status === 'ok' ? 'done' : outcome.status === 'refused' ? 'denied' : 'failed', cut(outcome.output), results);
       stepAudit(deps, workflow, step, plan.risk, outcome.status);
       if (outcome.status === 'refused') return { status: 'refused', results, index };
       continue;
@@ -831,6 +849,7 @@ export async function runWorkflow(workflow: Workflow, deps: WorkflowRunDeps, opt
     if (plan.risk === 'write') {
       if (options.approvedIndex === index) {
         approved = true;
+        deps.journal?.approved(index);
       } else {
         let decision: ApprovalDecision;
         try {
@@ -839,19 +858,23 @@ export async function runWorkflow(workflow: Workflow, deps: WorkflowRunDeps, opt
           decision = 'unavailable';
         }
         if (decision === 'pending') {
+          deps.journal?.waiting(index, results);
           results.push({ ...base, status: 'waiting' });
           stepAudit(deps, workflow, step, plan.risk, 'waiting', { reasons: plan.reasons.slice(0, 5) });
           return { status: 'waiting', results, index };
         }
         if (decision !== 'approved') {
           results.push({ ...base, status: 'denied', output: decision === 'denied' ? 'denied' : 'nobody could approve it' });
+          deps.journal?.finished(index, 'denied', decision, results);
           stepAudit(deps, workflow, step, plan.risk, 'denied');
           return { status: 'denied', results, index };
         }
         approved = true;
+        deps.journal?.approved(index);
       }
     }
 
+    deps.journal?.started(index);
     let ok = false;
     let output = '';
     try {
@@ -895,6 +918,7 @@ export async function runWorkflow(workflow: Workflow, deps: WorkflowRunDeps, opt
     }
     const status: StepStatus = ok ? 'ok' : 'failed';
     results.push({ ...base, status, output: cut(output) });
+    deps.journal?.finished(index, ok ? 'done' : 'failed', cut(output), results);
     stepAudit(deps, workflow, step, plan.risk, status, approved ? { approved: true } : {});
   }
   return { status: results.some((entry) => entry.status === 'failed') ? 'failed' : 'ok', results };
@@ -966,6 +990,10 @@ export interface WorkflowServiceOptions {
   alertCooldownMs: number;
   sleep?(ms: number): Promise<void>;
   now?(): number;
+  /** Part 3 feature 157: durable per-step state; absent, runs are not resumable after a restart. */
+  runStore?: RunStore;
+  /** Part 3 feature 160: run each drive as a task with its limits. */
+  runTask?<T>(name: string, fn: () => Promise<T>): Promise<T>;
 }
 
 export interface WorkflowHandleContext {
@@ -1088,6 +1116,8 @@ export class WorkflowService {
       status: 'running',
       steps: [],
     };
+    const durable = this.durableStart(workflow, owner);
+    if (durable !== undefined) record.durableId = durable;
     this.upsert(record);
     try {
       this.options.audit({ type: 'workflow_run', actor: owner === undefined ? 'system' : String(owner), target: workflow.name, outcome: 'pending', detail: { run: runId, trigger } });
@@ -1098,11 +1128,74 @@ export class WorkflowService {
     return { runId, settled };
   }
 
-  private async drive(workflow: Workflow, record: WorkflowRunRecord, owner: ApprovalOwner | undefined, runOptions: WorkflowRunOptions): Promise<WorkflowRunRecord> {
+  /** Record a new run in .vigyl/runs; undefined when there is no store or it cannot be written. */
+  private durableStart(workflow: Workflow, owner: ApprovalOwner | undefined): string | undefined {
+    const store = this.options.runStore;
+    if (store === undefined) return undefined;
     try {
       const context = this.riskContext();
+      return store.create({
+        kind: 'workflow',
+        name: workflow.name,
+        owner,
+        steps: workflow.steps.map((step) => ({ name: step.run, risk: assessWorkflowStep(step, context).risk })),
+        definition: workflow,
+      }).id;
+    } catch (err) {
+      logger.warn('Could not record a durable workflow run', { reason: err instanceof Error ? err.message : String(err) });
+      return undefined;
+    }
+  }
+
+  private durableEnd(record: WorkflowRunRecord, status: DurableStatus): void {
+    if (this.options.runStore === undefined || record.durableId === undefined) return;
+    try {
+      this.options.runStore.update(record.durableId, (run) => {
+        run.status = status;
+      });
+    } catch {
+      // the run's outcome stands either way
+    }
+  }
+
+  /**
+   * Part 3 feature 157: continue an interrupted durable run, at the step
+   * planResume picks, with nothing pre-approved: a write step asks again.
+   */
+  resumeDurable(run: DurableRun, owner: ApprovalOwner | undefined): CommandResult {
+    const workflow = run.definition as Workflow;
+    if (workflow === null || typeof workflow !== 'object' || !Array.isArray(workflow.steps)) {
+      return { status: 'rejected', reason: 'Run ' + run.id + ' has no workflow definition to resume.' };
+    }
+    const plan = planResume(run);
+    const record: WorkflowRunRecord = {
+      runId: 'r-' + randomBytes(4).toString('hex'),
+      workflow: workflow.name,
+      trigger: 'resumed ' + run.id,
+      ...(owner === undefined ? {} : { owner: String(owner) }),
+      startedAt: this.now(),
+      status: 'running',
+      steps: [],
+      durableId: run.id,
+    };
+    this.upsert(record);
+    const results = (run.results as StepResult[]).filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.index === 'number').slice(0, plan.startAt);
+    void this.drive(workflow, record, owner, { startAt: plan.startAt, results });
+    return { status: 'tool_result', tool: 'workflow', description: 'Workflow ' + workflow.name + ' resumed', text: 'Run ' + run.id + ': ' + plan.summary, isError: false };
+  }
+
+  private drive(workflow: Workflow, record: WorkflowRunRecord, owner: ApprovalOwner | undefined, runOptions: WorkflowRunOptions): Promise<WorkflowRunRecord> {
+    const run = (): Promise<WorkflowRunRecord> => this.driveSteps(workflow, record, owner, runOptions);
+    return this.options.runTask === undefined ? run() : this.options.runTask('workflow ' + workflow.name, run);
+  }
+
+  private async driveSteps(workflow: Workflow, record: WorkflowRunRecord, owner: ApprovalOwner | undefined, runOptions: WorkflowRunOptions): Promise<WorkflowRunRecord> {
+    try {
+      const context = this.riskContext();
+      const journal = this.options.runStore === undefined || record.durableId === undefined ? undefined : journalFor(this.options.runStore, record.durableId);
       const deps: WorkflowRunDeps = {
         ...context,
+        ...(journal === undefined ? {} : { journal }),
         runShell: (command) => this.options.runShell(command),
         callTool: (call) => this.options.callTool(call),
         runRequest: (text) => this.request(text, workflow, owner),
@@ -1156,10 +1249,12 @@ export class WorkflowService {
         delete record.expiresAt;
         this.report(workflow, record, owner);
       }
+      this.durableEnd(record, result.status === 'waiting' ? 'waiting' : result.status === 'ok' ? 'done' : result.status === 'failed' ? 'failed' : 'stopped');
     } catch (err) {
       logger.warn('Workflow run failed', { workflow: workflow.name, reason: err instanceof Error ? err.message : String(err) });
       record.status = 'failed';
       record.finishedAt = this.now();
+      this.durableEnd(record, 'failed');
     }
     this.upsert(record);
     return record;
@@ -1212,6 +1307,9 @@ export class WorkflowService {
     const subject = approval.subject;
     const record = this.runs().find((entry) => entry.runId === subject.runId);
     if (record === undefined || record.status !== 'waiting') return { status: 'rejected', reason: 'That workflow run is no longer waiting.' };
+    if (record.durableId !== undefined && this.options.runStore?.get(record.durableId)?.status === 'cancelled') {
+      return { status: 'rejected', reason: 'That workflow run was cancelled (/runs cancel), so the step does not run.' };
+    }
     record.status = 'running';
     delete record.approvalId;
     delete record.expiresAt;

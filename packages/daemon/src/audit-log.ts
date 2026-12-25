@@ -79,6 +79,13 @@ export const AUDIT_EVENT_TYPES = [
   'handover',
   // Part 2, features 85-90: detail.feature is previews, freeze, canary or deps; detail.step says what happened.
   'dev_workflow',
+  // Part 3 features 155-160: the guard's blocks and refusals, a task stopped at a limit,
+  // an undo asked for or done, a durable run cancelled or resumed, and a clone-and-test.
+  'guard_decision',
+  'task_limit',
+  'undo',
+  'durable_run',
+  'clone_test',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

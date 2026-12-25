@@ -63,7 +63,14 @@ import { HistoryStore, type HistoryEntry } from './history';
 import { CommandLogStore, type StoredLog } from './log-store';
 import { LOG_DIR, logger } from './logger';
 import { SessionStore, type ChatKey, type SessionTurn } from './session';
-import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopReason } from './self-heal';
+import { SelfHealingLoop, type AppliedPatch, type HealResult, type PatchVerifier, type ProgressReporter, type SandboxRun, type StopReason } from './self-heal';
+import { SafeExecution } from './safe-execution';
+import { createSandbox } from './sandbox';
+import { RunStore } from './durable-runs';
+import { undoLabel, type Checkpoint } from './checkpoints';
+import { configureTaskPrices, limitedProvider } from './task-limits';
+import type { GuardSubject, GuardVerdict } from './guard';
+import { scrubString } from './logger';
 import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
@@ -190,6 +197,18 @@ export interface CompletedResult {
   patches: AppliedPatch[];
   /** The Supervisor's score for the command it chose (feature 63), when it gave one. */
   confidence?: ConfidenceView;
+  /** Part 3 feature 158: "Undo last action", with its honest label. */
+  undo?: UndoOffer;
+  /** Part 3 feature 155: the sandbox runs of a self-heal. */
+  sandbox?: SandboxRun[];
+}
+
+/** Part 3 feature 158: what the app and chats show next to a result. */
+export interface UndoOffer {
+  checkpointId: string;
+  /** "can be undone: restores 3 files", "partly: ...", "cannot be undone". */
+  label: string;
+  level: 'full' | 'partial' | 'none';
 }
 
 export interface FailedResult {
@@ -209,6 +228,8 @@ export interface FailedResult {
   output: string;
   patches: AppliedPatch[];
   confidence?: ConfidenceView;
+  undo?: UndoOffer;
+  sandbox?: SandboxRun[];
 }
 
 export interface ApprovalRequiredResult {
@@ -283,6 +304,8 @@ export interface ToolCallResult {
   description: string;
   text: string;
   isError: boolean;
+  /** Part 3 feature 158: "Undo last action", with its honest label. */
+  undo?: UndoOffer;
 }
 
 export type CommandResult =
@@ -435,6 +458,8 @@ export interface SelfHealEvent {
   success: boolean;
   /** Workspace-relative paths the patches wrote, in order. */
   patchedFiles: string[];
+  /** Part 3 feature 155: each sandbox run (mode, pass or fail, exit code), when self_heal.sandbox is on. */
+  sandbox?: Array<Pick<SandboxRun, 'mode' | 'passed' | 'exitCode' | 'timedOut' | 'durationMs'> & { unavailable?: string }>;
 }
 
 /**
@@ -457,6 +482,9 @@ export class VigylDaemon {
   private readonly executor: Executor;
   private readonly supervisor: Supervisor;
   private readonly selfHeal: SelfHealingLoop;
+  /** Part 3 features 155-160 (safe-execution.ts). */
+  private readonly safe: SafeExecution;
+  private readonly sandbox: PatchVerifier | undefined;
   private readonly approvals: ApprovalStore;
   /**
    * Tool approvals are kept apart from command approvals.
@@ -607,6 +635,8 @@ export class VigylDaemon {
     this.executor = parts.executor ?? new Executor(config);
     this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config, 'supervisor'));
     this.selfHeal = new SelfHealingLoop(this.executor, this.supervisor, config);
+    this.sandbox = createSandbox(this.security.workspaceRoot, config.self_heal.sandbox);
+    const runStore = new RunStore(path.join(this.security.workspaceRoot, '.vigyl'));
     // A config built by hand (tests, embedders) may lack the section.
     this.channels = new ChannelRegistry(this, {
       chatDestructiveApproval: config.channels?.chat_destructive_approval === true,
@@ -722,6 +752,7 @@ export class VigylDaemon {
         return { exitCode: result.exitCode, output: result.cleanOutput };
       },
       ...(config.runbooks === undefined ? {} : { suggest: config.runbooks.suggest }),
+      runStore,
       ...(config.triage === undefined
         ? {}
         : { hours: { start: config.triage.work_hours_start, end: config.triage.work_hours_end, weekendsOff: config.triage.weekends_off } }),
@@ -743,6 +774,7 @@ export class VigylDaemon {
         reachable: localReachable(budgetFallback.base_url ?? ''),
       }),
     });
+    configureTaskPrices(config.llm?.budget?.prices);
     this.llm = parts.llm ?? createProvider(resolveLlm(config), 'default');
     // Month 13. A config built by hand (tests, embedders) may lack the sections.
     this.incidents = new IncidentService({
@@ -787,8 +819,9 @@ export class VigylDaemon {
       audit: (input) => audit(this.auditState, input),
       llm: this.llm,
     });
-    this.analyzerLlm = parts.llm ?? createProvider(resolveLlm(config, 'analyzer'), 'analyzer');
-    this.investigateLlm = parts.llm ?? createProvider(resolveLlm(config, 'investigate'), 'investigate');
+    // Part 3 feature 160: these count against the task they run in, like the Supervisor's.
+    this.analyzerLlm = limitedProvider(parts.llm ?? createProvider(resolveLlm(config, 'analyzer'), 'analyzer'));
+    this.investigateLlm = limitedProvider(parts.llm ?? createProvider(resolveLlm(config, 'investigate'), 'investigate'));
     // Only the config file and .env turn this on; no remote request reaches it.
     const pagerduty = config.escalation?.pagerduty;
     let serverId: string | undefined;
@@ -869,6 +902,30 @@ export class VigylDaemon {
       defaultTz,
       graceMs: schedules.grace_minutes * 60_000,
       alertCooldownMs: workflowSettings.alert_cooldown_seconds * 1000,
+      runStore,
+      runTask: (name, fn) => this.safe.task('workflow', name, fn),
+    });
+    this.safe = new SafeExecution({
+      config,
+      workspaceRoot: this.security.workspaceRoot,
+      runs: runStore,
+      runbooks: this.runbooks,
+      workflows: this.workflows,
+      selfHeal: () => this.selfHeal,
+      runTool: (call) => this.runTool(call),
+      findTool: (name) => this.mcp.findTool(name),
+      callToolRaw: async (tool, args) => {
+        const raw = await this.mcp.callTool(tool, args);
+        return { text: resultToText(raw), isError: raw.isError === true };
+      },
+      requestCommandApproval: (parsed, reasons, owner) => this.requestApproval(parsed, reasons, owner),
+      checkPatch: (contents, original, file) => this.enforceGuard('patch', this.safe.guard.checkPatch(contents, original, file), file, undefined).refusal?.reason,
+      alert: (level, title, text) => {
+        this.alerts.publish({ source: 'health', level, title, text });
+      },
+      killRunning: () => this.executor.kill(),
+      charge: () => this.billing.recordCommand(),
+      timeoutSeconds: config.hitl.timeout_seconds,
     });
 
     const deployWatch = config.deploy_watch ?? DeployWatchConfigSchema.parse({});
@@ -974,6 +1031,8 @@ export class VigylDaemon {
     }, 6 * 60 * 60 * 1000);
     this.healthReportTimer.unref?.();
     this.startAutomation();
+    // Part 3 feature 157: runs a previous process left behind.
+    await this.safe.recover();
     logger.info('Vigyl daemon started', {
       version: DAEMON_VERSION,
       workspace: this.security.workspaceRoot,
@@ -1012,7 +1071,7 @@ export class VigylDaemon {
     this.stopAlertTrigger?.();
     this.stopAlertTrigger = undefined;
     this.playbooks.clear();
-    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear() + this.suggestionApprovals.clear() + this.devWorkflow.clear();
+    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear() + this.suggestionApprovals.clear() + this.devWorkflow.clear() + this.safe.clear();
     await this.mcp.close();
     this.sessions.clearAll();
     // Nothing is running any more; the done flash timer must not outlive stop.
@@ -1121,7 +1180,7 @@ export class VigylDaemon {
         alerts: () => this.alerts.recent(),
         ...(options.onProgress ? { onProgress: options.onProgress } : {}),
       });
-      outcome = await runInvestigation(incident, deps, { enabled: settings.enabled, billing: this.billing });
+      outcome = await this.safe.task('investigation', incident.title ?? userMessage, () => runInvestigation(incident, deps, { enabled: settings.enabled, billing: this.billing }));
     } catch (err) {
       if (!(err instanceof InvestigationError)) throw err;
       outcome = { status: 'refused', code: err.code === 'disabled' ? 'disabled' : err.code, message: err.message };
@@ -1152,6 +1211,27 @@ export class VigylDaemon {
     options: HandleOptions = {},
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
+    // Part 3 feature 159: every input from a chat, the app or the API meets the guard first.
+    const input = this.enforceGuard('input', this.safe.guard.checkInput(userMessage), userMessage, options.owner);
+    if (input.refusal !== undefined) return input.refusal;
+    // Part 3 features 156-158: "/runs", "/undo", "/clonetest". Their own approvals; not charged (clonetest charges itself).
+    if (this.safe.isCommand(userMessage)) {
+      if (options.unattended === true) return { status: 'rejected', reason: 'Scheduled jobs and workflows send plain requests, not slash commands.' };
+      return this.safe.handle(userMessage, {
+        ...(options.owner === undefined ? {} : { owner: options.owner }),
+        ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
+        onProgress,
+      });
+    }
+    // Part 3 feature 160: the whole request is one task with its caps.
+    return this.safe.task('command', userMessage, () => this.handleCommandTask(userMessage, onProgress, { ...options, guardReasons: input.reasons }));
+  }
+
+  private async handleCommandTask(
+    userMessage: string,
+    onProgress: ProgressReporter,
+    options: HandleOptions & { guardReasons?: readonly string[] },
+  ): Promise<CommandResult> {
 
     // Month 13: incident commands run nothing, call no router and are not billed.
     if (isIncidentCommand(userMessage)) return this.incidentCommand(userMessage, options.owner);
@@ -1259,7 +1339,7 @@ export class VigylDaemon {
     // Charge only accepted new requests, before either the tool router or
     // supervisor can call a model. Approval callbacks do not pass this gate.
     this.billing.recordCommand();
-    const routed = await this.tryTool(userMessage, onProgress, options);
+    const routed = await this.tryTool(userMessage, onProgress, options, options.guardReasons ?? []);
     if (routed) return routed;
 
     let parsed: ParsedCommand;
@@ -1298,6 +1378,15 @@ export class VigylDaemon {
       return refusal;
     }
 
+    // Part 3 feature 159: the guard sees the model's command before anything
+    // else, independent of the Supervisor and of the checks below.
+    const guarded = this.enforceGuard('command', this.safe.guard.checkCommand(parsed.command), parsed.command, options.owner);
+    if (guarded.refusal !== undefined) {
+      this.billing.refundCommand?.();
+      this.remember(options.owner, userMessage, guarded.refusal);
+      return guarded.refusal;
+    }
+
     // Refuse outright before any approval question is asked — there is no
     // point offering to approve something the executor will refuse anyway.
     try {
@@ -1327,6 +1416,8 @@ export class VigylDaemon {
       ...(policy.action === 'require_approval' ? policy.reasons : []),
       ...approvalReasons(parsed, this.config.hitl.require_for, this.security),
       ...confidenceReasons(parsed),
+      // Feature 159: a request that reads like manipulation never runs without a person.
+      ...(options.guardReasons ?? []),
     ];
     // Part 2 feature 96: a low error budget adds a reason to a deploy; only slo.block_when_exhausted refuses one.
     if (isDeployCommand(parsed)) {
@@ -1404,6 +1495,7 @@ export class VigylDaemon {
     userMessage: string,
     onProgress: ProgressReporter,
     options: HandleOptions,
+    guardReasons: readonly string[] = [],
   ): Promise<CommandResult | undefined> {
     const tools = this.mcp.getToolManifest();
     if (!mightNeedTool(userMessage, tools)) return undefined;
@@ -1426,6 +1518,14 @@ export class VigylDaemon {
       return undefined;
     }
 
+    // Part 3 feature 159: the tool call is model output; the guard reads its arguments.
+    const guardedCall = this.enforceGuard('tool_call', this.safe.guard.checkToolCall(call.tool, call.args), call.tool, options.owner);
+    if (guardedCall.refusal !== undefined) {
+      this.billing.refundCommand?.();
+      this.remember(options.owner, userMessage, guardedCall.refusal);
+      return guardedCall.refusal;
+    }
+
     // Month 15: policy before the gate; it can only refuse or add reasons.
     const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
     if (policy.action === 'deny') {
@@ -1441,7 +1541,7 @@ export class VigylDaemon {
     if (options.unattended === true && this.mcp.findTool(call.tool)?.destructive === true) {
       return { status: 'rejected', command: call.tool, reason: 'Scheduled jobs and workflows never run destructive actions (' + call.tool + ' declares itself destructive).' };
     }
-    const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons];
+    const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gate.reasons, ...guardReasons];
     // Feature 66 for a tool that declares itself destructive (the gate already asks for it).
     let opinion: SecondOpinion | undefined;
     if (this.mcp.findTool(call.tool)?.destructive === true) {
@@ -1488,9 +1588,33 @@ export class VigylDaemon {
     }
 
     onProgress(`📋 ${call.description}`);
-    const result = await this.runTool(call);
+    const result = await this.runTool(call, options.owner);
     this.remember(options.owner, userMessage, result);
     return result;
+  }
+
+  /**
+   * Part 3 feature 159: THE place a guard verdict is enforced. Every caller
+   * (input, command, tool call, patch, and the final check before a command
+   * runs) passes the guard's verdict through here and does what it returns:
+   * a refusal to hand back, or approval reasons to add. Nothing the
+   * Supervisor says reaches this function.
+   */
+  private enforceGuard(subject: GuardSubject, verdict: GuardVerdict, target: string, owner: ApprovalOwner | undefined): { refusal?: RejectedResult; reasons: string[] } {
+    if (verdict.action === 'allow') {
+      if (verdict.reasons.length > 0) {
+        audit(this.auditState, { type: 'guard_decision', actor: owner === undefined ? 'system' : String(owner), target: subject, outcome: 'pending', detail: { check: 'manipulation', reasons: verdict.reasons.slice(0, 5) } });
+      }
+      return { reasons: verdict.reasons };
+    }
+    // The target may hold the very secret that was caught: only its scrubbed start is kept.
+    const shown = scrubString(target).slice(0, 120);
+    logger.warn('GUARD ' + (verdict.action === 'block' ? 'BLOCKED' : 'REFUSED'), { subject, check: verdict.check, target: shown });
+    audit(this.auditState, { type: 'guard_decision', actor: owner === undefined ? 'system' : String(owner), target: subject + ': ' + shown, outcome: 'denied', detail: { check: verdict.check } });
+    return {
+      refusal: { status: 'rejected', ...(subject === 'command' ? { command: shown } : {}), reason: verdict.reason },
+      reasons: [],
+    };
   }
 
   /**
@@ -1777,12 +1901,12 @@ export class VigylDaemon {
     onProgress: ProgressReporter,
     options: HandleOptions,
   ): Promise<CommandResult> {
-    const result = await this.runbooks.handle(request, {
+    const result = await this.safe.task('runbook', request.action === 'run' ? request.id : request.action, () => this.runbooks.handle(request, {
       ...(options.owner === undefined ? {} : { owner: options.owner }),
       ...(options.delegates === undefined ? {} : { delegates: options.delegates }),
       onProgress,
       charge: () => this.billing.recordCommand(),
-    });
+    }));
     if (result.status === 'approval_required') this.counts.approvalsRequested += 1;
     else this.remember(options.owner, userMessage, result);
     return result;
@@ -1861,7 +1985,10 @@ export class VigylDaemon {
   }
 
   /** Call a tool that has already been allowed. */
-  private async runTool(call: McpToolCall): Promise<ToolCallResult> {
+  private async runTool(call: McpToolCall, owner?: ApprovalOwner): Promise<ToolCallResult> {
+    // Part 3 feature 159: every tool call, approved or not, meets the guard before it is sent.
+    const guarded = this.enforceGuard('tool_call', this.safe.guard.checkToolCall(call.tool, call.args), call.tool, owner);
+    if (guarded.refusal !== undefined) return { status: 'tool_result', tool: call.tool, description: call.description, text: guarded.refusal.reason, isError: true };
     if (SECRETS_GATE_TOOLS.has(call.tool)) {
       // Part 2, feature 88: a deploy inside a freeze is refused unless an override was approved.
       const frozen = this.devWorkflow.freezeBlock(call.tool);
@@ -1873,10 +2000,15 @@ export class VigylDaemon {
     }
     this.counts.toolCalls += 1;
     this.counts.toolsByServer[call.serverId] = (this.counts.toolsByServer[call.serverId] ?? 0) + 1;
+    // Part 3 feature 158: a restore point before a risky call, where one exists.
+    const risky = toolGate(this.mcp.findTool(call.tool), call, this.config.hitl.require_for).needsApproval;
+    const dbPoint = risky && call.tool === 'sql_write' ? await this.safe.snapshotBeforeSqlWrite(call) : undefined;
     try {
       const raw = await this.mcp.callTool(call.tool, call.args);
       if (raw.isError === true) this.counts.toolErrors += 1;
       const text = resultToText(raw);
+      let checkpoint: Checkpoint | undefined;
+      if (raw.isError !== true && risky) checkpoint = await this.toolCheckpoint(call, text, owner, dbPoint);
       if (raw.isError !== true && DEPLOY_TOOLS.has(call.tool)) {
         this.deployWatch.deployed({ kind: 'tool', tool: call.tool, args: call.args, resultText: text });
       }
@@ -1888,6 +2020,7 @@ export class VigylDaemon {
         description: call.description,
         text,
         isError: raw.isError === true,
+        ...(checkpoint === undefined ? {} : { undo: undoOffer(checkpoint) }),
       };
     } catch (err) {
       this.counts.toolErrors += 1;
@@ -2015,7 +2148,7 @@ export class VigylDaemon {
         return fromPlaybook;
       }
       onProgress(`📋 ${call.description}`);
-      const toolResult = await this.runTool(call);
+      const toolResult = await this.runTool(call, toolClaim.approval.owner ?? options.owner);
       this.remember(options.owner, call.description, toolResult);
       this.automationSettled(approvalId, 'approved', toolResult);
       return toolResult;
@@ -2035,11 +2168,19 @@ export class VigylDaemon {
       return this.workflows.resume(workflowClaim.approval);
     }
 
+    // Part 3 features 156 and 158: an undo, or applying a fix tested in a copy.
+    const safe = await this.safe.approve(approvalId, options.owner, onProgress);
+    if (safe !== undefined) {
+      if (safe.status !== 'rejected') this.counts.approvalsGranted += 1;
+      auditApproval(this.auditState, 'approval_granted', options.owner, approvalId, safe.status === 'rejected' ? 'denied' : 'success', { approvalRef: approvalRef(approvalId) });
+      return safe;
+    }
+
     // Month 13: a runbook step's approval, from its own store.
     const runbookClaim = this.runbooks.approvals.claim(approvalId, options.owner);
     if (runbookClaim.ok) {
       this.counts.approvalsGranted += 1;
-      const result = await this.runbooks.resume(runbookClaim.approval, options.owner, onProgress);
+      const result = await this.safe.task('runbook', runbookClaim.approval.subject.runbook.id, () => this.runbooks.resume(runbookClaim.approval, options.owner, onProgress));
       if (result.status === 'approval_required') this.counts.approvalsRequested += 1;
       else this.remember(options.owner, '/runbook run ' + runbookClaim.approval.subject.runbook.id, result);
       return result;
@@ -2105,6 +2246,11 @@ export class VigylDaemon {
       return true;
     }
     if (this.devWorkflow.deny(approvalId, options.owner)) {
+      this.counts.approvalsDenied += 1;
+      return true;
+    }
+    // Part 3: an undo or a clone-and-test fix.
+    if (this.safe.deny(approvalId, options.owner)) {
       this.counts.approvalsDenied += 1;
       return true;
     }
@@ -3329,9 +3475,9 @@ export class VigylDaemon {
    * result carries the last recording's id.
    */
   private async execute(parsed: ParsedCommand, onProgress: ProgressReporter, owner?: ApprovalOwner): Promise<CommandResult> {
-    if (this.recordingStore === undefined) return this.executeRun(parsed, onProgress);
+    if (this.recordingStore === undefined) return this.executeRun(parsed, onProgress, owner);
     const context: RecordingContext = { ...(owner === undefined ? {} : { owner: String(owner) }), ids: [] };
-    const result = await withRecordingContext(context, () => this.executeRun(parsed, onProgress));
+    const result = await withRecordingContext(context, () => this.executeRun(parsed, onProgress, owner));
     const recordingId = context.ids[context.ids.length - 1];
     if (recordingId !== undefined && (result.status === 'completed' || result.status === 'failed')) {
       return { ...result, recordingId };
@@ -3339,17 +3485,31 @@ export class VigylDaemon {
     return result;
   }
 
-  private async executeRun(parsed: ParsedCommand, onProgress: ProgressReporter): Promise<CommandResult> {
+  private async executeRun(parsed: ParsedCommand, onProgress: ProgressReporter, owner?: ApprovalOwner): Promise<CommandResult> {
+    // Part 3 feature 159: the last check before anything runs, whichever path got here
+    // (a new request, an approval, a repeat).
+    const guarded = this.enforceGuard('command', this.safe.guard.checkCommand(parsed.command), parsed.command, owner);
+    if (guarded.refusal !== undefined) return guarded.refusal;
     if (isDeployCommand(parsed)) {
       const frozen = this.devWorkflow.freezeBlock(parsed.command);
       if (frozen !== undefined) return { status: 'rejected', command: parsed.command, reason: frozen };
       const blocked = await this.secretsGateBlock(parsed.command);
       if (blocked !== undefined) return { status: 'rejected', command: parsed.command, reason: blocked };
     }
+    // Part 3 feature 157: a run that may write files is durable; a read-only one needs no resuming.
+    const risk = classifyShellCommand(parsed.command).risk;
+    const durableId = risk === 'read' ? undefined : this.safe.startHeal(parsed, owner);
+    let heal: HealResult | undefined;
     try {
-      const heal = await this.selfHeal.runWithHealing(parsed.command, onProgress);
+      this.safe.markHealStarted(durableId);
+      heal = await this.safe.task('heal', parsed.command, () =>
+        this.selfHeal.runWithHealing(parsed.command, onProgress, {
+          ...(this.sandbox === undefined ? {} : { verifier: this.sandbox }),
+          checkPatch: (contents, original, file) => this.enforceGuard('patch', this.safe.guard.checkPatch(contents, original, file), file, owner).refusal?.reason,
+        }),
+      );
 
-      // attempts > 1 means a patch was written and the command re-run.
+      // attempts > 1 means a patch was written (or tried in the sandbox) and the command re-run.
       if (heal.attempts > 1) {
         this.counts.selfHealAttempts += 1;
         if (heal.success) this.counts.selfHealSucceeded += 1;
@@ -3359,8 +3519,22 @@ export class VigylDaemon {
           attempts: heal.attempts,
           success: heal.success,
           patchedFiles: heal.patches.map((patch) => patch.proposedPath),
+          ...(heal.sandbox === undefined ? {} : {
+            sandbox: heal.sandbox.map((run) => ({ mode: run.mode, passed: run.passed, exitCode: run.exitCode, timedOut: run.timedOut, durationMs: run.durationMs, ...(run.unavailable === undefined ? {} : { unavailable: run.unavailable }) })),
+          }),
         });
       }
+
+      // Part 3 feature 158: the restore point for what this run changed.
+      const checkpoint = heal.patches.length > 0
+        ? this.safe.recordPatches(heal.patches, owner, 'Self-heal patched ' + heal.patches.length + ' file(s) for: ' + parsed.command)
+        : risk === 'read'
+          ? undefined
+          : this.safe.recordNone(owner, 'Ran: ' + parsed.command, 'a shell command ran, and Vigyl keeps no restore point for what a command changes');
+      const extras = {
+        ...(checkpoint === undefined ? {} : { undo: undoOffer(checkpoint) }),
+        ...(heal.sandbox === undefined ? {} : { sandbox: heal.sandbox }),
+      };
 
       if (!heal.success && GIVE_UP_REASONS.has(heal.stoppedBecause)) {
         this.escalate({ command: parsed.command, lastError: heal.output, attempts: heal.attempts });
@@ -3387,6 +3561,7 @@ export class VigylDaemon {
           output: heal.output,
           patches: heal.patches,
           ...(confidence === undefined ? {} : { confidence }),
+          ...extras,
         };
       }
 
@@ -3403,6 +3578,7 @@ export class VigylDaemon {
         output: heal.output,
         patches: heal.patches,
         ...(confidence === undefined ? {} : { confidence }),
+        ...extras,
       };
     } catch (err) {
       // A refusal from the executor's own policy check, or a shell that could
@@ -3413,9 +3589,40 @@ export class VigylDaemon {
       const reason = err instanceof Error ? err.message : String(err);
       logger.error('Command execution failed unexpectedly', { command: parsed.command, reason });
       return { status: 'error', reason };
+    } finally {
+      this.safe.endHeal(durableId, heal);
     }
   }
 
+  /** Part 3 feature 158: the restore point for a risky tool call that just succeeded. */
+  private async toolCheckpoint(call: McpToolCall, resultText: string, owner: ApprovalOwner | undefined, dbPoint: import('./checkpoints').RestorePoint | undefined): Promise<Checkpoint | undefined> {
+    const what = call.tool + ': ' + call.description;
+    if (dbPoint !== undefined) return this.safe.recordPoint(owner, what, dbPoint, [call.tool]);
+    if (DEPLOY_TOOLS.has(call.tool)) {
+      const deploy = { kind: 'tool' as const, tool: call.tool, args: call.args, resultText };
+      const hub = {
+        findTool: (name: string) => this.mcp.findTool(name),
+        callTool: async (read: McpToolCall) => {
+          const raw = await this.mcp.callTool(read.tool, read.args);
+          return { text: resultToText(raw), isError: raw.isError === true };
+        },
+      };
+      try {
+        const plan = await planRollback(deploy, this.deployWatch.lastGoodFor(deploy), hub, this.config.hitl.require_for);
+        return this.safe.recordPoint(owner, what, { kind: 'deploy', tool: call.tool, ...(plan.call === undefined ? {} : { rollback: plan.call }), hint: plan.hint });
+      } catch {
+        return this.safe.recordNone(owner, what, 'no rollback could be worked out for this deploy');
+      }
+    }
+    return this.safe.recordNone(owner, what, call.tool + ' changed something Vigyl keeps no restore point for', [call.tool]);
+  }
+
+}
+
+/** Part 3 feature 158: the undo offer a result carries. */
+function undoOffer(checkpoint: Checkpoint): UndoOffer {
+  const label = undoLabel(checkpoint);
+  return { checkpointId: checkpoint.id, label: label.text, level: label.level };
 }
 
 /**

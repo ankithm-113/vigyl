@@ -25,6 +25,7 @@ import { vaultRefError } from './vault-refs';
 import { TwoPersonConfigSchema } from './two-person';
 import { SloConfigSchema } from './slo';
 import { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
+import { GuardConfigSchema, LimitsConfigSchema, SandboxConfigSchema } from './safe-config';
 
 /**
  * Load .env into process.env.
@@ -1385,6 +1386,8 @@ export const VigylConfigSchema = z
         enabled: z.boolean().default(true),
         max_retries: z.number().int().min(0, 'must not be negative').default(3),
         context_lines: z.number().int().positive('must be greater than 0').default(80),
+        /** Part 3 feature 155: test each patch in docker or a copy before it is written (safe-config.ts). */
+        sandbox: SandboxConfigSchema.optional(),
       })
       .strict()
       .prefault({}),
@@ -1475,6 +1478,10 @@ export const VigylConfigSchema = z
     builtin_health: BuiltinHealthConfigSchema.optional(),
     /** Part 2 feature 84: masking personal data in tool results, alerts and prompts (on by default). */
     data_mask: DataMaskConfigSchema.optional(),
+    /** Part 3 feature 159: the guard's optional topic list (guard.ts). */
+    guard: GuardConfigSchema.optional(),
+    /** Part 3 feature 160: per-task caps (task-limits.ts); defaults apply when absent. */
+    limits: LimitsConfigSchema.optional(),
 
     /** Part 2 (91-96): optional, read with defaults. */
     two_person: TwoPersonConfigSchema.optional(),
