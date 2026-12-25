@@ -205,6 +205,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       })(),
       // Part 2: /health (snapshot, service map, uptime, forecasts), for the token session only.
       health: daemon.health,
+      // Part 3: /memory (every layer and team) and /infra (the infrastructure graph), token session only.
+      knowledge: { memory: () => daemon.memoryScopes(), infraGraph: () => daemon.infraGraph() },
       source: {
         recentCommands: (limit) => daemon.recentCommands(limit),
         readLog: (commandId) => daemon.readLog(commandId),

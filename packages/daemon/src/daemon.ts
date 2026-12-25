@@ -162,7 +162,7 @@ import { ServerMemory, formatFacts, parseMemoryCommand, type MemoryCommand } fro
 import { buildRepoGraph, formatSuspects, rankSuspects, type RepoGraph } from './repo-graph';
 import { buildInfraGraph, dnsRecordsFrom, findNode, formatImpact, impactOf, parseImpactOfCommand, payloadOf, type InfraGraph } from './infra-graph';
 import { ReadOnlyHub } from './read-only';
-import { LayeredMemory, chatSession, formatMemoryItems, parseNoteCommand, type NoteCommand } from './layered-memory';
+import { LayeredMemory, SERVER_SCOPE, chatSession, formatMemoryItems, parseNoteCommand, teamScope, type MemoryItem, type MemoryScope, type NoteCommand } from './layered-memory';
 import { ApprovalLearner, applySuggestion, commandShape, type Decision, type DecisionSubject, type PolicySuggestion } from './approval-learning';
 import { opinionReasons, reviewPlan, type ReviewPlan, type SecondOpinion } from './second-opinion';
 import { MAX_EXPLAIN_CHARS, explainWithModel, formatExplanation, parseExplainCommand, rateCommand } from './explain';
@@ -2255,6 +2255,12 @@ export class VigylDaemon {
       });
     }
     return this.infraGraphCache.graph;
+  }
+
+  /** Feature 149: every scope's memory, all layers, for the dashboard's /memory page (token session only). */
+  memoryScopes(): Array<{ scope: MemoryScope; items: MemoryItem[] }> {
+    const scopes: MemoryScope[] = [SERVER_SCOPE, ...this.layeredMemory.teams.map((team) => teamScope(team.id))];
+    return scopes.map((scope) => ({ scope, items: this.layeredMemory.list(scope) }));
   }
 
   private async impactOfCommand(query: string): Promise<CommandResult> {
