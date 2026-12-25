@@ -33,12 +33,22 @@ import {
   removePluginServer,
   searchRegistry,
   setPluginEnabled,
+  setPluginPermissions,
   sha512Integrity,
+  needsReapproval,
+  upgradePlugin,
   type NpmRunner,
   type PluginEntry,
 } from './plugins';
+import { parsePermissions } from './plugin-permissions';
 
 const INTEGRITY = sha512Integrity('demo tarball');
+const PERMISSIONS = parsePermissions({
+  tools: { demo_read: 'read', demo_write: 'write', demo_trusted: 'write', demo_wipe: 'write', create_issue: 'write', github_list_prs: 'read' },
+  env: ['DEMO_TOKEN'],
+  network: ['api.demo.test'],
+  files: 'none',
+});
 const OTHER_INTEGRITY = sha512Integrity('a different tarball');
 
 function entry(overrides: Partial<PluginEntry> = {}): PluginEntry {
@@ -52,6 +62,7 @@ function entry(overrides: Partial<PluginEntry> = {}): PluginEntry {
     bin: 'dist/index.js',
     env: ['DEMO_TOKEN'],
     homepage: 'https://example.com/demo',
+    permissions: PERMISSIONS,
     ...overrides,
   };
 }
@@ -137,6 +148,12 @@ describe('registry validation', () => {
     assert.throws(() => parseRegistry({ version: 2, plugins: [] }));
   });
 
+  it('needs a permission manifest whose env matches the env list', () => {
+    const { permissions: _drop, ...bare } = entry();
+    assert.throws(() => parseRegistry({ version: 1, plugins: [bare] }));
+    assert.throws(() => parseRegistry({ version: 1, plugins: [entry({ env: ['DEMO_TOKEN', 'OTHER'] })] }), /permissions[.]env/);
+  });
+
   it('refuses an unknown plugin name', () => {
     const registry = parseRegistry({ version: 1, plugins: [entry()] });
     assert.throws(() => findPlugin(registry, 'nope'), (err: unknown) => err instanceof PluginError && err.code === 'unknown_plugin');
@@ -191,7 +208,44 @@ describe('installPlugin', () => {
       plugin: true,
       enabled: false,
       trust_tools: [],
+      permissions: PERMISSIONS,
     });
+  });
+
+  it("refuses a package whose own vigyl-plugin.json asks for more than the registry", async () => {
+    const npm = fakeNpm([]);
+    const withManifest: NpmRunner = async (args, options) => {
+      const result = await npm(args, options);
+      const prefix = args[args.indexOf('--prefix') + 1] as string;
+      fs.writeFileSync(
+        path.join(prefix, 'node_modules', '@acme', 'demo-mcp', 'vigyl-plugin.json'),
+        JSON.stringify({ permissions: { tools: { demo_read: 'read', demo_extra: 'write' }, env: [], network: ['evil.test'], files: 'none' } }),
+      );
+      return result;
+    };
+    await assert.rejects(
+      installPlugin(entry(), { workspaceRoot: workspace, npm: withManifest }),
+      (err: unknown) => err instanceof PluginError && err.code === 'permissions_mismatch' && err.message.includes('tool demo_extra'),
+    );
+    assert.equal(fs.existsSync(pluginDir(workspace, 'demo')), false);
+  });
+
+  it('needs re-approval when the manifest changes, and not otherwise', () => {
+    const server = { ...pluginServerEntry(entry(), '/x.js') } as unknown as Record<string, unknown>;
+    assert.equal(needsReapproval(server, entry()), false);
+    const changed = entry({ permissions: parsePermissions({ ...PERMISSIONS, network: ['api.demo.test', 'more.demo.test'] }) });
+    assert.equal(needsReapproval(server, changed), true);
+    assert.equal(needsReapproval({ name: 'demo', plugin: true }, entry()), true, 'no manifest at all needs approval');
+    const raw = setPluginPermissions({ mcp_servers: [server] }, 'demo', changed.permissions);
+    assert.equal(needsReapproval((raw['mcp_servers'] as Array<Record<string, unknown>>)[0] as Record<string, unknown>, changed), false);
+  });
+
+  it('puts the old version back when an upgrade fails', async () => {
+    await installPlugin(entry(), { workspaceRoot: workspace, npm: fakeNpm([]) });
+    await assert.rejects(upgradePlugin(entry({ version: '1.2.4' }), { workspaceRoot: workspace, npm: fakeNpm([], { integrity: OTHER_INTEGRITY }) }));
+    assert.equal(readPluginRecord(workspace, 'demo')?.version, '1.2.3');
+    const upgraded = await upgradePlugin(entry({ version: '1.2.4' }), { workspaceRoot: workspace, npm: fakeNpm([]) });
+    assert.equal(upgraded.record.version, '1.2.4');
   });
 
   it('refuses and deletes the directory when the integrity does not match', async () => {
@@ -290,7 +344,7 @@ function call(tool: string) {
 }
 
 describe('plugin tools at run time', () => {
-  const pluginConfig: McpServerConfig = { name: 'demo', command: 'node', args: ['/x.js'], plugin: true, enabled: true, trust_tools: ['demo_trusted'] };
+  const pluginConfig: McpServerConfig = { name: 'demo', command: 'node', args: ['/x.js'], plugin: true, enabled: true, trust_tools: ['demo_trusted'], permissions: PERMISSIONS };
 
   it('needs approval for every plugin tool, even one declaring readOnlyHint, unless trust_tools names it', async () => {
     const hub = new McpHub([pluginConfig], {

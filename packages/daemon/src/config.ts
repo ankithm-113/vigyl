@@ -13,6 +13,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as dotenv from 'dotenv';
 import { z } from 'zod';
+import { PluginPermissionsSchema } from './plugin-permissions';
 import { DEFAULT_GEMINI_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL, isLoopbackUrl, modelEndpointProblem } from './llm-endpoints';
 import { LOG_LEVELS, logger, setLogLevel } from './logger';
 import { SecretsGateConfigSchema } from './secrets-gate';
@@ -1371,11 +1372,19 @@ export const VigylConfigSchema = z
             plugin: z.boolean().default(false),
             enabled: z.boolean().default(true),
             trust_tools: z.array(z.string().min(1)).default([]),
+            // Part 2 feature 103: the plugin's approved permission manifest,
+            // written by `vigyl plugin install` / `approve`. A plugin without
+            // one is not started.
+            permissions: PluginPermissionsSchema.optional(),
           })
           .strict()
           .refine((server) => server.plugin || server.trust_tools.length === 0, {
             error: 'trust_tools applies only to a plugin (plugin: true)',
             path: ['trust_tools'],
+          })
+          .refine((server) => server.plugin || server.permissions === undefined, {
+            error: 'permissions applies only to a plugin (plugin: true)',
+            path: ['permissions'],
           }),
       )
       .default([]),

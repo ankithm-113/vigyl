@@ -1,0 +1,38 @@
+{
+  "name": "static-site",
+  "title": "Static site",
+  "description": "A static site served by nginx (or a CDN in front of it), with a TLS certificate.",
+  "catalog": [
+    {
+      "name": "static-site",
+      "owner": "web-team",
+      "tier": 2,
+      "description": "The static site",
+      "runbooks": [
+        "static-site-404",
+        "static-site-cert"
+      ]
+    }
+  ],
+  "health": [
+    {
+      "name": "static-site",
+      "url": "http://127.0.0.1/",
+      "ask": "the site's home page (its public https URL works too)"
+    }
+  ],
+  "runbooks": [
+    "static-site-404",
+    "static-site-cert"
+  ],
+  "alerts": [
+    {
+      "title": "Site down",
+      "detail": "static-site stops answering."
+    },
+    {
+      "title": "Certificate expiring",
+      "detail": "Turn on cert_watch for the site: it warns 14 days before expiry."
+    }
+  ]
+}

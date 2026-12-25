@@ -10,6 +10,7 @@
  */
 import * as path from 'node:path';
 import { AuditLog, audit } from './audit-log';
+import { buildBadges, lastDeployFromAudit, writeBadges } from './status-badges';
 import type { IncidentsConfig, StatusPageConfig } from './config';
 import type { LlmProvider } from './llm';
 import {
@@ -234,7 +235,7 @@ export class IncidentService {
   }
 
   /** Build and write the static page and status.json. */
-  buildStatusPage(options: { health?: readonly HealthSample[] } = {}): { dir: string; data: StatusPageData } {
+  buildStatusPage(options: { health?: readonly HealthSample[]; lastDeployAt?: string } = {}): { dir: string; data: StatusPageData; badgesDir: string } {
     const secrets = this.privateStrings();
     const data = buildStatusPageData(this.list(), this.options.statusPage, {
       now: this.now(),
@@ -242,7 +243,17 @@ export class IncidentService {
       ...(options.health === undefined ? {} : { health: options.health }),
     });
     const dir = writeStatusPage(this.stateDir, renderStatusPage(data));
-    return { dir, data };
+    // Part 2 feature 108: badges from the same scrubbed data; a deploy shows only its date.
+    let lastDeployAt = options.lastDeployAt;
+    if (lastDeployAt === undefined) {
+      try {
+        lastDeployAt = lastDeployFromAudit(new AuditLog({ stateDir: this.stateDir }).list({ type: 'command_run' }));
+      } catch {
+        lastDeployAt = undefined;
+      }
+    }
+    const badgesDir = writeBadges(this.stateDir, buildBadges(data, { privateStrings: secrets, ...(lastDeployAt === undefined ? {} : { lastDeployAt }) }));
+    return { dir, data, badgesDir };
   }
 
   private require(id: string): Incident {

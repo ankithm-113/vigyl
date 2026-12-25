@@ -1,0 +1,62 @@
+{
+  "name": "django",
+  "title": "Django app",
+  "description": "A Django app on gunicorn behind nginx, with PostgreSQL.",
+  "catalog": [
+    {
+      "name": "django-web",
+      "owner": "backend-team",
+      "tier": 1,
+      "description": "gunicorn serving the Django app",
+      "depends_on": [
+        "django-db"
+      ],
+      "runbooks": [
+        "django-500-errors",
+        "django-migrations-pending",
+        "django-static-missing"
+      ]
+    },
+    {
+      "name": "django-db",
+      "owner": "backend-team",
+      "tier": 1,
+      "description": "PostgreSQL for Django",
+      "runbooks": [
+        "django-migrations-pending"
+      ]
+    }
+  ],
+  "health": [
+    {
+      "name": "django-web",
+      "url": "http://127.0.0.1:8000/",
+      "ask": "the Django app's address (gunicorn)"
+    },
+    {
+      "name": "django-db",
+      "port": 5432,
+      "host": "127.0.0.1",
+      "ask": "PostgreSQL's address"
+    }
+  ],
+  "runbooks": [
+    "django-500-errors",
+    "django-migrations-pending",
+    "django-static-missing"
+  ],
+  "alerts": [
+    {
+      "title": "App down",
+      "detail": "django-web stops answering."
+    },
+    {
+      "title": "Database unreachable",
+      "detail": "django-db refuses connections."
+    },
+    {
+      "title": "Error rate",
+      "detail": "Watch the gunicorn error log with vigyl analyze --watch."
+    }
+  ]
+}

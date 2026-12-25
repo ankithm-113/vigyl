@@ -1,0 +1,44 @@
+{
+  "name": "nextjs",
+  "title": "Next.js app",
+  "description": "A Next.js app served by next start (or a Node process manager) on port 3000.",
+  "catalog": [
+    {
+      "name": "nextjs-web",
+      "owner": "web-team",
+      "tier": 1,
+      "description": "The Next.js server",
+      "runbooks": [
+        "nextjs-down",
+        "nextjs-build-failed",
+        "nextjs-500-errors"
+      ]
+    }
+  ],
+  "health": [
+    {
+      "name": "nextjs-web",
+      "url": "http://127.0.0.1:3000/",
+      "ask": "the Next.js app's home page"
+    }
+  ],
+  "runbooks": [
+    "nextjs-down",
+    "nextjs-build-failed",
+    "nextjs-500-errors"
+  ],
+  "alerts": [
+    {
+      "title": "App down",
+      "detail": "nextjs-web stops answering."
+    },
+    {
+      "title": "Memory high",
+      "detail": "next start grows past monitor.memory_percent; a leak or too much caching."
+    },
+    {
+      "title": "Build failed",
+      "detail": "Run vigyl on the build command so a failed build is classified and healed."
+    }
+  ]
+}

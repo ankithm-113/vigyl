@@ -1,0 +1,15 @@
+{
+  "name": "vigyl-browser-extension",
+  "version": "1.6.0",
+  "private": true,
+  "description": "Right-click selected error text to ask your local Vigyl daemon what went wrong. Manifest V3, Chrome and Firefox.",
+  "license": "AGPL-3.0-only",
+  "author": "Ankith M",
+  "scripts": {
+    "test": "node --test --test-force-exit test/payload.test.js test/manifest.test.js test/package.test.js",
+    "package": "node scripts/package.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

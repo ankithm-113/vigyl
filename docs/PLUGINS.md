@@ -41,7 +41,13 @@ What `install` does:
    On any difference (integrity, version, a missing record) the whole
    directory is deleted and nothing is added to the config.
 5. Adds the plugin to `mcp_servers` in `vigyl.config.json` with
-   `"plugin": true`, `"enabled": false` and `"trust_tools": []`.
+   `"plugin": true`, `"enabled": false`, `"trust_tools": []` and the
+   `permissions` you approved.
+
+The confirmation shows the plugin's **permission manifest** (tools and their
+risk, env, network, files) and the daemon holds it to it; a changed manifest on
+`vigyl plugin upgrade` needs your approval again. What is enforced and what is
+only advisory: [PLUGIN-PERMISSIONS.md](PLUGIN-PERMISSIONS.md).
 
 `enable` checks the installed files against the integrity again before it
 turns the plugin on.
@@ -151,7 +157,13 @@ Open a pull request against this repository that adds one entry to
   "command": "node",
   "bin": "dist/index.js",
   "env": ["WEATHER_API_KEY"],
-  "homepage": "https://github.com/you/weather-mcp"
+  "homepage": "https://github.com/you/weather-mcp",
+  "permissions": {
+    "tools": { "weather_current": "read", "weather_forecast": "read" },
+    "env": ["WEATHER_API_KEY"],
+    "network": ["api.example-weather.com"],
+    "files": "none"
+  }
 }
 ```
 
@@ -166,6 +178,7 @@ Open a pull request against this repository that adds one entry to
 | `bin` | The server's file inside the package, relative, forward slashes, no `..`, ending in `.js`, `.cjs` or `.mjs`. |
 | `env` | The environment variable names the server reads (may be empty). |
 | `homepage` | An `https` URL with the source and documentation. |
+| `permissions` | Required. Every tool with its risk (`read`, `write`, `destructive`), the same `env` names, `network` hosts or `"none"`, `files` globs or `"none"`. See [PLUGIN-PERMISSIONS.md](PLUGIN-PERMISSIONS.md). |
 
 The registry is validated by the daemon's tests (`plugins.test.ts`), so a
 malformed entry fails CI. Before opening the pull request, try it:
@@ -179,7 +192,8 @@ Reviewers check that the source on `homepage` matches the published tarball,
 that the tools do what the description says, and that nothing writes, deletes
 or sends without saying so in its annotations. A new version is a new pull
 request with a new `version` and `integrity`; an installed plugin is never
-updated silently (remove it and install it again).
+updated silently (`vigyl plugin upgrade <name>` shows any manifest change and
+asks again).
 
 ## Not built (yet)
 

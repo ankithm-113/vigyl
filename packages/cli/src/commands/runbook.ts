@@ -8,13 +8,31 @@
  * write or destructive step is put to the person at this terminal, one at a
  * time; with no terminal to ask, the run stops there. No flag approves in
  * advance. `--dry-run` prints each step's effective risk and runs nothing.
+ *
+ * The community hub (part 2, feature 105): `runbook search` and `runbook
+ * install <name>` read runbooks/registry.json bundled with this CLI. Install
+ * checks the sha256 first, shows every step with its effective risk, needs
+ * --unreviewed (and adds a warning banner) for an unreviewed entry, and asks
+ * for a typed yes. `runbook list` shows run counts from this server's own
+ * audit log; nothing is sent anywhere.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import chalk from 'chalk';
 import inquirer from 'inquirer';
 import {
+  AuditLog,
   BillingManager,
   ConfigError,
+  HubError,
+  UNREVIEWED_BANNER,
+  findHubRunbook,
+  formatLocalStats,
+  installHubRunbook,
+  loadHubRegistry,
+  localRunbookStats,
+  readHubRunbook,
+  searchHub,
   Executor,
   McpHub,
   SecurityLayer,
@@ -91,12 +109,120 @@ export function runbookList(options: RunbookCommandOptions = {}): number {
     console.log(chalk.gray('No runbooks yet. Put Markdown files in ' + runbooksDir(config.workspace_root) + ' (examples: docs/runbooks/).'));
     return 0;
   }
+  const stats = localStatsFor(config.workspace_root, loaded.runbooks);
   for (const runbook of loaded.runbooks.values()) {
     console.log(chalk.bold(runbook.id) + '  ' + runbook.title + chalk.gray(' (' + runbook.steps.length + ' steps' + (runbook.owner === undefined ? '' : ', owner ' + runbook.owner) + ')'));
     if (runbook.triggers.length > 0) console.log(chalk.gray('  triggers: ' + runbook.triggers.join(', ')));
+    console.log(chalk.gray('  ' + formatLocalStats(stats.get(runbook.id))));
+    if (runbook.file !== undefined && isUnreviewedFile(runbook.file)) console.log(chalk.yellow('  ! unreviewed community runbook'));
   }
   for (const skipped of loaded.skipped) console.log(chalk.yellow('! skipped ' + path.basename(skipped.file) + ': ' + skipped.reason));
   return 0;
+}
+
+/** Run counts from this server's audit log only. */
+function localStatsFor(workspaceRoot: string, runbooks: ReadonlyMap<string, { steps: readonly unknown[] }>): ReturnType<typeof localRunbookStats> {
+  try {
+    const entries = new AuditLog({ stateDir: path.join(workspaceRoot, '.vigyl') }).list({ type: 'runbook_step' });
+    return localRunbookStats(entries, new Map([...runbooks].map(([id, runbook]) => [id, runbook.steps.length])));
+  } catch {
+    return new Map();
+  }
+}
+
+function isUnreviewedFile(file: string): boolean {
+  try {
+    return fs.readFileSync(file, 'utf-8').includes(UNREVIEWED_BANNER);
+  } catch {
+    return false;
+  }
+}
+
+// ---- the community hub ------------------------------------------------------
+
+/** runbooks/registry.json: dist/runbooks in the published package, the repo's runbooks/ in a checkout. */
+export function bundledHubPath(): string {
+  const candidates = [
+    path.join(__dirname, '..', 'runbooks', 'registry.json'),
+    path.join(__dirname, '..', '..', '..', '..', 'runbooks', 'registry.json'),
+  ];
+  return candidates.find((candidate) => fs.existsSync(candidate)) ?? (candidates[0] as string);
+}
+
+export interface HubCommandOptions extends Omit<RunbookCommandOptions, 'hub'> {
+  hub?: string;
+  prompt?: (message: string) => Promise<string>;
+}
+
+export function runbookSearch(query: string | undefined, options: HubCommandOptions = {}): number {
+  try {
+    const registry = loadHubRegistry(options.hub ?? bundledHubPath());
+    const found = searchHub(registry, query ?? '');
+    if (found.length === 0) {
+      console.log(chalk.gray(query ? 'No runbook in the hub matches "' + query + '".' : 'The hub has no runbooks yet.'));
+      return 0;
+    }
+    for (const entry of found) {
+      const review = entry.reviewed ? chalk.green('reviewed') : chalk.yellow('unreviewed');
+      const rating = entry.rating === null ? 'no rating yet' : entry.rating.toFixed(1) + '/5';
+      console.log(chalk.bold(entry.name) + '  ' + entry.version + '  ' + review + '  by ' + entry.author + chalk.gray('  (' + rating + ')'));
+      console.log(chalk.gray('  ' + entry.description));
+    }
+    console.log(chalk.gray('Install one: vigyl runbook install <name>'));
+    return 0;
+  } catch (err) {
+    console.error(chalk.red('✗ ' + (err instanceof Error ? err.message : String(err))));
+    return 1;
+  }
+}
+
+export interface RunbookInstallFlags {
+  unreviewed?: boolean;
+  force?: boolean;
+  yes?: boolean;
+}
+
+async function hubPrompt(message: string): Promise<string> {
+  const { value } = await inquirer.prompt<{ value: string }>([{ type: 'input', name: 'value', message }]);
+  return value;
+}
+
+export async function runbookInstall(name: string, flags: RunbookInstallFlags = {}, options: HubCommandOptions = {}): Promise<number> {
+  const config = withConfig(options.loadConfig);
+  if (config === undefined) return 1;
+  try {
+    const registryFile = options.hub ?? bundledHubPath();
+    const entry = findHubRunbook(loadHubRegistry(registryFile), name);
+    if (!entry.reviewed && flags.unreviewed !== true) {
+      throw new HubError('unreviewed', entry.name + ' has not been reviewed by Vigyl. Install it anyway with --unreviewed (it gets a warning banner).');
+    }
+    // The checksum is checked before anything is shown.
+    const { runbook } = readHubRunbook(registryFile, entry);
+    console.log(chalk.bold(entry.name) + ' ' + entry.version + ' by ' + entry.author + ' (sha256 ' + entry.sha256 + ' verified)');
+    if (!entry.reviewed) console.log(chalk.yellow('⚠ UNREVIEWED: nobody at Vigyl has read these steps. Read each one.'));
+    const security = new SecurityLayer(config.workspace_root);
+    // MCP tools are not started for a preview: a tool step shows as not connected (treated as a write).
+    const steps = dryRun(runbook, { findTool: () => undefined, triggers: config.hitl.require_for, security });
+    console.log(formatDryRun(runbook, steps).split(String.fromCharCode(10)).slice(1).join(String.fromCharCode(10)));
+    if (flags.yes !== true) {
+      const answer = await (options.prompt ?? hubPrompt)('Type yes to install it into ' + runbooksDir(config.workspace_root));
+      if (answer.trim().toLowerCase() !== 'yes') {
+        console.log('Not installed.');
+        return 1;
+      }
+    }
+    const file = installHubRunbook(registryFile, entry, {
+      workspaceRoot: config.workspace_root,
+      ...(flags.unreviewed === true ? { unreviewed: true } : {}),
+      ...(flags.force === true ? { force: true } : {}),
+    });
+    console.log(chalk.green('✓ Installed ' + file) + (entry.reviewed ? '' : chalk.yellow(' (with an unreviewed warning banner)')));
+    console.log('  Try it: vigyl runbook run ' + entry.name + ' --dry-run');
+    return 0;
+  } catch (err) {
+    console.error(chalk.red('✗ ' + (err instanceof Error ? err.message : String(err))));
+    return 1;
+  }
 }
 
 export function runbookShow(id: string, options: RunbookCommandOptions = {}): number {

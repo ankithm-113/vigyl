@@ -19,6 +19,18 @@ import { logger } from './logger';
 import type { AgentStateReporter } from './agent-state';
 import { resolveVaultEnv, scrubResolvedSecrets } from './vault-refs';
 import { maskToolResult } from './data-mask';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import {
+  PLUGIN_WORK_DIRNAME,
+  effectiveToolRisk,
+  permissionsWithin,
+  pluginLayoutFromBin,
+  readPackageManifest,
+  type PluginPermissions,
+} from './plugin-permissions';
+import { PluginNetworkProxy, proxyEnv } from './plugin-proxy';
 
 /** A server the daemon should spawn and talk to. */
 export interface McpServerConfig {
@@ -40,6 +52,15 @@ export interface McpServerConfig {
   enabled?: boolean;
   /** Plugin tools the operator chose to run without approval. Their risk. */
   trust_tools?: readonly string[];
+  /**
+   * Part 2 feature 103: the permission manifest the operator approved for a
+   * plugin. A plugin without one is not started.
+   */
+  permissions?: PluginPermissions;
+  /** The process's working directory. Set by the hub for a plugin. */
+  cwd?: string;
+  /** Set by the hub for a plugin (the proxy variables); applied after everything else. */
+  runtimeEnv?: Record<string, string>;
 }
 
 /** A tool, as discovered. */
@@ -62,6 +83,8 @@ export interface McpTool {
   plugin?: boolean;
   /** A plugin tool the operator listed in trust_tools. */
   trusted?: boolean;
+  /** A plugin tool's risk: the stricter of its manifest and its annotations (feature 103). */
+  risk?: 'read' | 'write' | 'destructive';
 }
 
 export interface McpToolCall {
@@ -269,6 +292,8 @@ export interface McpHealthRecorder {
 export class McpHub {
   private readonly clients = new Map<string, McpClientLike>();
   private readonly pluginServers = new Set<string>();
+  /** One network guard per running plugin (plugin-proxy.ts). */
+  private readonly proxies = new Map<string, PluginNetworkProxy>();
   private tools: McpTool[] = [];
   private readonly factory: McpClientFactory;
   private readonly timeoutMs: number;
@@ -331,7 +356,69 @@ export class McpHub {
     logger.info('MCP ready', { servers: this.clients.size, tools: this.tools.length });
   }
 
-  private async connect(config: McpServerConfig): Promise<void> {
+  /**
+   * Hold a plugin to its approved manifest before it starts (feature 103):
+   * no manifest, or a package whose own vigyl-plugin.json asks for more than
+   * was approved, and it is not started at all. Otherwise it gets its own
+   * working directory and a network guard.
+   */
+  private async preparePlugin(config: McpServerConfig): Promise<{ config: McpServerConfig; packageManifest?: PluginPermissions }> {
+    const approved = config.permissions;
+    if (approved === undefined) {
+      throw new Error(`plugin ${config.name} has no approved permission manifest. Run: vigyl plugin approve ${config.name}`);
+    }
+    const layout = pluginLayoutFromBin(config.args?.[0]);
+    let packageManifest: PluginPermissions | undefined;
+    if (layout !== undefined) {
+      const own = readPackageManifest(layout.packageDir);
+      if (own.kind === 'invalid') throw new Error(`plugin ${config.name}: ${own.reason}`);
+      if (own.kind === 'ok') {
+        const within = permissionsWithin(own.permissions, approved);
+        if (!within.ok) {
+          throw new Error(
+            `plugin ${config.name} now asks for more than was approved (${within.extra.join(', ')}). Run: vigyl plugin approve ${config.name}`,
+          );
+        }
+        packageManifest = own.permissions;
+      }
+    }
+    // Its own directory as cwd: files outside it are NOT blocked (advisory only).
+    const cwd = layout !== undefined
+      ? path.join(layout.root, PLUGIN_WORK_DIRNAME)
+      : path.join(os.tmpdir(), 'vigyl-plugin-' + config.name.replace(new RegExp('[^a-z0-9-]', 'g'), ''));
+    fs.mkdirSync(cwd, { recursive: true, mode: 0o700 });
+    const proxy = new PluginNetworkProxy(config.name, approved.network);
+    await proxy.start();
+    this.proxies.set(config.name, proxy);
+    return {
+      config: { ...config, cwd, runtimeEnv: proxyEnv(proxy.url) },
+      ...(packageManifest === undefined ? {} : { packageManifest }),
+    };
+  }
+
+  private async connect(given: McpServerConfig): Promise<void> {
+    let config = given;
+    let packageManifest: PluginPermissions | undefined;
+    if (given.plugin === true) {
+      const prepared = await this.preparePlugin(given);
+      config = prepared.config;
+      packageManifest = prepared.packageManifest;
+    }
+    try {
+      await this.connectPrepared(config, packageManifest);
+    } catch (error) {
+      await this.stopProxy(config.name);
+      throw error;
+    }
+  }
+
+  private async stopProxy(name: string): Promise<void> {
+    const proxy = this.proxies.get(name);
+    this.proxies.delete(name);
+    if (proxy) await proxy.stop().catch(() => undefined);
+  }
+
+  private async connectPrepared(config: McpServerConfig, packageManifest: PluginPermissions | undefined): Promise<void> {
     const client = await withTimeout(
       this.factory(config),
       config.startupTimeoutMs ?? STARTUP_TIMEOUT_MS,
@@ -352,15 +439,38 @@ export class McpHub {
         continue;
       }
       const annotations = tool.annotations ?? {};
+      if (plugin) {
+        // Feature 103: a tool the approved manifest does not name is refused,
+        // and the manifest can only make a tool stricter than it says it is.
+        const risk = config.permissions === undefined
+          ? undefined
+          : effectiveToolRisk(tool.name, config.permissions, annotations, packageManifest);
+        if (risk === undefined) {
+          logger.warn('Plugin tool refused: not in its approved manifest', { server: config.name, tool: tool.name });
+          continue;
+        }
+        const isTrusted = trusted.has(tool.name);
+        this.tools.push({
+          name: tool.name,
+          description: tool.description ?? '',
+          serverId: config.name,
+          inputSchema: (tool.inputSchema as Record<string, unknown>) ?? {},
+          // Read-only only when the operator trusts it AND its effective risk is read.
+          readOnly: isTrusted && risk === 'read',
+          destructive: risk === 'destructive',
+          plugin: true,
+          trusted: isTrusted,
+          risk,
+        });
+        continue;
+      }
       this.tools.push({
         name: tool.name,
         description: tool.description ?? '',
         serverId: config.name,
         inputSchema: (tool.inputSchema as Record<string, unknown>) ?? {},
-        // A plugin tool counts as read-only only when the operator trusts it.
-        readOnly: plugin ? trusted.has(tool.name) : annotations.readOnlyHint === true,
+        readOnly: annotations.readOnlyHint === true,
         destructive: annotations.destructiveHint === true,
-        ...(plugin ? { plugin: true, trusted: trusted.has(tool.name) } : {}),
       });
     }
 
@@ -439,6 +549,7 @@ export class McpHub {
     }
     this.clients.clear();
     this.pluginServers.clear();
+    for (const name of [...this.proxies.keys()]) await this.stopProxy(name);
     this.tools = [];
   }
 }
@@ -530,11 +641,19 @@ export function serverEnv(config: McpServerConfig, parent: NodeJS.ProcessEnv): R
   } else {
     for (const [name, value] of Object.entries(parent)) if (typeof value === 'string') env[name] = value;
   }
+  // Feature 103: a plugin with an approved manifest sees only the names it declares.
+  const declared = config.plugin === true && config.permissions !== undefined ? new Set(config.permissions.env) : undefined;
   for (const [name, raw] of Object.entries(config.env ?? {})) {
+    if (declared !== undefined && !declared.has(name)) {
+      logger.warn('Plugin env variable not passed: not in its approved manifest', { server: config.name, name });
+      continue;
+    }
     const value = expandEnvValue(raw, parent);
     if (value === undefined) delete env[name];
     else env[name] = value;
   }
+  // The network guard's proxy variables win over anything above.
+  for (const [name, value] of Object.entries(config.runtimeEnv ?? {})) env[name] = value;
   return env;
 }
 
@@ -709,6 +828,7 @@ export async function defaultClientFactory(config: McpServerConfig): Promise<Mcp
       args: string[];
       env: Record<string, string>;
       stderr: string;
+      cwd?: string;
     }) => unknown;
   };
   /* eslint-enable @typescript-eslint/no-var-requires */
@@ -731,6 +851,7 @@ export async function defaultClientFactory(config: McpServerConfig): Promise<Mcp
     // one that cannot be resolved leaves this server not configured.
     env: await resolveVaultEnv(config.name, serverEnv(config, process.env), { env: process.env }),
     stderr: 'pipe',
+    ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
   });
 
   const client = new Client({ name: 'vigyl-daemon', version: '1.6.0' }, { capabilities: {} });

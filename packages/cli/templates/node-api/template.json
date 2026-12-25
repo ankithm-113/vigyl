@@ -1,0 +1,42 @@
+{
+  "name": "node-api",
+  "title": "Node.js API",
+  "description": "A Node.js HTTP API (Express, Fastify, Nest) with a health endpoint.",
+  "catalog": [
+    {
+      "name": "node-api",
+      "owner": "backend-team",
+      "tier": 1,
+      "description": "The Node.js API",
+      "runbooks": [
+        "node-api-down",
+        "node-api-memory"
+      ]
+    }
+  ],
+  "health": [
+    {
+      "name": "node-api",
+      "url": "http://127.0.0.1:3000/health",
+      "ask": "the API's health endpoint"
+    }
+  ],
+  "runbooks": [
+    "node-api-down",
+    "node-api-memory"
+  ],
+  "alerts": [
+    {
+      "title": "API down",
+      "detail": "node-api stops answering its health endpoint."
+    },
+    {
+      "title": "Memory climbing",
+      "detail": "The process grows past monitor.memory_percent between deploys."
+    },
+    {
+      "title": "Crash loop",
+      "detail": "The unit restarts more than three times in ten minutes."
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "name": "laravel",
+  "title": "Laravel app",
+  "description": "A Laravel app on PHP-FPM behind nginx, with a queue worker and MySQL.",
+  "catalog": [
+    {
+      "name": "laravel-web",
+      "owner": "backend-team",
+      "tier": 1,
+      "description": "The Laravel app",
+      "depends_on": [
+        "laravel-db"
+      ],
+      "runbooks": [
+        "laravel-500-errors",
+        "laravel-cache-stale"
+      ]
+    },
+    {
+      "name": "laravel-queue",
+      "owner": "backend-team",
+      "tier": 2,
+      "description": "php artisan queue:work",
+      "depends_on": [
+        "laravel-db"
+      ],
+      "runbooks": [
+        "laravel-queue-stuck"
+      ]
+    },
+    {
+      "name": "laravel-db",
+      "owner": "backend-team",
+      "tier": 1,
+      "description": "MySQL for Laravel"
+    }
+  ],
+  "health": [
+    {
+      "name": "laravel-web",
+      "url": "http://127.0.0.1/",
+      "ask": "the Laravel app's home page"
+    },
+    {
+      "name": "laravel-db",
+      "port": 3306,
+      "host": "127.0.0.1",
+      "ask": "the database's address"
+    }
+  ],
+  "runbooks": [
+    "laravel-500-errors",
+    "laravel-queue-stuck",
+    "laravel-cache-stale"
+  ],
+  "alerts": [
+    {
+      "title": "App down",
+      "detail": "laravel-web stops answering."
+    },
+    {
+      "title": "Queue backlog",
+      "detail": "Failed jobs pile up: check php artisan queue:failed on a schedule."
+    },
+    {
+      "title": "Database unreachable",
+      "detail": "laravel-db refuses connections."
+    }
+  ]
+}

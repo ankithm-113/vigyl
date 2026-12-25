@@ -74,7 +74,16 @@ export async function makeHub(tools: FakeTool[] = STANDARD_TOOLS, pluginTools: F
   for (const tool of [...tools, ...pluginTools]) byName.set(tool.name, tool);
   const servers: McpServerConfig[] = [{ name: 'fake', command: 'fake' }];
   if (pluginTools.length > 0) {
-    servers.push({ name: 'plug', command: 'plug', plugin: true, trust_tools: pluginTools.map((t) => t.name) });
+    // Part 2 feature 103: a plugin starts only with an approved manifest naming its tools.
+    const tools: Record<string, 'read' | 'write' | 'destructive'> = {};
+    for (const t of pluginTools) tools[t.name] = t.destructive === true ? 'destructive' : t.readOnly === true ? 'read' : 'write';
+    servers.push({
+      name: 'plug',
+      command: 'plug',
+      plugin: true,
+      trust_tools: pluginTools.map((t) => t.name),
+      permissions: { tools, env: [], network: 'none', files: 'none' },
+    });
   }
   const hub = new McpHub(servers, {
     factory: async (config) => clientFor(config.name === 'plug' ? pluginTools : tools),

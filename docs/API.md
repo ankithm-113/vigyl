@@ -52,7 +52,7 @@ repository.
 | Scope | Allows |
 |---|---|
 | `commands:run` | `POST /v1/commands`, and polling and listing that key's own commands |
-| `commands:read` | Polling and listing that key's own commands, **with their output** |
+| `commands:read` | Polling and listing that key's own commands, **with their output**; `POST /v1/commands/explain` (runs nothing) |
 | `status:read` | `GET /v1/status` |
 | `metrics:read` | `GET /v1/metrics` |
 
@@ -154,6 +154,33 @@ curl -sS "$BASE/commands/cmd_3bQx0hS8mY2kzP1a" -H "Authorization: Bearer $VIGYL_
 `status` is `running`, `approval_required`, `denied`, `expired`, or the
 finished status (`completed`, `failed`, `tool_result`, `rejected`,
 `limit_reached`, `busy`, `error`).
+
+### POST /v1/commands/explain
+
+Scope `commands:read` (part 2, features 106 and 107). Explains a failed shell
+command or a piece of selected text; **nothing is run** and nothing is kept.
+The body is strict JSON:
+
+| Field | Meaning |
+|---|---|
+| `command` | The command that failed (up to 2,000 characters) |
+| `exit_code` | 0 to 255 |
+| `output` | The last lines it printed, only when the shell's capture is on (up to 8,000 characters) |
+| `text` | Selected text, from the browser extension (up to 12,000 characters) |
+| `source` | Where the text came from: an http(s) URL with **no query string, fragment or credentials** (refused otherwise) |
+| `client` | `zsh`, `bash`, `fish` or `browser` |
+
+`command` or `text` is required; any other field is a `400`. The answer is
+`{"status": "explained", "failureType": "...", "explanation": "...", "ran": false}`:
+Vigyl's own classification (monitor rules) and, for a command, the risk rating
+from code; then the model's explanation, labelled as suggestions. `503` when the
+daemon has no explainer. Used by `vigyl shell` ([SHELL.md](SHELL.md)) and the
+browser extension ([BROWSER-EXTENSION.md](BROWSER-EXTENSION.md)).
+
+```sh
+curl -sS -X POST "$BASE/commands/explain" -H "Authorization: Bearer $VIGYL_API_KEY" \
+  -H 'Content-Type: application/json' --data-raw '{"command":"npm test","exit_code":1}'
+```
 
 ### GET /v1/commands
 

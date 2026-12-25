@@ -160,6 +160,7 @@ import { ServerMemory, formatFacts, parseMemoryCommand, type MemoryCommand } fro
 import { ApprovalLearner, applySuggestion, commandShape, type Decision, type DecisionSubject, type PolicySuggestion } from './approval-learning';
 import { opinionReasons, reviewPlan, type ReviewPlan, type SecondOpinion } from './second-opinion';
 import { MAX_EXPLAIN_CHARS, explainWithModel, formatExplanation, parseExplainCommand, rateCommand } from './explain';
+import { explainFailure as explainFailureFlow, type FailureExplainRequest, type FailureExplanation } from './failure-explain';
 import { buildDryRun, formatDryRun, parseDryRunCommand, type DryRunCommand } from './dry-run';
 import { commandRisk as policyCommandRisk } from './policy';
 import { loadCatalog } from './catalog';
@@ -2372,6 +2373,23 @@ export class VigylDaemon {
       ...(catalog.ok ? { services: catalog.catalog.services.keys() } : {}),
     });
     return { status: 'tool_result', tool: 'dryrun', description: 'Dry run (nothing was run)', text: formatDryRun(report), isError: false };
+  }
+
+  /**
+   * Part 2 (106, 107): explain a failed shell command or selected text, for
+   * POST /v1/commands/explain. Read-only: nothing is run. Counts as one
+   * command, refunded when the model gave nothing.
+   */
+  async explainFailure(request: FailureExplainRequest): Promise<FailureExplanation> {
+    this.billing.recordCommand();
+    const provider = (this.supervisor as unknown as { llmProvider?: LlmProvider }).llmProvider;
+    const answer = await explainFailureFlow(request, {
+      ...(provider === undefined ? {} : { provider }),
+      security: this.security,
+      triggers: this.config.hitl.require_for,
+    });
+    if (!answer.modelUsed) this.billing.refundCommand?.();
+    return answer;
   }
 
   /** "/explain <command>": a rating from code, an explanation from the model. Runs nothing. */

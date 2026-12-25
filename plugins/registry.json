@@ -9,8 +9,28 @@
       "integrity": "sha512-GdZEnXExOJeAeYTYGwPhXpzs4vW2W9ICCEMy/Pm7RhVG71BjAcfFmPtKKkg+tk9AQZt+WXlwIH6XIFq5WZp4fA==",
       "command": "node",
       "bin": "dist/vercel/index.js",
-      "env": ["VERCEL_TOKEN", "VERCEL_TEAM_ID"],
-      "homepage": "https://github.com/ankithm-113/vigyl/tree/main/packages/mcp-servers"
+      "env": [
+        "VERCEL_TOKEN",
+        "VERCEL_TEAM_ID"
+      ],
+      "homepage": "https://github.com/ankithm-113/vigyl/tree/main/packages/mcp-servers",
+      "permissions": {
+        "tools": {
+          "vercel_list_projects": "read",
+          "vercel_deployments": "read",
+          "vercel_deploy_status": "read",
+          "vercel_env_vars": "read",
+          "vercel_redeploy": "destructive"
+        },
+        "env": [
+          "VERCEL_TOKEN",
+          "VERCEL_TEAM_ID"
+        ],
+        "network": [
+          "api.vercel.com"
+        ],
+        "files": "none"
+      }
     }
   ]
 }

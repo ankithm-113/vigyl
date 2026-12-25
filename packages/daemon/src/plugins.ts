@@ -30,6 +30,13 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { z } from 'zod';
 import { isEnvName } from './mcp-guy';
+import {
+  PluginPermissionsSchema,
+  permissionsWithin,
+  readPackageManifest,
+  samePermissions,
+  type PluginPermissions,
+} from './plugin-permissions';
 
 // ---------------------------------------------------------------------------
 // Names and formats
@@ -113,8 +120,15 @@ export const PluginEntrySchema = z
     stripe_price: z.string().regex(STRIPE_PRICE_ID, 'must be a Stripe price id').optional(),
     author: z.string().regex(GITHUB_LOGIN, 'must be a GitHub login').optional(),
     author_payout_share: z.number().min(0).max(1).optional(),
+    // Part 2 feature 103: what the plugin may do, shown before the typed yes
+    // and enforced by the daemon (plugin-permissions.ts).
+    permissions: PluginPermissionsSchema,
   })
   .strict()
+  .refine((entry) => [...new Set(entry.env)].sort().join(',') === [...new Set(entry.permissions.env)].sort().join(','), {
+    error: 'permissions.env must name exactly the variables in env',
+    path: ['permissions', 'env'],
+  })
   .refine((entry) => entry.price_cents === undefined
     ? entry.stripe_price === undefined && entry.author === undefined && entry.author_payout_share === undefined
     : entry.stripe_price !== undefined && entry.author !== undefined, {
@@ -157,7 +171,9 @@ export type PluginErrorCode =
   | 'npm_failed'
   | 'integrity_mismatch'
   | 'bad_bin'
-  | 'purchase_required';
+  | 'purchase_required'
+  | 'permissions_mismatch'
+  | 'needs_approval';
 
 export class PluginError extends Error {
   constructor(
@@ -404,13 +420,55 @@ export interface PluginServerEntry {
   plugin: true;
   enabled: boolean;
   trust_tools: string[];
+  /** The manifest the operator approved; the daemon enforces it (feature 103). */
+  permissions: PluginPermissions;
 }
 
-/** The config entry for a verified plugin: disabled, trusting nothing, env names only. */
-export function pluginServerEntry(entry: Pick<PluginEntry, 'name' | 'command' | 'env'>, binPath: string): PluginServerEntry {
+/** The config entry for a verified plugin: disabled, trusting nothing, env names only, its approved manifest. */
+export function pluginServerEntry(entry: Pick<PluginEntry, 'name' | 'command' | 'env' | 'permissions'>, binPath: string): PluginServerEntry {
   const env: Record<string, string> = {};
   for (const name of entry.env) env[name] = '${' + name + '}';
-  return { name: entry.name, command: entry.command, args: [binPath], env, plugin: true, enabled: false, trust_tools: [] };
+  return {
+    name: entry.name,
+    command: entry.command,
+    args: [binPath],
+    env,
+    plugin: true,
+    enabled: false,
+    trust_tools: [],
+    permissions: entry.permissions,
+  };
+}
+
+/**
+ * A package may ship its own vigyl-plugin.json. It may not ask for more than
+ * the registry entry (which is what the person approves); asking for less, or
+ * for a stricter risk, is fine. Throws permissions_mismatch otherwise.
+ */
+export function checkPackageManifest(dir: string, entry: Pick<PluginEntry, 'name' | 'package' | 'permissions'>): PluginPermissions | undefined {
+  const own = readPackageManifest(path.join(dir, 'node_modules', ...entry.package.split('/')));
+  if (own.kind === 'absent') return undefined;
+  if (own.kind === 'invalid') throw new PluginError('permissions_mismatch', `Refused ${entry.name}: ${own.reason}. Nothing was kept.`);
+  const within = permissionsWithin(own.permissions, entry.permissions);
+  if (!within.ok) {
+    throw new PluginError(
+      'permissions_mismatch',
+      `Refused ${entry.name}: the package asks for more than the registry declares (${within.extra.join(', ')}). Nothing was kept.`,
+    );
+  }
+  return own.permissions;
+}
+
+/** The approved manifest in a raw mcp_servers entry, if it is a valid one. */
+export function approvedPermissions(server: Record<string, unknown>): PluginPermissions | undefined {
+  const parsed = PluginPermissionsSchema.safeParse(server['permissions']);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Does the installed entry need a person to approve the registry's manifest (again)? */
+export function needsReapproval(server: Record<string, unknown>, entry: Pick<PluginEntry, 'permissions'>): boolean {
+  const approved = approvedPermissions(server);
+  return approved === undefined || !samePermissions(approved, entry.permissions);
 }
 
 export interface InstallOptions {
@@ -460,6 +518,7 @@ export async function installPlugin(entry: PluginEntry, options: InstallOptions)
       throw new PluginError('integrity_mismatch', `Refused ${entry.name}: ${verdict.reason}. Nothing was kept.`);
     }
 
+    checkPackageManifest(dir, entry);
     const binPath = resolvePluginBin(dir, entry);
     const record: PluginRecord = {
       name: entry.name,
@@ -526,6 +585,41 @@ export function setPluginEnabled(raw: RawConfig, name: string, enabled: boolean)
     ...raw,
     mcp_servers: serversOf(raw).map((server) => (server['name'] === name ? { ...server, enabled } : server)),
   };
+}
+
+/** Record a newly approved manifest (and, on an upgrade, the new server path). */
+export function setPluginPermissions(raw: RawConfig, name: string, permissions: PluginPermissions, args?: string[]): RawConfig {
+  if (!findPluginServer(raw, name)) throw new PluginError('not_installed', `${name} is not an installed plugin.`);
+  return {
+    ...raw,
+    mcp_servers: serversOf(raw).map((server) =>
+      server['name'] === name ? { ...server, permissions, ...(args === undefined ? {} : { args }) } : server,
+    ),
+  };
+}
+
+/**
+ * Install a new version of a plugin over an old one. The old directory is
+ * moved aside and put back if anything fails. Does not touch the config or
+ * ask anything: the CLI shows the manifest diff and asks first.
+ */
+export async function upgradePlugin(entry: PluginEntry, options: InstallOptions): Promise<InstalledPlugin> {
+  const dir = pluginDir(options.workspaceRoot, entry.name);
+  const aside = path.join(pluginsDir(options.workspaceRoot), '.upgrade-' + entry.name);
+  fs.rmSync(aside, { recursive: true, force: true });
+  const had = fs.existsSync(dir);
+  if (had) fs.renameSync(dir, aside);
+  try {
+    const installed = await installPlugin(entry, options);
+    fs.rmSync(aside, { recursive: true, force: true });
+    return installed;
+  } catch (err) {
+    if (had) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      fs.renameSync(aside, dir);
+    }
+    throw err;
+  }
 }
 
 export function removePluginServer(raw: RawConfig, name: string): RawConfig {
