@@ -18,7 +18,7 @@
  *   Day 8  hitl.ts      — approval gate with expiry             [done]
  */
 
-export const VERSION = '2.0.0';
+export const VERSION = '2.0.1';
 
 export {
   CONFIG_FILENAME,

@@ -1,6 +1,6 @@
 {
   "name": "@vigylx/desktop",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "private": true,
   "productName": "Vigyl",
   "description": "Vigyl desktop: a window around the daemon's local dashboard, and a tray icon to start and stop it. Never published to npm.",

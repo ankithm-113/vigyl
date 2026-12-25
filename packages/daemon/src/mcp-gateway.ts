@@ -257,7 +257,7 @@ export class McpGateway {
       CallToolRequestSchema: unknown;
     };
     /* eslint-enable @typescript-eslint/no-var-requires */
-    const server = new Server({ name: 'vigyl-gateway', version: '2.0.0' }, { capabilities: { tools: {} } });
+    const server = new Server({ name: 'vigyl-gateway', version: '2.0.1' }, { capabilities: { tools: {} } });
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: this.listTools() }));
     server.setRequestHandler(CallToolRequestSchema, async (request) => this.callTool(request.params, key));
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

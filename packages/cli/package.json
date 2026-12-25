@@ -1,6 +1,6 @@
 {
   "name": "@vigylx/cli",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Control your server from Telegram in plain English. Self-healing builds, human approval for anything destructive.",
   "license": "AGPL-3.0-only",
   "main": "dist/index.js",
@@ -24,8 +24,8 @@
     "prepack": "node -e \"for (const f of ['README.md','LICENSE']) require('fs').copyFileSync('../../'+f, f); require('fs').mkdirSync('dist/plugins', { recursive: true }); require('fs').copyFileSync('../../plugins/registry.json', 'dist/plugins/registry.json'); require('fs').cpSync('../../runbooks', 'dist/runbooks', { recursive: true })\""
   },
   "dependencies": {
-    "@vigylx/daemon": "^2.0.0",
-    "@vigylx/slm": "^2.0.0",
+    "@vigylx/daemon": "^2.0.1",
+    "@vigylx/slm": "^2.0.1",
     "boxen": "^5.1.2",
     "chalk": "^4.1.2",
     "commander": "^12.1.0",
