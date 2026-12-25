@@ -161,7 +161,7 @@ export type ServerEventType =
    * Additive: older apps drop the unknown type and show the error text.
    */
   | 'billing_limit'
-  /** Part 3 feature 167: the agent inbox, in reply to an `inbox` frame or /inbox. */
+  /** Part 3 feature 167: the agent inbox, in reply to an `inbox` frame (a /inbox command is answered with `success`). */
   | 'inbox';
 
 /**

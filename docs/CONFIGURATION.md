@@ -807,6 +807,33 @@ Both blocks are optional; absent means off.
 - `handoff.repo` is where `/handoff <incident>` proposes its issue (a CI hand-off uses its own repo). `labels` are the ones `--label` may use; the first is the default. `time_limit_minutes` and `cost_cap_usd` form the delegation contract. See [HANDOFF.md](HANDOFF.md) and [DELEGATION.md](DELEGATION.md).
 - There is no setting for AGENTS.md: it is always read when present, and it can never weaken a safety rule ([AGENTS-MD.md](AGENTS-MD.md)). Imported skills ([SKILLS.md](SKILLS.md)) need `reviewed: true`, set by hand in the draft runbook.
 
+## New ways to interact (part 3)
+
+All five blocks are optional and read with these defaults. Anything that can
+act on a screen is off.
+
+```json
+{
+  "images": { "enabled": false, "max_bytes": 5242880 },
+  "panels": { "enabled": true, "services": [], "max_saved": 50 },
+  "inbox": { "enabled": true, "summary_days": 7, "max_items": 100 },
+  "computer_use": { "enabled": false, "allow_apps": [], "max_steps": 25, "approval_timeout_seconds": 300 },
+  "browser_agent": {
+    "enabled": false,
+    "debug_url": "http://127.0.0.1:9222",
+    "allow_urls": [],
+    "max_steps": 25,
+    "approval_timeout_seconds": 300
+  }
+}
+```
+
+- `images.enabled` lets the app send a PNG or JPEG (at most `max_bytes`, never over 5 MB) to the configured model for a diagnosis. Only OpenAI, Anthropic and Gemini models read images. See [IMAGES.md](IMAGES.md).
+- `panels.services`, when set, is the only list of service names a generated panel may use. See [PANELS.md](PANELS.md).
+- `inbox` is the agent inbox in the app (`/inbox`) and on the dashboard (`/inbox`). See [INBOX.md](INBOX.md).
+- `computer_use` and `browser_agent` are a scaffold: with no list, an enabled agent can do nothing. `browser_agent.debug_url` must be on 127.0.0.1. See [COMPUTER-USE.md](COMPUTER-USE.md) and [BROWSER-AGENT.md](BROWSER-AGENT.md).
+- The voice agent and glance mode are phone settings, not config: [VOICE-AGENT.md](VOICE-AGENT.md), [GLANCEABLE.md](GLANCEABLE.md).
+
 ## Environment variables
 
 | Variable | Overrides |
