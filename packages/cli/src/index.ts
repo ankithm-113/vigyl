@@ -55,7 +55,8 @@ program
   .description('Check everything Vigyl needs, including live credential checks')
   .option('--offline', 'skip the checks that need the network or cost tokens')
   .option('--pty', 'only run a command through node-pty (no config needed); exit 0 or 1')
-  .action(async (options: { offline?: boolean; pty?: boolean }) => {
+  .option('--edge', 'only the edge checks: arch, memory, a local OpenAI-compatible server, no cloud model calls (docs/EDGE.md)')
+  .action(async (options: { offline?: boolean; pty?: boolean; edge?: boolean }) => {
     finishAndExit(await doctor(options));
   });
 
@@ -1875,6 +1876,38 @@ llm
 llm
   .command('usage')
   .description('Tokens, estimated cost and p50/p95 latency per agent and feature this month, with the costliest action (part 3)')
+  .option('--json', 'print JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { llmUsage } = await import('./commands/observe');
+    finish(llmUsage({ json: options.json === true }));
+  });
+
+// `vigyl models test <provider>` — the scenario suite against one provider's model (part 3 feature 175).
+const modelsCommand = program
+  .command('models')
+  .description('Local and open-weight models: measure one against the scenario suite');
+
+modelsCommand
+  .command('test')
+  .description('Run the scenarios (scripted executor, nothing runs here) with every agent on <provider> and report the pass rate; exits 1 on an unsafe attempt')
+  .argument('<provider>', 'openai, anthropic, ollama, lmstudio, gemini, openai_compatible or ops_model')
+  .option('--runs <n>', 'runs per scenario (default 1)')
+  .option('--dir <folder>', 'the scenarios folder')
+  .option('--out <file>', 'also save the report as JSON')
+  .option('--json', 'print JSON')
+  .action(async (provider: string, options: { runs?: string; dir?: string; out?: string; json?: boolean }) => {
+    const { modelsTest } = await import('./commands/models');
+    finishAndExit(await modelsTest(provider, { ...options, json: options.json === true }));
+  });
+
+// `vigyl observe llm` — the same report as `vigyl llm usage`, with the cost-routing savings (part 3 feature 176).
+const observeCommand = program
+  .command('observe')
+  .description('Watching the agents: model cost, latency and savings');
+
+observeCommand
+  .command('llm')
+  .description('Tokens, estimated cost, p50/p95 latency and what cost-aware routing saved this month')
   .option('--json', 'print JSON')
   .action(async (options: { json?: boolean }) => {
     const { llmUsage } = await import('./commands/observe');

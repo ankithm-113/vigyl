@@ -1,6 +1,7 @@
 import { FlatList, StyleSheet, Text, View } from 'react-native';
 import type { AlertItem } from '../lib/alertsProtocol';
 import { LEVEL_COLOURS, LEVEL_LABELS } from '../components/AlertBanner';
+import { SEVERITY_LABELS, TRIAGE_LABEL, triageAlert } from '../lib/onDeviceTriage';
 import { useAlertStore } from '../stores/alertStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
 
@@ -40,6 +41,8 @@ export function AlertsScreen() {
       ListEmptyComponent={<Text style={styles.empty}>No alerts from this server yet.</Text>}
       renderItem={({ item }) => {
         const colour = LEVEL_COLOURS[item.level];
+        // Part 3 feature 174: an on-device guess, offline. Display only: it decides nothing.
+        const guess = triageAlert(item);
         return (
           <View
             style={[styles.row, { borderLeftColor: colour }]}
@@ -54,6 +57,9 @@ export function AlertsScreen() {
             </View>
             <Text style={styles.title}>{item.title}</Text>
             {item.text !== '' && <Text style={styles.text}>{item.text}</Text>}
+            <Text style={styles.guess} testID={'alert-guess-' + item.id}>
+              {TRIAGE_LABEL.toUpperCase() + ': ' + SEVERITY_LABELS[guess.severity] + ' - ' + guess.summary}
+            </Text>
           </View>
         );
       }}
@@ -72,4 +78,5 @@ const styles = StyleSheet.create({
   time: { fontFamily: 'SpaceMono', fontSize: 10, color: '#666', marginLeft: 'auto', paddingRight: 8 },
   title: { fontFamily: 'SpaceMono', fontSize: 13, color: '#fff' },
   text: { fontFamily: 'SpaceMono', fontSize: 11, color: '#999', marginTop: 4, lineHeight: 16 },
+  guess: { fontFamily: 'SpaceMono', fontSize: 10, color: '#777', marginTop: 6, fontStyle: 'italic' },
 });

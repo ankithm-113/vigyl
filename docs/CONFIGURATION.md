@@ -1833,6 +1833,33 @@ provider is validated against its schema, with one retry. See
 "llm": { "budget": { "monthly_usd": 25, "warn_at": 0.8, "on_cap": "local", "local": "ollama:llama3.1:8b" } }
 ```
 
+### Local, open and flexible models (part 3, features 174-178)
+
+```json
+{
+  "provider": "openai_compatible",
+  "openai_compatible": { "base_url": "http://127.0.0.1:11434/v1", "model": "qwen2.5:7b", "schema_mode": "auto" },
+  "llm": {
+    "offline": true,
+    "ops_model": { "base_url": "http://127.0.0.1:8080/v1", "model": "your-ops-model" },
+    "routing": { "cost": { "enabled": false, "cheap": "openai_compatible:qwen2.5:7b", "min_confidence": 0.5 } }
+  }
+}
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `openai_compatible.schema_mode` | `auto` | `json_schema`, `json_object` or `prompt`; `auto` steps down when the server rejects the format |
+| `llm.ops_model.base_url`, `.model` | none | an OpenAI-compatible server for an ops-tuned model you serve ([OPS-MODEL.md](OPS-MODEL.md)) |
+| `llm.ops_model.api_key_env`, `.schema_mode` | none, `auto` | as for `openai_compatible` |
+| `llm.routing.cost.enabled` | `false` | easy read-only tasks to a cheap model first ([LOCAL-MODELS.md](LOCAL-MODELS.md)) |
+| `llm.routing.cost.cheap` | `llm.ops_model` | `"provider:model"`; required when on and there is no ops model |
+| `llm.routing.cost.features` | every easy feature | narrows the list; a decision (command, patch, tool call) is never eligible |
+| `llm.routing.cost.min_confidence` | `0.5` | an answer with a lower numeric `confidence` falls back |
+
+`vigyl models test <provider>` measures a model on the scenarios; `vigyl doctor --edge`
+checks a board ([EDGE.md](EDGE.md)); `vigyl observe llm` shows what cost routing saved.
+
 `vigyl llm spend` shows this month's estimate per agent. Pay-as-you-go command credits
 ([CREDITS.md](CREDITS.md)) need no config here: activate the credits key with `vigyl license activate`.
 

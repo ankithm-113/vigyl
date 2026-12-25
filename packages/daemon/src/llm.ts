@@ -130,6 +130,46 @@ export function anthropicSystem(system: string, cache = promptCache): string | A
   return cache && system !== '' ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : system;
 }
 
+/**
+ * Part 3 feature 175: how an OpenAI-compatible server is asked for JSON.
+ * json_schema: response_format json_schema (Ollama 0.5+, vLLM, LM Studio,
+ * llama.cpp's OpenAI wrapper). json_object: plain JSON mode with the schema
+ * in the prompt. prompt: no response_format at all, the schema in the prompt.
+ * auto: json_schema first, and on a server that rejects it (HTTP 400, 404,
+ * 415, 422 or 501 to a request carrying response_format) json_object, then
+ * prompt, remembered for the rest of the process. Whatever the mode, the
+ * answer goes through validated(): strict JSON.parse, the zod schema, one retry.
+ */
+export const SCHEMA_MODES = ['auto', 'json_schema', 'json_object', 'prompt'] as const;
+export type SchemaMode = (typeof SCHEMA_MODES)[number];
+
+/** A model server answered with an HTTP status outside 2xx (and not 401, 403 or 429). */
+export class ModelHttpStatusError extends SupervisorError {
+  /** @param detail the server's own explanation, redacted (may be ''). */
+  constructor(message: string, readonly status: number, readonly detail: string = '') {
+    super(message, 'api');
+    this.name = 'ModelHttpStatusError';
+  }
+}
+
+/** Statuses that mean "not supported" whatever the body says. */
+const FORMAT_UNSUPPORTED: ReadonlySet<number> = new Set([415, 501]);
+/** Statuses that mean it only when the server's explanation names the format. */
+const FORMAT_MAYBE: ReadonlySet<number> = new Set([400, 404, 422]);
+const FORMAT_WORDS: readonly string[] = ['response_format', 'json_schema', 'schema', 'format', 'grammar'];
+
+/**
+ * Did the server reject the response_format, rather than the model name or
+ * the prompt? Ollama answers 404 for an unknown model: that must not step
+ * the mode down.
+ */
+export function formatRejected(err: unknown): boolean {
+  if (!(err instanceof ModelHttpStatusError)) return false;
+  if (FORMAT_UNSUPPORTED.has(err.status)) return true;
+  const detail = err.detail.toLowerCase();
+  return FORMAT_MAYBE.has(err.status) && FORMAT_WORDS.some((word) => detail.includes(word));
+}
+
 // ---------------------------------------------------------------------------
 // Validation: every provider's answer goes through here
 // ---------------------------------------------------------------------------
@@ -581,10 +621,8 @@ export async function modelHttp(call: ModelHttpCall): Promise<unknown> {
     }
     if (status === 429) throw new SupervisorError(call.label + ' rate limited the request (HTTP 429). Try again shortly.', 'rate_limit');
     if (status < 200 || status >= 300) {
-      throw new SupervisorError(
-        call.label + ' error (HTTP ' + status + ') while trying to ' + call.what + errorDetail(text, secrets) + '.',
-        'api',
-      );
+      const detail = errorDetail(text, secrets);
+      throw new ModelHttpStatusError(call.label + ' error (HTTP ' + status + ') while trying to ' + call.what + detail + '.', status, detail);
     }
     try {
       return JSON.parse(text) as unknown;
@@ -667,21 +705,53 @@ export class OpenAICompatibleProvider implements LlmProvider {
   readonly name: ProviderName = 'openai_compatible';
   protected readonly title: string = 'OpenAI-compatible server';
   private readonly baseUrl: string;
+  /** Part 3 feature 175: the mode in use; auto steps down once per rejection. */
+  private mode: Exclude<SchemaMode, 'auto'>;
+  private readonly auto: boolean;
 
   constructor(
     readonly model: string,
     baseUrl: string,
     private readonly apiKey: string = '',
-    private readonly options: ProviderOptions & { keyName?: string } = {},
+    private readonly options: ProviderOptions & { keyName?: string; schemaMode?: SchemaMode } = {},
   ) {
     this.baseUrl = trimBase(baseUrl);
+    const mode = options.schemaMode ?? 'auto';
+    this.auto = mode === 'auto';
+    this.mode = mode === 'auto' ? 'json_schema' : mode;
+  }
+
+  /** The mode the next request uses (json_schema, json_object or prompt). */
+  get schemaMode(): Exclude<SchemaMode, 'auto'> {
+    return this.mode;
   }
 
   structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
     const label = this.title + ' (' + this.model + ')';
     if (req.image !== undefined) refuseImage(label);
     return validated(req, label, async () => {
-      const reply = asRecord(
+      for (;;) {
+        const mode = this.mode;
+        try {
+          return await this.ask(req, label, mode);
+        } catch (err) {
+          const next = mode === 'json_schema' ? 'json_object' : mode === 'json_object' ? 'prompt' : undefined;
+          if (!this.auto || next === undefined || !formatRejected(err)) throw err;
+          logger.warn('The model server rejected the response format; asking with the schema in the prompt instead', {
+            model: label,
+            from: mode,
+            to: next,
+            status: (err as ModelHttpStatusError).status,
+          });
+          this.mode = next;
+        }
+      }
+    });
+  }
+
+  private async ask<S extends z.ZodType>(req: StructuredRequest<S>, label: string, mode: Exclude<SchemaMode, 'auto'>): Promise<Attempt> {
+    const system = mode === 'json_schema' ? req.system : req.system + NL + NL + schemaInstruction(req);
+    const reply = asRecord(
         await modelHttp({
           url: this.baseUrl + '/chat/completions',
           method: 'POST',
@@ -692,10 +762,14 @@ export class OpenAICompatibleProvider implements LlmProvider {
             max_tokens: req.maxTokens,
             stream: false,
             messages: [
-              { role: 'system', content: req.system },
+              { role: 'system', content: system },
               { role: 'user', content: req.user },
             ],
-            response_format: openAiResponseFormat(req),
+            ...(mode === 'json_schema'
+              ? { response_format: openAiResponseFormat(req) }
+              : mode === 'json_object'
+                ? { response_format: { type: 'json_object' } }
+                : {}),
           },
           timeoutMs: req.timeoutMs,
           offline: this.options.offline === true,
@@ -717,8 +791,13 @@ export class OpenAICompatibleProvider implements LlmProvider {
       const content = message['content'];
       if (typeof content !== 'string' || content.trim() === '') return { malformed: true, stopReason: finish, totalTokens, ...split };
       return { text: content, stopReason: finish, totalTokens, ...split };
-    });
   }
+}
+
+/** For a server without json_schema: the schema goes in the system prompt. */
+function schemaInstruction<S extends z.ZodType>(req: StructuredRequest<S>): string {
+  return 'Answer with one JSON object and nothing else: no prose, no code fence. It must match this JSON Schema (' +
+    req.schemaName + '):' + NL + JSON.stringify(jsonSchemaOf(req));
 }
 
 /** LM Studio's local server (Developer tab, "Start server"): OpenAI-compatible on :1234/v1. */
@@ -916,6 +995,7 @@ function createUnmaskedProvider(settings: LlmSettings): LlmProvider {
       return new OpenAICompatibleProvider(settings.model, settings.base_url, settings.api_key, {
         ...options,
         ...(settings.api_key_env === undefined ? {} : { keyName: settings.api_key_env }),
+        ...(settings.schema_mode === undefined ? {} : { schemaMode: settings.schema_mode }),
       });
     case 'openai':
     default:

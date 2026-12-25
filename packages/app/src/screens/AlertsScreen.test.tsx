@@ -26,6 +26,16 @@ test('lists recent alerts newest first with level, source and local time', async
   expect(screen.getByText(localTime(newer.at))).toBeTruthy();
 });
 
+test('each alert shows an on-device guess, labelled as one, with no action attached', async () => {
+  const item: AlertItem = { id: 'g1', source: 'health', level: 'error', title: 'api is down', text: 'connection refused', at: '2026-12-24T09:00:00.000Z' };
+  useAlertStore.getState().merge(office.id, [item]);
+  await render(<AlertsScreen />);
+  const guess = screen.getByTestId('alert-guess-g1');
+  expect(guess.props.children).toBe('ON-DEVICE GUESS: CRITICAL - service down: api is down - connection refused');
+  expect(guess.props.onPress).toBeUndefined();
+  expect(useAlertStore.getState().alerts).toHaveLength(1);
+});
+
 test('says so when there are no alerts', async () => {
   await render(<AlertsScreen />);
   expect(screen.getByText('No alerts from this server yet.')).toBeTruthy();
