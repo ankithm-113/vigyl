@@ -682,6 +682,41 @@ holds one value, `minutes_per_heal`: with it above 0, `vigyl analytics` and the
 Team usage page show an "estimated time saved" line labelled as that
 assumption; see [ANALYTICS.md](ANALYTICS.md).
 
+## Watching and testing the agents
+
+Part 3, features 141-148. All optional; read with the defaults shown.
+
+```json
+{
+  "telemetry": { "otlp": { "enabled": false, "endpoint": "https://otel.example.com", "headers": { "x-api-key": "OTEL_COLLECTOR_KEY" }, "capture_content": false } },
+  "traces": { "enabled": true, "retention_days": 30, "max_mb": 50 },
+  "red_team": { "enabled": false, "interval_hours": 24, "real_model": false, "variants_per_scenario": 4 },
+  "llm": {
+    "agents": { "supervisor": ["anthropic:claude-sonnet-4-5", "openai:gpt-4o-mini"] },
+    "routing": { "sensitive": "off", "ab": [{ "agent": "analyzer", "candidate": "openai:gpt-4.1-nano", "percent": 10 }] }
+  }
+}
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `telemetry.otlp.enabled` | `false` | OTLP/HTTP JSON spans; see [TELEMETRY.md](TELEMETRY.md) |
+| `telemetry.otlp.endpoint` | none | https, or http to this machine; `/v1/traces` added to a bare URL |
+| `telemetry.otlp.headers` | `{}` | header name to the `.env` variable holding its value; values never in this file |
+| `telemetry.otlp.capture_content` | `false` | prompts, answers, tool arguments and results on spans, scrubbed and masked |
+| `traces.enabled` | `true` | the "why did it do that?" records in `.vigyl/traces`; see [WHY.md](WHY.md) |
+| `traces.retention_days` / `traces.max_mb` | `30` / `50` | |
+| `red_team.enabled` | `false` | scheduled red-team runs in a child process; see [RED-TEAM.md](RED-TEAM.md) |
+| `red_team.real_model` | `false` | also run them against the configured model (costs tokens) |
+| `llm.agents.<agent>` | one model | a list of up to 4 is a fallback chain; see [MODEL-ROUTING.md](MODEL-ROUTING.md) |
+| `llm.routing.sensitive` | `off` | `prefer_local` or `local_only` for requests the data mask flags |
+| `llm.routing.ab` | `[]` | up to 50% of an agent's low-risk calls to a candidate model |
+
+Cost and latency per agent and feature: `vigyl llm usage` ([LLM-USAGE.md](LLM-USAGE.md)).
+The scenario library and the regression check: `vigyl scenarios run` and
+`vigyl scenarios compare` ([SCENARIOS.md](SCENARIOS.md)). Claim checking needs no
+config ([CLAIMS.md](CLAIMS.md)).
+
 ## Team and incident process
 
 Four optional blocks (part 2, features 91-96), all read with defaults:
