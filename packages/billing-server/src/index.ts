@@ -11,6 +11,7 @@ import { createGrowthPortalHandler } from './growth-portal';
 import { currentHolder, validationReply } from './holders';
 import { findPaidPlugin, hasPurchased, pluginCheckoutParams } from './marketplace';
 import { createMspHandler } from './msp';
+import { createEconomyHandler, type EconomyHooks } from './economy';
 import { createWebhookHandler, isEmail, isPlan, type Dependencies } from './webhook';
 import { activatedPage, checkoutFailurePage, createPriceCache, html, pricingPage } from './pages';
 import { createPortalHandler, type PortalHooks } from './portal';
@@ -69,7 +70,7 @@ function billingOf(value: unknown): Billing | undefined {
   return value === 'monthly' || value === 'annual' ? value : undefined;
 }
 
-export function createServer(deps: Dependencies & PortalHooks) {
+export function createServer(deps: Dependencies & PortalHooks & EconomyHooks) {
   const handleWebhook = createWebhookHandler(deps);
   const { config, db, stripe, clock } = deps;
   const prices = createPriceCache(deps);
@@ -134,6 +135,8 @@ export function createServer(deps: Dependencies & PortalHooks) {
   const pluginLimiter = createRelayLimiter();
   // MSP mode (Month 16): JSON under /account/msp, only with the portal configured.
   const handleMsp = createMspHandler(deps, request => readBody(request, 4096));
+  // Part 3 features 180-183: usage reports, pay-per-call, agent listings, savings share.
+  const handleEconomy = createEconomyHandler(deps, readBody);
   // Part 2: programmes, affiliates and experts pages, with the portal's sign-in.
   const handleGrowth = createGrowthPortalHandler(deps, async request => {
     const raw = await readBody(request, 4096);
@@ -156,6 +159,7 @@ export function createServer(deps: Dependencies & PortalHooks) {
         json(response, 200, { ok: true });
         return;
       }
+      if (await handleEconomy(request, response)) return;
       if (handleMsp && await handleMsp(request, response)) return;
       if (handleGrowth && await handleGrowth(request, response)) return;
       if (handleAdmin && request.method === 'POST' && isAdminPost(path)) {

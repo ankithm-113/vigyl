@@ -1,3 +1,4 @@
+import { ensureEconomyTables } from './economy-tables';
 import { DatabaseSync } from 'node:sqlite';
 import type { PaidPlan } from './config';
 
@@ -263,6 +264,7 @@ export function openDatabase(path: string): DatabaseSync {
       reported_at TEXT
     );
   `);
+  ensureEconomyTables(db);
   try {
     if (migrateLicensePlans(db)) console.log('Migrated the licenses table to accept the enterprise and msp plans');
   } catch (error) {

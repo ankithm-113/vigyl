@@ -1,5 +1,6 @@
 import { loadBusinessConfig, type BusinessConfig } from './business-config';
 import { loadPaidPlugins, type PaidPlugin } from './plugin-registry';
+import { loadEconomyConfig, type EconomyConfig } from './economy-config';
 
 export interface Config {
   stripeSecretKey: string;
@@ -43,6 +44,10 @@ export interface Config {
   // Part 2 features 109-112 (business-config.ts): credit packs, the student
   // and open-source programme, affiliates and the expert directory.
   business: BusinessConfig;
+  // Part 3 features 181-183 (economy-config.ts): pay-per-call products,
+  // packaged-agent listings and the savings-share plan. Optional so a Config
+  // built by hand (tests) needs none.
+  economy?: EconomyConfig;
 }
 
 // The msp plan sells client orgs in tens: a subscription quantity of 2 is 20.
@@ -251,5 +256,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...(relaySigningKey ? { relaySigningKey } : {}),
     paidPlugins,
     business: loadBusinessConfig(env, [...defined, ...paidPlugins.map(plugin => plugin.stripePrice)], github),
+    economy: loadEconomyConfig(env),
   };
 }
