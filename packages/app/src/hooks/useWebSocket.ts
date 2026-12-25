@@ -18,6 +18,7 @@ import { useAlertStore } from '../stores/alertStore';
 import { useMobileSettingsStore } from '../stores/mobileSettingsStore';
 import { offlineQueue, useQueueStore } from '../stores/queueStore';
 import type { IncidentSummary, TimelineItem } from '../lib/incidentMode';
+import type { InboxItem } from '../lib/inboxProtocol';
 
 export function createAppController(): ConnectionController {
   return createConnectionController({
@@ -72,6 +73,10 @@ export type AppActions = HomeActions & MetricsActions & ServerInfoActions & OnCa
   features: () => readonly string[];
   incidents: () => Promise<IncidentSummary[] | null>;
   incidentTimeline: (id: string) => Promise<TimelineItem[] | null>;
+  /** Part 3 (167): the agent inbox. */
+  inbox: () => Promise<InboxItem[] | null>;
+  /** Part 3 (161): the voice agent's fixed read-only commands. */
+  readOnly: (command: string) => Promise<string | null>;
 };
 
 /** Low-bandwidth mode is read at send time, so a change applies to the next command. */
@@ -117,6 +122,8 @@ export function useWebSocket(createController: () => ConnectionController = crea
       features: () => controller.current?.features() ?? [],
       incidents: () => controller.current?.incidents() ?? notConnected(),
       incidentTimeline: (id) => controller.current?.incidentTimeline(id) ?? notConnected(),
+      inbox: () => controller.current?.inbox() ?? notConnected(),
+      readOnly: (command) => controller.current?.readOnly(command) ?? notConnected(),
       approve: (entryId, approvalId) => attempt(() => controller.current?.approve(entryId, approvalId)),
       deny: (entryId, approvalId) => attempt(() => controller.current?.deny(entryId, approvalId)),
       metrics: () => controller.current?.metrics() ?? notConnected(),

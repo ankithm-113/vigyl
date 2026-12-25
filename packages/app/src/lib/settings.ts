@@ -11,6 +11,12 @@
  *   Off by default: the widget shows the server name and state outside the
  *   app, so the user turns that on.
  *
+ * - voiceAgent (part 3 feature 161): the hands-free voice agent on the inbox
+ *   screen, reading status and results aloud. Off by default: it speaks out
+ *   loud. It can never approve (lib/voiceAgent.ts).
+ * - glance (part 3 feature 166): the status notification becomes a glance
+ *   (one line, one Refresh action) for a watch or a car. Off by default.
+ *
  * Approval notifications (with Approve and Deny) are not a setting here: they
  * existed before, and the actions only open the app.
  *
@@ -22,12 +28,16 @@ export interface AppSettings {
   voice: boolean;
   statusNotification: boolean;
   widgetData: boolean;
+  voiceAgent: boolean;
+  glance: boolean;
 }
 
 export const DEFAULT_SETTINGS: Readonly<AppSettings> = Object.freeze({
   voice: true,
   statusNotification: false,
   widgetData: false,
+  voiceAgent: false,
+  glance: false,
 });
 
 export const SETTINGS_KEY = 'vigyl.settings.v1';

@@ -20,6 +20,8 @@
  * Pure: the notification API is passed in, so it runs under node:test.
  */
 
+import { GLANCE_ACTIONS, GLANCE_CATEGORY, glanceIntent } from './glance';
+
 export const APPROVAL_CATEGORY = 'vigyl.approval';
 export const STATUS_CATEGORY = 'vigyl.status';
 export const ACTION_APPROVE = 'vigyl.approve';
@@ -62,6 +64,8 @@ export const CATEGORIES: readonly { identifier: string; actions: NotificationAct
       { identifier: ACTION_HEALTH, buttonTitle: 'Health', options: { opensAppToForeground: true } },
     ],
   },
+  // Part 3 feature 166: a watch or a car gets one read-only action, Refresh.
+  { identifier: GLANCE_CATEGORY, actions: GLANCE_ACTIONS.map(action => ({ ...action, options: { ...action.options } })) },
 ];
 
 export async function registerCategories(api: CategoryApi): Promise<boolean> {
@@ -116,6 +120,12 @@ export function parseResponse(response: unknown): ActionIntent | null {
     if (actionIdentifier === ACTION_APPROVE) return { kind: 'approve', approvalId };
     if (actionIdentifier === ACTION_DENY) return { kind: 'deny', approvalId };
     if (actionIdentifier === DEFAULT_ACTION) return { kind: 'open_approval', approvalId };
+    return null;
+  }
+  if (record.vigyl === 'glance') {
+    // Refresh, or a tap that opens the app. Nothing else, whatever the action says.
+    if (glanceIntent(actionIdentifier) !== null) return { kind: 'refresh' };
+    if (actionIdentifier === DEFAULT_ACTION) return { kind: 'open' };
     return null;
   }
   if (record.vigyl === 'status') {

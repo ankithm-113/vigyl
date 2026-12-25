@@ -11,6 +11,8 @@ import { parseBillingStatus, type BillingActions } from './billing';
 import type { PaywallState } from '../stores/paywallStore';
 import type { AlertState } from '../stores/alertStore';
 import { ALERTS_COMMAND, parseAlertsReply } from './alertsProtocol';
+import { FEATURE_INBOX, INBOX_COMMAND, parseInboxReply, type InboxItem } from './inboxProtocol';
+import { READ_COMMANDS } from './voiceAgent';
 import type { CommandState } from '../stores/commandStore';
 import type { ConnectionState } from '../stores/connectionStore';
 import { approvalKey, requestKey, type Notify } from './notifyEvents';
@@ -94,6 +96,13 @@ export interface ConnectionController extends ServerInfoActions, OnCallActions, 
    * server that offers /alerts for them again. False when not connected.
    */
   refreshAlerts(): boolean;
+  /** Part 3 feature 167: the agent inbox; null when the server does not offer it. */
+  inbox(): Promise<InboxItem[] | null>;
+  /**
+   * Part 3 feature 161: one of the voice agent's fixed read commands, and the
+   * reply text to read aloud. Anything not in READ_COMMANDS is refused here.
+   */
+  readOnly(command: string): Promise<string | null>;
   dispose(): void;
 }
 
@@ -510,6 +519,20 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     metrics,
     serverInfo: async () => expect(await panelRequest('/server'), parseServerInfo, ServerInfoRequestError),
     billing,
+    async inbox() {
+      connectedClient();
+      if (!features.includes(FEATURE_INBOX)) return null;
+      const event = await panelRequest(INBOX_COMMAND);
+      if (event.type !== 'success') throw new Error(event.payload.message ?? 'The server refused.');
+      const items = parseInboxReply(event.payload.data);
+      if (items === null) throw new Error('Unexpected reply from the server.');
+      return items;
+    },
+    async readOnly(command) {
+      if (!(Object.values(READ_COMMANDS) as string[]).includes(command)) return null;
+      const event = await panelRequest(command);
+      return typeof event.payload.message === 'string' ? event.payload.message : null;
+    },
     refreshAlerts() {
       if (!alertsRefresher || !client || !connection().connected) return false;
       alertsRefresher();

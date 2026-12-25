@@ -1449,7 +1449,7 @@ export class VigylWebSocketServer {
       }
       // Part 3 (167): the inbox is a view; its Approve and Deny are the ordinary frames below.
       if (message.type === 'inbox' || (message.type === 'command' && (message.payload.text ?? '').trim().toLowerCase() === '/inbox')) {
-        this.sendInbox(client.socket, message.id, client.deviceId);
+        this.sendInbox(client.socket, message.id, client.deviceId, message.type === 'inbox' ? 'inbox' : 'success');
         return;
       }
       if (message.type === 'command' && this.options.panels !== undefined && PANEL_COMMAND.test((message.payload.text ?? '').trim())) {
@@ -1592,7 +1592,8 @@ export class VigylWebSocketServer {
     });
   }
 
-  private sendInbox(socket: DeviceSocket, id: string, deviceId: string): void {
+  /** As an `inbox` event for the inbox frame, as a `success` for /inbox (what the app's one-shot requests wait for). */
+  private sendInbox(socket: DeviceSocket, id: string, deviceId: string, type: 'inbox' | 'success'): void {
     let items: InboxItem[] | undefined;
     try {
       items = this.inboxFor(deviceId);
@@ -1605,7 +1606,7 @@ export class VigylWebSocketServer {
       this.send(socket, { id, type: 'error', payload: { message: 'The inbox is not enabled on this server.', data: { status: 'refused' } } });
       return;
     }
-    this.send(socket, { id, type: 'inbox', payload: { message: inboxText(items), data: { status: 'inbox', items } } });
+    this.send(socket, { id, type, payload: { message: inboxText(items), data: { status: 'inbox', items } } });
   }
 
   private async sendImageDiagnosis(client: Connected, id: string, input: ImageInput, note: string | undefined): Promise<void> {

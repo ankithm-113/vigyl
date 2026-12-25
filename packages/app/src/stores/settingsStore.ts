@@ -19,7 +19,7 @@ export interface SettingsState extends AppSettings {
 type Storage = Pick<KeyValueStore, 'getItemAsync' | 'setItemAsync'>;
 
 function pick(state: AppSettings): AppSettings {
-  return { voice: state.voice, statusNotification: state.statusNotification, widgetData: state.widgetData };
+  return { voice: state.voice, statusNotification: state.statusNotification, widgetData: state.widgetData, voiceAgent: state.voiceAgent, glance: state.glance };
 }
 
 function buildSettingsStore(getStorage: () => Storage | undefined) {

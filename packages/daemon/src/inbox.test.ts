@@ -188,7 +188,9 @@ describe('routing over the WebSocket', () => {
     assert.deepEqual(items[0]?.actions, ['approve', 'deny']);
     assert.deepEqual(calls, []);
     socket.send(JSON.stringify({ id: 'q2', type: 'command', payload: { text: '/inbox' } }));
-    assert.equal((await next()).type, 'inbox');
+    const viaCommand = await next();
+    assert.equal(viaCommand.type, 'success');
+    assert.equal((viaCommand.payload as { data: { status: string } }).data.status, 'inbox');
     assert.deepEqual(calls, []);
     socket.close();
   });

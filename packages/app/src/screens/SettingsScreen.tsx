@@ -23,6 +23,18 @@ const ROWS: { key: keyof AppSettings; title: string; detail: string }[] = [
     detail: 'Lets the Vigyl widget show the server name, up or down, the last check and deploys. ' +
       'The widget never holds your device secret and runs nothing; a tap opens the app.',
   },
+  {
+    key: 'voiceAgent',
+    title: 'Voice agent (read aloud)',
+    detail: 'Hands-free on the inbox screen: ask for status, alerts or the inbox and hear the answer. ' +
+      'Anything else becomes a card you send with a tap and your fingerprint. It never approves or denies anything.',
+  },
+  {
+    key: 'glance',
+    title: 'Glance mode (watch and car)',
+    detail: 'The status notification shows one line, such as "Up · 2 need you", and one action: Refresh. ' +
+      'Nothing on a watch or a car can approve, deny or run anything.',
+  },
 ];
 
 export function SettingsScreen() {

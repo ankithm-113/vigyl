@@ -1,6 +1,7 @@
 import type { AgentState } from './wsClient';
 import type { AlertItem } from './alertsProtocol';
 import type { KeyValueStore } from './storage';
+import { GLANCE_CATEGORY, GLANCE_DATA, glanceLine } from './glance';
 
 /**
  * What the home-screen widget and the "Vigyl status" notification show
@@ -245,7 +246,15 @@ export interface StatusNotificationApi {
   dismissNotificationAsync(identifier: string): Promise<void>;
 }
 
-export function createStatusNotifier(api: StatusNotificationApi, options: { category: string; data: Record<string, unknown> }) {
+export function createStatusNotifier(api: StatusNotificationApi, options: {
+  category: string;
+  data: Record<string, unknown>;
+  /**
+   * Part 3 feature 166: when it returns non-null, the notification is a glance
+   * instead (one line, the glance category with its one Refresh action).
+   */
+  glance?: () => { waiting: number | null } | null;
+}) {
   let channel: Promise<unknown> | null = null;
   let shown: string | null = null;
   let queue: Promise<unknown> = Promise.resolve();
@@ -259,8 +268,11 @@ export function createStatusNotifier(api: StatusNotificationApi, options: { cate
     show(snapshot: StatusSnapshot): Promise<void> {
       return run(async () => {
         const title = snapshot.server === null ? 'Vigyl' : 'Vigyl · ' + snapshot.server;
-        const body = statusLine(snapshot);
-        if (shown === title + '|' + body) return;
+        const glance = options.glance?.() ?? null;
+        const body = glance === null ? statusLine(snapshot) : glanceLine(snapshot, glance.waiting);
+        const category = glance === null ? options.category : GLANCE_CATEGORY;
+        const data: Record<string, unknown> = glance === null ? { ...options.data } : { ...GLANCE_DATA };
+        if (shown === title + '|' + body + '|' + category) return;
         channel ??= api.setNotificationChannelAsync(STATUS_CHANNEL_ID, {
           name: 'Vigyl status', importance: LOW_IMPORTANCE, sound: null, showBadge: false, lockscreenVisibility: LOCKSCREEN_PUBLIC,
         });
@@ -275,11 +287,11 @@ export function createStatusNotifier(api: StatusNotificationApi, options: { cate
           identifier: STATUS_NOTIFICATION_ID,
           content: {
             title, body, sticky: true, autoDismiss: false, sound: false,
-            categoryIdentifier: options.category, data: { ...options.data },
+            categoryIdentifier: category, data,
           },
           trigger: { channelId: STATUS_CHANNEL_ID },
         });
-        shown = title + '|' + body;
+        shown = title + '|' + body + '|' + category;
       });
     },
     hide(): Promise<void> {

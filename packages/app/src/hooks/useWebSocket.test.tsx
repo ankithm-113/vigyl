@@ -9,7 +9,7 @@ function fakeController(): jest.Mocked<ConnectionController> {
     metrics: jest.fn(), serverInfo: jest.fn(), oncall: jest.fn(), addShift: jest.fn(), removeShift: jest.fn(),
     team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
     billing: { billing: jest.fn() }, refreshAlerts: jest.fn(() => true),
-    features: jest.fn(() => []), fullLogs: jest.fn(), incidents: jest.fn(), incidentTimeline: jest.fn(),
+    features: jest.fn(() => []), fullLogs: jest.fn(), incidents: jest.fn(), incidentTimeline: jest.fn(), inbox: jest.fn(), readOnly: jest.fn(),
   } as jest.Mocked<ConnectionController>;
 }
 
