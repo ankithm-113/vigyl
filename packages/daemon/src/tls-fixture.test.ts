@@ -67,7 +67,11 @@ export function selfSigned(opts: { cn: string; dns?: string[]; ips?: number[][];
   ];
   const san = seq(oid('2.5.29.17'), tlv(0x04, seq(...names)));
   const serial = crypto.randomBytes(8);
-  serial[0] = serial[0]! & 0x7f;
+  // DER wants the shortest INTEGER: clearing only the top bit left a 0x00 first
+  // byte on about 1 cert in 256, a padded integer OpenSSL rejects ("illegal
+  // padding"), which made the cert-watch and security-checks TLS tests flaky.
+  // 0x40-0x7f keeps it positive and minimal.
+  serial[0] = (serial[0]! & 0x3f) | 0x40;
   const tbs = seq(
     tlv(0xa0, tlv(0x02, Buffer.from([2]))),
     tlv(0x02, serial),
