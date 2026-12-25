@@ -69,6 +69,8 @@ export interface IncidentServiceOptions {
   liveAlerts?: () => readonly TimelineAlert[];
   poster?: StatusUpdatePoster;
   approvalTimeoutSeconds?: number;
+  /** Part 3 (169, 171): told of every incident opened (earned trust, the signals at its start). Must not throw. */
+  onOpened?: (incident: Incident) => void;
   now?: () => Date;
 }
 
@@ -111,6 +113,11 @@ export class IncidentService {
       outcome: 'success',
       detail: { severity: incident.severity, ...(incident.service === undefined ? {} : { service: incident.service }) },
     });
+    try {
+      this.options.onOpened?.(incident);
+    } catch {
+      // A listener never stops an incident from opening.
+    }
     return incident;
   }
 

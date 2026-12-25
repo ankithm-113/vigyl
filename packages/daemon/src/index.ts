@@ -1749,3 +1749,38 @@ export {
   watchHandoff,
   type HandoffRecord,
 } from './handoff';
+export {
+  ACTION_TYPES,
+  AUTONOMY_LEVELS,
+  AUTONOMY_USAGE,
+  AutonomyStore,
+  DEFAULT_AUTONOMY_LEVEL,
+  DESTRUCTIVE_ALWAYS_ASKS,
+  LEVEL_NAMES,
+  SAFE_ACTION_TYPES,
+  autonomyPath,
+  classifyToolAction,
+  decideAutonomy,
+  formatAutonomy,
+  parseLevel,
+  type ActionType,
+  type AutonomyLevel,
+} from './autonomy';
+export { AutonomyConfigSchema, GameDayConfigSchema, type AutonomyConfig, type GameDayConfig } from './autonomy-config';
+export { EarnedTrust } from './earned-trust';
+export { scoreChange, changeRiskReasons, formatChangeRisk, type ChangeRisk, type ChangeRiskInput } from './change-risk';
+export {
+  abortGameDay,
+  buildReport as buildGameDayReport,
+  formatPlan as formatGameDayPlan,
+  formatReport as formatGameDayReport,
+  loadRun as loadGameDayRun,
+  loadScenario as loadGameDayScenario,
+  planGameDay,
+  runGameDay,
+  scenarioPath as gameDayScenarioPath,
+  type Command as GameDayCommand,
+  type ExecResult as GameDayExecResult,
+  type ObservedAlert as GameDayObservedAlert,
+  type PlannedStep as GameDayPlannedStep,
+} from './gameday';

@@ -179,7 +179,13 @@ import { MAX_EXPLAIN_CHARS, explainWithModel, formatExplanation, parseExplainCom
 import { explainFailure as explainFailureFlow, type FailureExplainRequest, type FailureExplanation } from './failure-explain';
 import { buildDryRun, formatDryRun, parseDryRunCommand, type DryRunCommand } from './dry-run';
 import { commandRisk as policyCommandRisk } from './policy';
-import { loadCatalog } from './catalog';
+import { findService, loadCatalog } from './catalog';
+import { parseAutonomyCommand, serviceOf } from './autonomy';
+import { loadRunbooks, matchRunbooks } from './runbooks';
+import { McpAccessError } from './mcp-guy';
+import { AutonomyService, INVESTIGATOR_ACTOR, noteText } from './autonomy-service';
+import { changeRiskReasons, scoreChange } from './change-risk';
+import { forecastAll } from './forecast';
 import { InjectionScope, addInjectionReasons, checkUntrusted, currentInjectionScope, injectionWarning, withInjectionScope, type InjectionHit } from './injection-shield';
 import { SecurityTrust, parseSecurityCommand } from './security-trust';
 import { safeModeRules, withSafeMode, type SafeModeRules } from './safe-mode';
@@ -570,6 +576,8 @@ export class VigylDaemon {
   readonly incidents: IncidentService;
   /** Part 2, features 85-90: /previews, /freeze, /canary, /deps and their approvals (dev-workflow.ts). */
   readonly devWorkflow: DevWorkflow;
+  /** Part 3, features 168-172: autonomy levels, earned trust, investigators, predictions (autonomy-service.ts). */
+  readonly autonomy: AutonomyService;
   /**
    * Chat channels (Month 14: Discord, Teams): started by start(), stopped
    * first by stop(). Their approvals go through daemon.approve/deny.
@@ -788,6 +796,8 @@ export class VigylDaemon {
       historyFile: path.join(stateDir, 'history.json'),
       liveAlerts: () => this.alerts.recent(),
       approvalTimeoutSeconds: config.hitl.timeout_seconds,
+      // Part 3 (169, 171): an incident lowers earned trust for what just ran on its service, and keeps its signals.
+      onOpened: (incident) => this.autonomy?.incidentOpened(incident),
     });
     // An alert while an incident is open is kept on its timeline; the feed itself is a ring in memory.
     this.alerts.on((alert) => {
@@ -962,6 +972,7 @@ export class VigylDaemon {
       recordTimeline: (text, by) => this.incidents.store.recordChange(text, by),
       audit: (input) => audit(this.auditState, input),
     });
+    this.autonomy = this.makeAutonomy();
     this.secretsGate = new SecretsGate({
       config: config.secrets_gate ?? SecretsGateConfigSchema.parse({}),
       workspace: this.security.workspaceRoot,
@@ -1013,6 +1024,7 @@ export class VigylDaemon {
     this.backupVerifier.start();
     this.teamProcess.start();
     this.devWorkflow.start();
+    this.autonomy.start();
     this.securityTrust.start();
     // Only logs expiries: GrantStore.active() checks the clock on every use.
     this.grantTimer = setInterval(() => {
@@ -1056,6 +1068,7 @@ export class VigylDaemon {
     this.backupVerifier.stop();
     this.teamProcess.stop();
     this.devWorkflow.stop();
+    this.autonomy.stop();
     this.securityTrust.stop();
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
     this.k8sTimer = undefined;
@@ -1127,6 +1140,75 @@ export class VigylDaemon {
       return { open_incidents: open, failed_checks: failed };
     } catch {
       return undefined;
+    }
+  }
+
+  /** Part 3 (168-172): the autonomy service, wired to the daemon's read-only sources. */
+  private makeAutonomy(): AutonomyService {
+    const stateDir = path.join(this.security.workspaceRoot, '.vigyl');
+    return new AutonomyService({
+      stateDir,
+      config: () => this.config.autonomy,
+      findTool: (name) => this.mcp.findTool(name),
+      twoPersonMatches: (call) => {
+        let detail = '';
+        try {
+          detail = JSON.stringify(call.args ?? {});
+        } catch {
+          detail = '';
+        }
+        return this.twoPersonFor({ kind: 'tool', subject: call.tool, detail, risk: toolRisk(this.mcp.findTool(call.tool), call) }) !== undefined;
+      },
+      commandCheck: (text) => {
+        try {
+          this.security.validateCommand(text);
+        } catch {
+          return 'blocked';
+        }
+        return classifyShellCommand(text).risk === 'destructive' ? 'destructive' : 'ok';
+      },
+      isPerson: (owner) => owner !== undefined && !isApiOwner(owner) && this.roleOf(owner) !== 'api' && this.roleOf(owner) !== 'system',
+      isAdmin: (owner) => owner !== undefined && roleAtLeast(this.roleOf(owner), 'admin'),
+      publish: (level, title, text) => this.alerts.publish({ source: 'health', level, title, text }),
+      propose: (title, text) => this.emitProposal({ title, text }),
+      audit: (input) => audit(this.auditState, input),
+      sources: {
+        memory: () => this.builtinHealth.history.all().filter((sample) => typeof sample.memory === 'number').map((sample) => ({ at: sample.at, value: sample.memory as number })),
+        latency: () => this.builtinHealth.uptime.names().map((service) => ({ service, hours: this.builtinHealth.uptime.hours(service) })),
+        disks: () => forecastAll(this.builtinHealth.history.all()),
+      },
+      // Feature 170: a LOW-priority note, SEV4 and straight to monitoring. Never a page, never an action.
+      openNote: async (finding) => {
+        const incident = this.incidents.open({ title: ('Investigator: ' + finding.title).slice(0, 120), owner: INVESTIGATOR_ACTOR, severity: 'SEV4', ...(finding.service === undefined ? {} : { service: finding.service }) });
+        await this.incidents.setStatus(incident.id, 'monitoring', INVESTIGATOR_ACTOR, noteText(finding).slice(0, 1000));
+        return incident.id;
+      },
+      findRunbook: (text) => matchRunbooks(text, loadRunbooks(this.security.workspaceRoot).runbooks.values(), 1)[0]?.runbook.id,
+    });
+  }
+
+  /** Part 3 feature 172: change risk for a deploy tool call. Only ever reasons to add. */
+  private changeRiskFor(call: McpToolCall): string[] {
+    const settings = this.autonomy.settings().change_risk;
+    if (!settings.enabled) return [];
+    try {
+      const service = serviceOf(call);
+      const catalog = loadCatalog(this.config.workspace_root);
+      const entry = catalog.ok ? findService(catalog.catalog, service) : undefined;
+      const monthAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+      const incidents = this.incidents.list();
+      const pastFailures = incidents.filter((incident) => incident.service === service && Date.parse(incident.startedAt) >= monthAgo && incident.owner !== INVESTIGATOR_ACTOR).length;
+      const budget = this.teamProcess.deployBudget();
+      const risk = scoreChange({
+        components: [{ name: service, ...(entry === undefined ? {} : { tier: entry.tier }), pastFailures }],
+        at: new Date(),
+        freezeActive: this.devWorkflow.freezeBlock(call.tool) !== undefined,
+        ...(budget.reasons.length > 0 ? { errorBudgetRemaining: 0.2 } : {}),
+        openIncidents: incidents.filter((incident) => incident.status !== 'resolved' && incident.owner !== INVESTIGATOR_ACTOR).length,
+      }, { high: settings.high });
+      return changeRiskReasons(risk);
+    } catch {
+      return [];
     }
   }
 
@@ -1293,6 +1375,12 @@ export class VigylDaemon {
     }
 
     // Part 2, features 64 and 65: "/dryrun <request>" and "/explain <command>". Neither runs anything.
+    // Part 3 feature 168: "/autonomy ...". Never a model call; not charged. Raising is an approval itself.
+    const autonomyCommand = parseAutonomyCommand(userMessage);
+    if (autonomyCommand !== undefined) {
+      const reply = this.autonomy.handle(autonomyCommand, options.owner);
+      return { status: 'tool_result', tool: 'autonomy', description: 'Autonomy levels', text: reply.text, isError: reply.isError };
+    }
     const dryRun = parseDryRunCommand(userMessage);
     if (dryRun !== undefined) return this.handleDryRun(dryRun, userMessage, onProgress, options);
     const explain = parseExplainCommand(userMessage);
@@ -1596,8 +1684,26 @@ export class VigylDaemon {
         return { status: 'rejected', command: call.tool, reason: budget.block };
       }
       reasons.push(...budget.reasons);
+      // Part 3 feature 172: a deploy's change risk can only add a reason, never remove one.
+      reasons.push(...this.changeRiskFor(call));
+    }
+    // Part 3 feature 168: THE one place a write may skip its approval. decideAutonomy sees every
+    // reason computed above; any reason other than "this is a write" keeps the approval, a
+    // two-person rule, step-up, the blocklist or a non-person requester keeps it, and destructive
+    // always asks (autonomy.ts). Policy deny and mcp_access already refused above.
+    const autonomy = this.autonomy.decide(call, reasons, {
+      ...(options.owner === undefined ? {} : { owner: options.owner }),
+      ...(options.unattended === true ? { unattended: true } : {}),
+    });
+    if (autonomy.verdict.act === 'autonomous' && gate.needsApproval) {
+      onProgress('Autonomy ' + autonomy.verdict.rule + ': running it without asking, then telling you.');
+      const result = await this.runTool(call, this.roleOf(options.owner));
+      this.autonomy.afterAutonomous(autonomy, call, result, options.owner);
+      this.remember(options.owner, userMessage, result);
+      return result;
     }
     if (gate.needsApproval || reasons.length > 0) {
+      reasons.push(this.autonomy.approvalLine(autonomy));
       this.counts.approvalsRequested += 1;
       const approval = this.createToolApproval(call, reasons, options.owner, options.delegates, this.approversFor(policy));
       this.trackDecision(approval.id, this.toolSubject(call, policy.action === 'require_approval' ? policy.ruleIds : []));
@@ -2072,6 +2178,8 @@ export class VigylDaemon {
       }
       // Part 2, feature 87: a flag change goes on every open incident's timeline.
       if (raw.isError !== true && FLAG_CHANGE_TOOLS.has(call.tool)) this.devWorkflow.recordFlagChange(call, text);
+      // Part 3 feature 169: every finished write counts for earned trust; a failure lowers its level at once.
+      this.autonomy.recordOutcome(call, raw.isError === true);
       return {
         status: 'tool_result',
         tool: call.tool,
@@ -2082,6 +2190,7 @@ export class VigylDaemon {
     } catch (err) {
       this.counts.toolErrors += 1;
       logger.warn('Tool call failed', { tool: call.tool, reason: String(err) });
+      if (!(err instanceof McpAccessError)) this.autonomy.recordOutcome(call, true);
       return {
         status: 'tool_result',
         tool: call.tool,

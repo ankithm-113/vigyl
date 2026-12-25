@@ -24,6 +24,7 @@ import * as path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 
+import type { GameDayConfig } from './autonomy-config';
 import { matchRunbooks, type Runbook } from './runbooks';
 
 export const GAMEDAYS_DIRNAME = 'gamedays';
@@ -39,16 +40,7 @@ const TARGET = new RegExp('^[A-Za-z0-9][A-Za-z0-9._:@-]{0,126}$');
 const IFACE = new RegExp('^[A-Za-z0-9][A-Za-z0-9._-]{0,15}$');
 const PRODUCTION = new RegExp('(^|[^a-z])(prod|production|prd|live)([^a-z]|$)', 'i');
 
-export const GameDayConfigSchema = z
-  .object({
-    allow_production: z.boolean().default(false),
-    /** The only targets a production drill may touch. Empty: none. */
-    blast_radius: z.array(z.string().regex(TARGET)).max(50).default([]),
-    /** Seconds to wait after the last step before the report is read. */
-    observe_seconds: z.number().int().min(0).max(3600).default(300),
-  })
-  .strict();
-export type GameDayConfig = z.infer<typeof GameDayConfigSchema>;
+export { GameDayConfigSchema, type GameDayConfig } from './autonomy-config';
 
 const StepSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('kill_container'), target: z.string().regex(TARGET) }).strict(),
