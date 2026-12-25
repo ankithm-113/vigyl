@@ -32,6 +32,8 @@ import * as path from 'path';
 import { toolGate, type McpTool, type McpToolCall } from './mcp-guy';
 import type { SecurityLayer } from './security';
 import type { AuditInput } from './audit-log';
+import type { StepJournal } from './durable-runs';
+import { limitHit } from './task-limits';
 
 const NL = String.fromCharCode(10);
 const CR = String.fromCharCode(13);
@@ -774,6 +776,8 @@ export interface RunbookRunDeps extends RiskContext {
   audit(input: AuditInput): void;
   actor: string;
   onProgress?: (line: string) => void;
+  /** Part 3 feature 157: per-step state for .vigyl/runs (durable-runs.ts). */
+  journal?: StepJournal;
 }
 
 export interface RunbookRunOptions {
@@ -853,15 +857,24 @@ export async function runRunbook(runbook: Runbook, deps: RunbookRunDeps, options
     const step = runbook.steps[index] as RunbookStep;
     const assessment = assessStep(step, deps);
     const base = { n: step.n, text: step.text, tag: step.tag, risk: assessment.risk };
+    // Part 3 feature 160: a task out of budget or time runs no further step.
+    const hit = limitHit();
+    if (hit !== undefined) {
+      steps.push({ ...base, status: 'failed', output: hit.message });
+      deps.journal?.finished(index, 'failed', hit.message, steps);
+      return stop('failed', index);
+    }
     deps.onProgress?.('Step ' + step.n + '/' + runbook.steps.length + ' [' + assessment.risk + '] ' + step.text);
 
     if (assessment.blocked !== undefined) {
       steps.push({ ...base, status: 'blocked', output: assessment.blocked });
+      deps.journal?.finished(index, 'failed', assessment.blocked, steps);
       stepAudit(deps, runbook, step, assessment.risk, 'blocked', { reason: assessment.blocked.slice(0, 200) });
       return stop('blocked', index);
     }
     if (assessment.unavailable !== undefined) {
       steps.push({ ...base, status: 'failed', output: assessment.unavailable });
+      deps.journal?.finished(index, 'failed', assessment.unavailable, steps);
       stepAudit(deps, runbook, step, assessment.risk, 'failed', { reason: assessment.unavailable });
       return stop('failed', index);
     }
@@ -870,6 +883,7 @@ export async function runRunbook(runbook: Runbook, deps: RunbookRunDeps, options
     if (needsApproval(assessment.risk)) {
       if (options.approvedIndex === index) {
         approved = true;
+        deps.journal?.approved(index);
       } else {
         let decision: ApprovalDecision;
         try {
@@ -878,6 +892,7 @@ export async function runRunbook(runbook: Runbook, deps: RunbookRunDeps, options
           decision = 'unavailable';
         }
         if (decision === 'pending') {
+          deps.journal?.waiting(index, steps);
           steps.push({ ...base, status: 'pending' });
           stepAudit(deps, runbook, step, assessment.risk, 'pending', { reasons: assessment.reasons.slice(0, 5) });
           return stop('pending', index);
@@ -885,13 +900,16 @@ export async function runRunbook(runbook: Runbook, deps: RunbookRunDeps, options
         if (decision !== 'approved') {
           const status: StepStatus = decision === 'denied' ? 'denied' : 'unanswered';
           steps.push({ ...base, status });
+          deps.journal?.finished(index, 'denied', status, steps);
           stepAudit(deps, runbook, step, assessment.risk, status);
           return stop(status, index);
         }
         approved = true;
+        deps.journal?.approved(index);
       }
     }
 
+    deps.journal?.started(index);
     let ok = false;
     let output = '';
     try {
@@ -916,6 +934,7 @@ export async function runRunbook(runbook: Runbook, deps: RunbookRunDeps, options
     }
     const status: StepStatus = ok ? 'ok' : 'failed';
     steps.push({ ...base, status, output: tail(output, RUNBOOK_LIMITS.outputChars) });
+    deps.journal?.finished(index, ok ? 'done' : 'failed', tail(output, RUNBOOK_LIMITS.outputChars), steps);
     stepAudit(deps, runbook, step, assessment.risk, status, approved ? { approved: true } : {});
     deps.onProgress?.('Step ' + step.n + ': ' + (ok ? 'ok' : 'failed'));
     if (!ok) return stop('failed', index);

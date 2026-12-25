@@ -24,6 +24,7 @@ import { z } from 'zod/v4';
 import { logger } from './logger';
 import { SupervisorError } from './errors';
 import { AnthropicProvider, createProvider, type LlmProvider } from './llm';
+import { limitedProvider } from './task-limits';
 import type { LlmSettings } from './config';
 import type { AgentName, AgentState, AgentStateReporter } from './agent-state';
 import { clampConfidence, cleanWhy } from './confidence';
@@ -402,11 +403,13 @@ export class Supervisor {
     settings: LlmSettings,
     options: { provider?: LlmProvider; client?: import('@anthropic-ai/sdk').default } = {},
   ) {
-    this.provider =
+    // Part 3 feature 160: every call counts against the task it runs in (task-limits.ts).
+    this.provider = limitedProvider(
       options.provider ??
-      (options.client !== undefined
-        ? new AnthropicProvider(settings.api_key, settings.model, options.client)
-        : createProvider(settings, 'supervisor'));
+        (options.client !== undefined
+          ? new AnthropicProvider(settings.api_key, settings.model, options.client)
+          : createProvider(settings, 'supervisor')),
+    );
   }
 
   /**

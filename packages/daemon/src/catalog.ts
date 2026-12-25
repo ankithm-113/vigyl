@@ -12,6 +12,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { z } from 'zod/v4';
+import { ServiceTestSchema } from './safe-config';
 
 const NL = String.fromCharCode(10);
 
@@ -38,6 +39,8 @@ export const CatalogServiceSchema = z
     mcp: z
       .record(z.string().regex(HINT_KEY, 'hint names are a-z, 0-9 and _'), z.string().min(1).max(200))
       .default({}),
+    /** Part 3 feature 156: how to test a fix in a copy (clone-test.ts). */
+    test: ServiceTestSchema.optional(),
   })
   .strict();
 

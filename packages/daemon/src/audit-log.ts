@@ -99,6 +99,13 @@ export const AUDIT_EVENT_TYPES = [
   // Part 3, features 135-140: tokens minted, passports issued or revoked, step-up
   // checks, TOTP enrolment and NHI revocations; detail.step says which.
   'agent_identity',
+  // Part 3 features 155-160: the guard's blocks and refusals, a task stopped at a limit,
+  // an undo asked for or done, a durable run cancelled or resumed, and a clone-and-test.
+  'guard_decision',
+  'task_limit',
+  'undo',
+  'durable_run',
+  'clone_test',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

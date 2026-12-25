@@ -298,6 +298,11 @@ export class DeployWatch {
     return this.options.enabled;
   }
 
+  /** Part 3 feature 158: the last deploy of this target that passed its watch, for an undo's rollback. */
+  lastGoodFor(deploy: DeployEvent): DeployEvent | undefined {
+    return this.lastGood.get(targetKey(deploy));
+  }
+
   /** Regression notices sent since the daemon started. */
   get noticeCount(): number {
     return this.sent;

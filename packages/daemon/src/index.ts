@@ -1885,3 +1885,12 @@ export {
   type InfraNode,
 } from './infra-graph';
 export { anthropicSystem, configurePromptCache, promptCacheEnabled } from './llm';
+// Part 3 features 155-160: safe execution.
+export { GuardConfigSchema, LimitsConfigSchema, SandboxConfigSchema, ServiceTestSchema, limitsFor, type GuardConfig, type LimitsConfig, type SandboxConfig, type ServiceTest, type TaskKind } from './safe-config';
+export { CopySandbox, DockerSandbox, createSandbox, dockerCreateArgs, describeSandboxRun } from './sandbox';
+export { CloneTester, loadRecordedRequests, replayRequests, type RecordedRequest } from './clone-test';
+export { RUN_ID_PATTERN, RunStore, formatRunDetail, formatRunList, journalFor, planResume, type DurableRun, type ResumePlan, type StepJournal } from './durable-runs';
+export { CHECKPOINT_ID_PATTERN, CheckpointStore, formatCheckpoints, undoLabel, type Checkpoint, type RestorePoint } from './checkpoints';
+export { Guard, manipulationReasons, type GuardVerdict } from './guard';
+export { LimitExceededError, limitedProvider, runTask, type LimitHit } from './task-limits';
+export { type PatchVerifier, type SandboxRun, type HealOptions, type PendingPatch } from './self-heal';

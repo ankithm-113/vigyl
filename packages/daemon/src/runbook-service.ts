@@ -38,6 +38,7 @@ import {
   type StepOutcome,
 } from './runbooks';
 import { loadCatalog } from './catalog';
+import { journalFor, planResume, type DurableRun, type RunStore } from './durable-runs';
 import { DEFAULT_WORKING_HOURS, RepeatCounter, formatTriage, triage, type TriageLevel, type TriageResult, type WorkingHours } from './triage';
 
 const NL = String.fromCharCode(10);
@@ -48,6 +49,8 @@ export interface RunbookApprovalSubject {
   index: number;
   /** What already ran, for the transcript. */
   done: StepOutcome[];
+  /** Part 3 feature 157: the run's record in .vigyl/runs. */
+  durableId?: string;
 }
 
 export interface RunbookServiceOptions {
@@ -64,6 +67,8 @@ export interface RunbookServiceOptions {
   suggest?: boolean;
   hours?: WorkingHours;
   now?: () => number;
+  /** Part 3 feature 157: durable per-step state; absent, runs are not resumable after a restart. */
+  runStore?: RunStore;
 }
 
 export interface HandleContext {
@@ -141,7 +146,40 @@ export class RunbookService {
       return { status: 'tool_result', tool: 'runbook', description: 'Dry run: ' + runbook.title, text, isError: false };
     }
     context.charge?.();
-    return this.execute(runbook, context.owner, context.delegates ?? [], context.onProgress, {});
+    return this.execute(runbook, context.owner, context.delegates ?? [], context.onProgress, {}, this.durableStart(runbook, context.owner));
+  }
+
+  private durableStart(runbook: Runbook, owner: ApprovalOwner | undefined): string | undefined {
+    const store = this.options.runStore;
+    if (store === undefined) return undefined;
+    try {
+      const risk = this.riskContext();
+      const plan = dryRun(runbook, risk);
+      return store.create({
+        kind: 'runbook',
+        name: runbook.id,
+        owner,
+        steps: runbook.steps.map((step, index) => ({ name: step.text, risk: plan[index]?.assessment.risk ?? 'destructive' })),
+        definition: runbook,
+      }).id;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /**
+   * Part 3 feature 157: continue an interrupted durable run where planResume
+   * says. Nothing is pre-approved: a write or destructive step asks again.
+   */
+  async resumeDurable(run: DurableRun, owner: ApprovalOwner | undefined, delegates: readonly ApprovalDelegate[], onProgress: (line: string) => void): Promise<CommandResult> {
+    const runbook = run.definition as Runbook;
+    if (runbook === null || typeof runbook !== 'object' || !Array.isArray(runbook.steps)) {
+      return { status: 'rejected', reason: 'Run ' + run.id + ' has no runbook definition to resume.' };
+    }
+    const plan = planResume(run);
+    onProgress(plan.summary);
+    const done = (run.results as StepOutcome[]).filter((entry) => entry !== null && typeof entry === 'object' && typeof entry.n === 'number').slice(0, plan.startAt);
+    return this.execute(runbook, owner, delegates, onProgress, { startAt: plan.startAt, done }, run.id);
   }
 
   /**
@@ -152,12 +190,15 @@ export class RunbookService {
   async resume(approval: PendingApproval<RunbookApprovalSubject>, approver: ApprovalOwner | undefined, onProgress: (line: string) => void): Promise<CommandResult> {
     const subject = approval.subject;
     const step = subject.runbook.steps[subject.index];
+    if (subject.durableId !== undefined && this.options.runStore?.get(subject.durableId)?.status === 'cancelled') {
+      return { status: 'rejected', reason: 'That runbook run was cancelled (/runs cancel), so step ' + (step?.n ?? subject.index + 1) + ' does not run.' };
+    }
     auditApproval(this.stateDir, 'approval_granted', approver, subject.runbook.id + '#' + (step?.n ?? subject.index + 1), 'success', { runbook: subject.runbook.id });
     return this.execute(subject.runbook, approval.owner ?? approver, approval.delegates ?? [], onProgress, {
       startAt: subject.index,
       approvedIndex: subject.index,
       done: subject.done,
-    });
+    }, subject.durableId);
   }
 
   /** Deny a pending runbook step; the run ends there. False when it was not ours or not the caller's. */
@@ -187,10 +228,14 @@ export class RunbookService {
     delegates: readonly ApprovalDelegate[],
     onProgress: (line: string) => void,
     runOptions: RunbookRunOptions,
+    durableId?: string,
   ): Promise<CommandResult> {
     let pending: ApprovalRequiredResult | undefined;
+    const store = this.options.runStore;
+    const journal = store === undefined || durableId === undefined ? undefined : journalFor(store, durableId);
     const deps: RunbookRunDeps = {
       ...this.riskContext(),
+      ...(journal === undefined ? {} : { journal }),
       runShell: (command) => this.options.runShell(command),
       callTool: (call) => this.options.callTool(call),
       audit: (input) => audit(this.stateDir, input),
@@ -199,7 +244,7 @@ export class RunbookService {
       requestApproval: async (request) => {
         const { step, assessment } = request;
         const reasons = ['runbook step ' + step.n + ' is ' + assessment.risk + ', and only read steps run without a person', ...assessment.reasons];
-        const approval = this.approvals.create({ runbook, index: request.index, done: [...request.done] }, reasons, owner, delegates);
+        const approval = this.approvals.create({ runbook, index: request.index, done: [...request.done], ...(durableId === undefined ? {} : { durableId }) }, reasons, owner, delegates);
         auditApproval(this.stateDir, 'approval_requested', owner, runbook.id + '#' + step.n, 'pending', { runbook: runbook.id, risk: assessment.risk, reasons: reasons.slice(0, 5) });
         const before = request.done.filter((outcome) => outcome.status === 'ok').length;
         pending = {
@@ -217,6 +262,15 @@ export class RunbookService {
       },
     };
     const result = await runRunbook(runbook, deps, runOptions);
+    if (store !== undefined && durableId !== undefined) {
+      try {
+        store.update(durableId, (run) => {
+          run.status = result.status === 'pending' ? 'waiting' : result.status === 'done' ? 'done' : result.status === 'failed' ? 'failed' : 'stopped';
+        });
+      } catch {
+        // the run's outcome stands either way
+      }
+    }
     if (result.status === 'pending' && pending !== undefined) return pending;
     return {
       status: 'tool_result',
