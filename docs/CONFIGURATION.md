@@ -807,6 +807,48 @@ Both blocks are optional; absent means off.
 - `handoff.repo` is where `/handoff <incident>` proposes its issue (a CI hand-off uses its own repo). `labels` are the ones `--label` may use; the first is the default. `time_limit_minutes` and `cost_cap_usd` form the delegation contract. See [HANDOFF.md](HANDOFF.md) and [DELEGATION.md](DELEGATION.md).
 - There is no setting for AGENTS.md: it is always read when present, and it can never weaken a safety rule ([AGENTS-MD.md](AGENTS-MD.md)). Imported skills ([SKILLS.md](SKILLS.md)) need `reviewed: true`, set by hand in the draft runbook.
 
+## Autonomy, investigators, predictions, change risk and game days (part 3)
+
+Both blocks are optional and read with defaults. **Destructive actions always ask a person, at
+every autonomy level.** The levels themselves are not here: they live in `.vigyl/autonomy.json`,
+and only an admin's approval raises one ([AUTONOMY.md](AUTONOMY.md)).
+
+```json
+{
+  "autonomy": {
+    "max_actions_per_hour": 5,
+    "min_confidence": 0.8,
+    "step_up": false,
+    "step_up_for": [],
+    "services": { "web": { "stateless": true, "act_on": ["scale"] } },
+    "earned_trust": { "enabled": true, "successes_to_propose": 10, "window_minutes": 60 },
+    "investigators": { "enabled": false, "interval_minutes": 60, "memory_min_hours": 4, "memory_min_growth_pct": 10, "latency_min_hours": 4, "latency_min_growth_pct": 25, "disk_warn_days": 14 },
+    "predictions": { "enabled": false, "min_matches": 2 },
+    "change_risk": { "enabled": true, "high": 60 }
+  },
+  "gameday": { "allow_production": false, "blast_radius": [] }
+}
+```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `autonomy.max_actions_per_hour` | 5 | autonomous actions per service per hour; 0 turns them off |
+| `autonomy.min_confidence` | 0.8 | below it (when the model gives a score) nothing runs unasked |
+| `autonomy.step_up` | false | raises need step-up: only `vigyl autonomy approve` can apply them |
+| `autonomy.step_up_for` | [] | action types that always ask, whatever the level |
+| `autonomy.services.<name>.stateless` | false | a restart counts as `restart_stateless` (L2's safe list) |
+| `autonomy.services.<name>.act_on` | [] | L3: write action types that run unasked; never `read` or `destructive` |
+| `autonomy.earned_trust.*` | on, 10, 60 | [EARNED-TRUST.md](EARNED-TRUST.md) |
+| `autonomy.investigators.*` | off | [INVESTIGATORS.md](INVESTIGATORS.md) |
+| `autonomy.predictions.*` | off | [PREDICTIONS.md](PREDICTIONS.md) |
+| `autonomy.change_risk.*` | on, 60 | [CHANGE-RISK.md](CHANGE-RISK.md) |
+| `gameday.allow_production` | false | production drills, only for targets in `blast_radius` ([GAMEDAY.md](GAMEDAY.md)) |
+| `gameday.blast_radius` | [] | the only targets a production drill may touch |
+
+Runtime state: `.vigyl/autonomy.json` (levels, pending raises, outcomes, autonomous runs; 0600),
+`.vigyl/investigators.json`, `.vigyl/incident-signals.json`, `.vigyl/gamedays/<name>.json`,
+`.vigyl/gameday-run.json`.
+
 ## Environment variables
 
 | Variable | Overrides |
