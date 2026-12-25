@@ -78,7 +78,7 @@ export function buildPostmortemPrompt(incident: Incident, timeline: readonly Tim
   }
   return [
     'Incident details:',
-    fence(details.join(NL)),
+    fence(details.join(NL), 'incident text'),
     '',
     'Timeline, oldest first' + (lines.length < timeline.length ? ' (only the newest ' + lines.length + ' entries)' : '') + ':',
     fence(lines.join(NL)),

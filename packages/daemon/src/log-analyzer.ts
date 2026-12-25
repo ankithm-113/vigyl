@@ -521,7 +521,7 @@ function buildUserPrompt(source: string, lines: readonly string[], errors: numbe
       (kept.length < lines.length ? ` Only the newest ${kept.length} lines are shown.` : ''),
     '',
     'Log lines, oldest first:',
-    fence(kept.join(NL)),
+    fence(kept.join(NL), 'log lines'),
   ].join(NL);
 }
 

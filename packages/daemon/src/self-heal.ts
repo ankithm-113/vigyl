@@ -31,6 +31,7 @@ import type { Supervisor, UnvalidatedPatch } from './supervisor';
 import type { VigylConfig } from './config';
 import type { AgentStateReporter } from './agent-state';
 import { LOW_CONFIDENCE } from './confidence';
+import { InjectionScope, currentInjectionScope, injectionReason, withInjectionScope } from './injection-shield';
 
 /** Absolute ceiling on retries. Config may lower this; nothing may raise it. */
 export const HARD_MAX_RETRIES = 3;
@@ -293,7 +294,17 @@ export class SelfHealingLoop {
         onProgress('🔧 Asking the model for a fix...');
 
         const code = this.gatherCodeContext(context);
-        const proposal = await this.requestPatch(context, code);
+        // Feature 102: the output and code the model sees are fenced and scanned
+        // in a scope of their own; hits are passed up to the request's scope.
+        const parent = currentInjectionScope();
+        const shield = new InjectionScope((hit) => parent?.record(hit));
+        const proposal = await withInjectionScope(shield, () => this.requestPatch(context, code));
+        // Suspicious content can only add "a person should look": self-heal has
+        // nobody to ask mid-run, so, as for a low-confidence fix, it stops.
+        if (shield.suspicious) {
+          onProgress('⚠ ' + injectionReason(shield.findings) + '. Not applying a fix automatically.');
+          return this.failure(attempt, lastExitCode, 'no_patch_offered', context, patches, lastOutput);
+        }
         if (proposal === 'rate_limited') {
           onProgress('⚠ LLM rate limit reached. Stopping so you can retry shortly.');
           return this.failure(attempt, lastExitCode, 'rate_limited', context, patches, lastOutput);

@@ -18,6 +18,7 @@ import { LOG_LEVELS, logger, setLogLevel } from './logger';
 import { SecretsGateConfigSchema } from './secrets-gate';
 import { CertWatchConfigSchema } from './cert-watch';
 import { BuiltinHealthConfigSchema } from './builtin-health-config';
+import { AutoBanConfigSchema, DriftConfigSchema, LoginWatchConfigSchema, SafeModeConfigSchema } from './security-trust-config';
 import { BackupVerifyConfigSchema } from './backup-verify';
 import { DataMaskConfigSchema } from './data-mask';
 import { vaultRefError } from './vault-refs';
@@ -1458,6 +1459,12 @@ export const VigylConfigSchema = z
     handover: HandoverConfigSchema.optional(),
     impact: ImpactConfigSchema.optional(),
     slo: SloConfigSchema.optional(),
+
+    /** Part 2 (97-101): optional, read with defaults; login watch, bans and drift checks are off. */
+    login_watch: LoginWatchConfigSchema.optional(),
+    auto_ban: AutoBanConfigSchema.optional(),
+    drift: DriftConfigSchema.optional(),
+    safe_mode: SafeModeConfigSchema.optional(),
 
     daemon: z
       .object({

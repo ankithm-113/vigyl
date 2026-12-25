@@ -33,6 +33,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import type * as http from 'node:http';
 import { cleanIncidentText, MAX_INCIDENT_DETAIL, MAX_INCIDENT_NOTE, MAX_INCIDENT_TITLE } from './incidents';
 import type { InvestigationOutcome } from './investigate-command';
+import { checkUntrusted, suspiciousNotice } from './injection-shield';
 import { logger } from './logger';
 import { PLUGIN_FENCE_CLOSE, PLUGIN_FENCE_OPEN } from './mcp-guy';
 import { readWebhookBody, type RawWebhookRoute } from './webhook-server';
@@ -295,6 +296,14 @@ export function fenceEmail(sender: string, subject: string, text: string): strin
   let body = cleanIncidentText(stripFences(text), EMAIL_TEXT_CHARS, true);
   if (body === '') body = '(no plain-text part)';
   if (body.length > room) body = cleanIncidentText(body, room, true);
+  // Feature 102: a suspicious mail is marked inside its fence (the mark comes
+  // out of the body's room, so the closing marker is still never cut off).
+  const scan = checkUntrusted(subject + NL + text, 'email');
+  if (scan.suspicious) {
+    const notice = suspiciousNotice(scan).slice(0, 300);
+    if (body.length + notice.length + 1 > room) body = cleanIncidentText(body, Math.max(0, room - notice.length - 1), true);
+    return head + NL + notice + NL + body + NL + PLUGIN_FENCE_CLOSE;
+  }
   return head + NL + body + NL + PLUGIN_FENCE_CLOSE;
 }
 

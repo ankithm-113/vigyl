@@ -77,6 +77,13 @@ export const AUDIT_EVENT_TYPES = [
   'policy_suggestion',
   // Part 2 feature 91: a shift handover; detail.step is drafted, edited, send_requested, sent or send_refused.
   'handover',
+  // Part 2 features 97-102: a login-watch finding, a ban (detail.step proposed, applied,
+  // removed, expired or refused), a port, firewall or config drift (detail.kind), and
+  // suspicious content found in data given to a model (detail.kinds).
+  'login_alert',
+  'ip_ban',
+  'drift',
+  'injection_suspected',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

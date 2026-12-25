@@ -310,3 +310,72 @@ export function formatListeners(listeners: readonly FlaggedListener[], baseline:
   }
   return lines.join(NL);
 }
+
+// ---------------------------------------------------------------------------
+// Drift (part 2, feature 99): a scheduled check against the approved baseline
+// ---------------------------------------------------------------------------
+
+export interface ListenerChange {
+  kind: 'added' | 'removed';
+  port: number;
+  /** "" when the process could not be seen. */
+  process: string;
+}
+
+function changeKey(change: ListenerChange): string {
+  return change.kind + ' ' + change.port + ' ' + change.process;
+}
+
+/**
+ * What differs from the baseline: a listener whose port and process the
+ * baseline does not have (flagListeners' rule), and a baseline entry nothing
+ * listens on any more. Sorted, so one state gives one list.
+ */
+export function diffListeners(listeners: readonly Listener[], baseline: PortsBaseline): ListenerChange[] {
+  const out = new Map<string, ListenerChange>();
+  for (const listener of flagListeners(listeners, baseline)) {
+    if (!listener.unexpected) continue;
+    const change: ListenerChange = { kind: 'added', port: listener.port, process: listener.process ?? '' };
+    out.set(changeKey(change), change);
+  }
+  for (const entry of baseline.entries) {
+    const still = listeners.some((listener) => listener.port === entry.port && (entry.process === '' || (listener.process ?? '') === entry.process));
+    if (still) continue;
+    const change: ListenerChange = { kind: 'removed', port: entry.port, process: entry.process };
+    out.set(changeKey(change), change);
+  }
+  return [...out.values()].sort(
+    (a, b) => a.port - b.port || (a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : 0) || (a.process < b.process ? -1 : a.process > b.process ? 1 : 0),
+  );
+}
+
+/**
+ * One alert per change: a change is reported the first time it is seen and
+ * not again while it lasts. A change that goes away is forgotten, so if it
+ * comes back it is reported again.
+ */
+export class PortDriftTracker {
+  private readonly alerted = new Set<string>();
+
+  /** The changes not reported before. */
+  check(listeners: readonly Listener[], baseline: PortsBaseline): ListenerChange[] {
+    const current = diffListeners(listeners, baseline);
+    const keys = new Set(current.map(changeKey));
+    for (const key of [...this.alerted]) if (!keys.has(key)) this.alerted.delete(key);
+    const fresh = current.filter((change) => !this.alerted.has(changeKey(change)));
+    for (const change of fresh) this.alerted.add(changeKey(change));
+    return fresh;
+  }
+
+  /** After the baseline is replaced, everything is new again. */
+  reset(): void {
+    this.alerted.clear();
+  }
+}
+
+export function formatListenerChange(change: ListenerChange): string {
+  const who = change.process === '' ? 'an unseen process' : change.process;
+  return change.kind === 'added'
+    ? 'New listener on port ' + change.port + ' (' + who + '), not in the approved baseline.'
+    : 'Port ' + change.port + ' (' + who + ') is in the approved baseline but nothing listens on it now.';
+}
