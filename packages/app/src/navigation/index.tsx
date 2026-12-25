@@ -4,6 +4,7 @@ import { createStackNavigator } from '@react-navigation/stack';
 import { HomeScreen, type HomeActions } from '../screens/HomeScreen';
 import { PipelineScreen } from '../screens/PipelineScreen';
 import { AlertsScreen } from '../screens/AlertsScreen';
+import { InboxScreen, type InboxActions } from '../screens/InboxScreen';
 import { HistoryScreen } from '../screens/HistoryScreen';
 import { WorkspacesScreen } from '../screens/WorkspacesScreen';
 import { AddWorkspaceScreen } from '../screens/AddWorkspaceScreen';
@@ -37,6 +38,8 @@ export type WorkspacesStackParamList = {
 export type PipelineStackParamList = {
   PipelineMain: undefined;
   Alerts: undefined;
+  /** Part 3 (167): the agent inbox, with the voice agent (161). */
+  Inbox: undefined;
 };
 
 const Tab = createBottomTabNavigator<TabParamList>();
@@ -62,7 +65,7 @@ const theme: Theme = {
 };
 
 type WorkspaceActions = {
-  actions: HomeActions & Partial<ServerInfoActions & OnCallActions & MetricsActions & Pick<IncidentModeActions, 'incidentTimeline'>>;
+  actions: HomeActions & Partial<ServerInfoActions & OnCallActions & MetricsActions & Pick<IncidentModeActions, 'incidentTimeline'> & Pick<InboxActions, 'inbox' | 'readOnly'>>;
   team?: TeamActions;
   billing?: BillingActions;
 };
@@ -96,7 +99,7 @@ function WorkspacesStack({ actions, team, billing }: WorkspaceActions) {
   );
 }
 
-function PipelineStack({ metrics }: Partial<MetricsActions>) {
+function PipelineStack({ metrics, inbox }: Partial<MetricsActions> & { inbox?: InboxActions }) {
   return (
     <AgentsStack.Navigator
       screenOptions={{
@@ -106,9 +109,20 @@ function PipelineStack({ metrics }: Partial<MetricsActions>) {
       }}
     >
       <AgentsStack.Screen name="PipelineMain" options={{ headerShown: false }}>
-        {({ navigation }) => <PipelineScreen metrics={metrics} openAlerts={() => navigation.navigate('Alerts')} />}
+        {({ navigation }) => (
+          <PipelineScreen
+            metrics={metrics}
+            openAlerts={() => navigation.navigate('Alerts')}
+            {...(inbox ? { openInbox: () => navigation.navigate('Inbox') } : {})}
+          />
+        )}
       </AgentsStack.Screen>
       <AgentsStack.Screen name="Alerts" component={AlertsScreen} options={{ title: 'Alerts' }} />
+      {inbox && (
+        <AgentsStack.Screen name="Inbox" options={{ title: 'Inbox' }}>
+          {() => <InboxScreen actions={inbox} openHome={() => { if (navigationRef.isReady()) navigationRef.navigate('Home'); }} />}
+        </AgentsStack.Screen>
+      )}
     </AgentsStack.Navigator>
   );
 }
@@ -131,7 +145,14 @@ export function Navigation({ actions, team, billing }: WorkspaceActions) {
           {({ navigation }) => <HomeScreen actions={actions} openIncident={() => navigation.navigate('Incident')} />}
         </Tab.Screen>
         <Tab.Screen name="Pipeline" options={{ tabBarLabel: 'AGENTS', tabBarButtonTestID: 'tab-agents' }}>
-          {() => <PipelineStack metrics={actions.metrics} />}
+          {() => (
+            <PipelineStack
+              metrics={actions.metrics}
+              {...(actions.inbox && actions.readOnly
+                ? { inbox: { inbox: actions.inbox, readOnly: actions.readOnly, deny: actions.deny, send: actions.send } }
+                : {})}
+            />
+          )}
         </Tab.Screen>
         <Tab.Screen name="History" component={HistoryScreen} options={{ tabBarLabel: 'HISTORY', tabBarButtonTestID: 'tab-history' }} />
         <Tab.Screen name="Workspaces" options={{ tabBarLabel: 'SERVERS', tabBarButtonTestID: 'tab-servers' }}>

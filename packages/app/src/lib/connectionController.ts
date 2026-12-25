@@ -11,6 +11,9 @@ import { parseBillingStatus, type BillingActions } from './billing';
 import type { PaywallState } from '../stores/paywallStore';
 import type { AlertState } from '../stores/alertStore';
 import { ALERTS_COMMAND, parseAlertsReply } from './alertsProtocol';
+import { FEATURE_INBOX, INBOX_COMMAND, parseInboxReply, type InboxItem } from './inboxProtocol';
+import { READ_COMMANDS } from './voiceAgent';
+import { FEATURE_IMAGES, checkAttachment } from './imageAttach';
 import type { CommandState } from '../stores/commandStore';
 import type { ConnectionState } from '../stores/connectionStore';
 import { approvalKey, requestKey, type Notify } from './notifyEvents';
@@ -52,7 +55,8 @@ interface Store<T> {
 }
 
 /** What the controller needs from a client. VIGYLWSClient satisfies it. */
-export type ClientLike = Pick<VIGYLWSClient, 'connect' | 'disconnect' | 'command' | 'approve' | 'deny' | 'on' | 'removeAllListeners'>;
+export type ClientLike = Pick<VIGYLWSClient, 'connect' | 'disconnect' | 'command' | 'approve' | 'deny' | 'on' | 'removeAllListeners'> &
+  Partial<Pick<VIGYLWSClient, 'commandWithImage'>>;
 
 export interface ControllerDeps {
   workspaces: Store<WorkspaceState>;
@@ -94,6 +98,15 @@ export interface ConnectionController extends ServerInfoActions, OnCallActions, 
    * server that offers /alerts for them again. False when not connected.
    */
   refreshAlerts(): boolean;
+  /** Part 3 feature 167: the agent inbox; null when the server does not offer it. */
+  inbox(): Promise<InboxItem[] | null>;
+  /**
+   * Part 3 feature 161: one of the voice agent's fixed read commands, and the
+   * reply text to read aloud. Anything not in READ_COMMANDS is refused here.
+   */
+  readOnly(command: string): Promise<string | null>;
+  /** Part 3 feature 164: diagnose a screenshot; the reply text. Throws on a refusal. */
+  diagnoseImage(note: string, mime: string, data: string): Promise<string>;
   dispose(): void;
 }
 
@@ -510,6 +523,35 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     metrics,
     serverInfo: async () => expect(await panelRequest('/server'), parseServerInfo, ServerInfoRequestError),
     billing,
+    async inbox() {
+      connectedClient();
+      if (!features.includes(FEATURE_INBOX)) return null;
+      const event = await panelRequest(INBOX_COMMAND);
+      if (event.type !== 'success') throw new Error(event.payload.message ?? 'The server refused.');
+      const items = parseInboxReply(event.payload.data);
+      if (items === null) throw new Error('Unexpected reply from the server.');
+      return items;
+    },
+    async diagnoseImage(note, mime, data) {
+      const c = connectedClient();
+      if (!features.includes(FEATURE_IMAGES)) throw new Error('This server does not read images (images.enabled is off).');
+      const checked = checkAttachment(mime, data);
+      if (!checked.ok) throw new Error(checked.reason);
+      if (c.commandWithImage === undefined) throw new Error('This app build cannot send images.');
+      const request = c.commandWithImage(note, checked.image, (id: string) => panelRequests.add(id));
+      try {
+        const event = await withTimeout(request.result);
+        if (event.type !== 'success') throw new Error(event.payload.message ?? 'The server refused.');
+        return event.payload.message ?? '';
+      } finally {
+        panelRequests.delete(request.id);
+      }
+    },
+    async readOnly(command) {
+      if (!(Object.values(READ_COMMANDS) as string[]).includes(command)) return null;
+      const event = await panelRequest(command);
+      return typeof event.payload.message === 'string' ? event.payload.message : null;
+    },
     refreshAlerts() {
       if (!alertsRefresher || !client || !connection().connected) return false;
       alertsRefresher();

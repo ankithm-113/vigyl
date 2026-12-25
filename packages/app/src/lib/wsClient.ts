@@ -472,6 +472,11 @@ export class VIGYLWSClient extends EventEmitter<Events> {
     return this.send('command', { text, ...(options.lowBandwidth === true ? { low_bandwidth: true } : {}) }, beforeSend);
   }
 
+  /** Part 3 (164): a request with an image to diagnose. The daemon only reads it; nothing runs from it. */
+  commandWithImage(text: string, image: { mime: 'image/png' | 'image/jpeg'; data: string }, beforeSend?: BeforeSend): SentRequest {
+    return this.send('command', { text, image: { mime: image.mime, data: image.data } }, beforeSend);
+  }
+
   approve(approvalId: string, beforeSend?: BeforeSend): SentRequest {
     return this.send('approve', { approvalId }, beforeSend);
   }

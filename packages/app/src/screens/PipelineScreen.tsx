@@ -59,7 +59,7 @@ const AGENTS: {
   },
 ];
 
-export function PipelineScreen({ metrics, openAlerts }: Partial<MetricsActions> & { openAlerts?: () => void }) {
+export function PipelineScreen({ metrics, openAlerts, openInbox }: Partial<MetricsActions> & { openAlerts?: () => void; openInbox?: () => void }) {
   const connectionId = useConnectionStore(s => s.connectionId);
   const workspaceId = useConnectionStore(s => s.workspaceId);
   const agentState = useConnectionStore(s => s.agentState);
@@ -91,6 +91,13 @@ export function PipelineScreen({ metrics, openAlerts }: Partial<MetricsActions> 
           onPress={openAlerts}
         >
           <Text style={styles.alertsButtonText}>ALERTS ({alertCount})</Text>
+        </Pressable>
+      )}
+
+      {/* Part 3 (167): everything waiting on you, ranked. */}
+      {openInbox && (
+        <Pressable style={styles.alertsButton} accessibilityRole="button" accessibilityLabel="Open the agent inbox" onPress={openInbox} testID="open-inbox">
+          <Text style={styles.alertsButtonText}>INBOX</Text>
         </Pressable>
       )}
 

@@ -18,6 +18,13 @@ import { DEFAULT_GEMINI_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL, isLoopbac
 import { LOG_LEVELS, logger, setLogLevel } from './logger';
 import { SecretsGateConfigSchema } from './secrets-gate';
 import { DevWorkflowConfigSchema } from './dev-workflow-config';
+import {
+  BrowserAgentConfigSchema,
+  ComputerUseConfigSchema,
+  ImagesConfigSchema,
+  InboxConfigSchema,
+  PanelsConfigSchema,
+} from './interfaces-config';
 import { CertWatchConfigSchema } from './cert-watch';
 import { BuiltinHealthConfigSchema } from './builtin-health-config';
 import { AutoBanConfigSchema, DriftConfigSchema, LoginWatchConfigSchema, SafeModeConfigSchema } from './security-trust-config';
@@ -1709,6 +1716,13 @@ export const VigylConfigSchema = z
 
     /** Part 2, features 85-90: previews, deploy freezes, canary, dependency upgrades. Optional, read with defaults. */
     dev_workflow: DevWorkflowConfigSchema.optional(),
+
+    /** Part 3 (161-167): images, panels, the inbox, and the off-by-default computer-use and browser agents. Read with defaults. */
+    images: ImagesConfigSchema.optional(),
+    panels: PanelsConfigSchema.optional(),
+    inbox: InboxConfigSchema.optional(),
+    computer_use: ComputerUseConfigSchema.optional(),
+    browser_agent: BrowserAgentConfigSchema.optional(),
 
     /** Part 2 (97-101): optional, read with defaults; login watch, bans and drift checks are off. */
     login_watch: LoginWatchConfigSchema.optional(),
