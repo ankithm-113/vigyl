@@ -1,6 +1,6 @@
 {
   "name": "@vigylx/relay",
-  "version": "1.6.0",
+  "version": "1.9.0",
   "private": true,
   "description": "Vigyl relay: a WebSocket broker so the app can reach a daemon behind NAT. Carries only end-to-end encrypted envelopes. Deployed separately; never published.",
   "license": "AGPL-3.0-only",
@@ -21,7 +21,7 @@
   "devDependencies": {
     "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
-    "@vigylx/billing-server": "1.6.0",
-    "@vigylx/daemon": "1.6.0"
+    "@vigylx/billing-server": "1.9.0",
+    "@vigylx/daemon": "1.9.0"
   }
 }

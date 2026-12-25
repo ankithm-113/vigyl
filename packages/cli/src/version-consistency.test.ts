@@ -39,6 +39,8 @@ test('version constants in source match the root version', () => {
     ['packages/daemon/src/index.ts', "export const VERSION = '"],
     ['packages/daemon/src/daemon.ts', "export const DAEMON_VERSION = '"],
     ['packages/daemon/src/mcp-guy.ts', "name: 'vigyl-daemon', version: '"],
+    ['packages/daemon/src/mcp-gateway.ts', "name: 'vigyl-gateway', version: '"],
+    ['packages/daemon/src/mcp-remote.ts', "name: 'vigyl-daemon', version: '"],
     // Every MCP server reports the one shared version (Month 11: 29 servers had
     // their own copies, and each new server added another to keep in step).
     ['packages/mcp-servers/src/shared/version.ts', "export const SERVER_VERSION = '"],

@@ -184,7 +184,7 @@ import { InjectionScope, addInjectionReasons, checkUntrusted, currentInjectionSc
 import { SecurityTrust, parseSecurityCommand } from './security-trust';
 import { safeModeRules, withSafeMode, type SafeModeRules } from './safe-mode';
 
-export const DAEMON_VERSION = '1.6.0';
+export const DAEMON_VERSION = '1.9.0';
 
 export type CommandStatus =
   | 'completed'

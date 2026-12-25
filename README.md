@@ -22,7 +22,7 @@ vigyl  ▸ ▶ Running (attempt 1/4): npm run build
 
 ## Status
 
-**v1.6.0 (build months 11-16: Kubernetes, CI/CD and clouds, incident intelligence, channels, security and cost, platform; v1.0.0 completed months 1-10).** Built and
+**v1.9.0 (build months 11-19 plus the first part of 20; v1.0.0 completed months 1-10).** Built and
 tested, but young. Read [What is not proven yet](#what-is-not-proven-yet)
 before pointing it at anything you care about.
 

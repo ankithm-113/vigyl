@@ -1067,7 +1067,7 @@ export async function defaultClientFactory(config: McpServerConfig, context: Mcp
   // HTTP one does); stdio has no such hook, so one is added to hear it.
   const negotiated = watchProtocolVersion(transport, 'stdio');
 
-  const client = new Client({ name: 'vigyl-daemon', version: '1.6.0' }, { capabilities: {} });
+  const client = new Client({ name: 'vigyl-daemon', version: '1.9.0' }, { capabilities: {} });
   await client.connect(transport);
   return Object.assign(client, { negotiatedProtocol: negotiated });
 }
