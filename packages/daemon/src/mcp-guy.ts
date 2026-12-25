@@ -250,6 +250,11 @@ export const ALWAYS_APPROVE: ReadonlySet<string> = new Set([
   'fastly_purge_url', 'fastly_purge_key', 'fastly_purge_all',
   'cfront_invalidate', 'cfront_invalidate_all',
   'akamai_purge_url',
+  // Part 3 features 185, 186, 188: vector database snapshots and deletes, model load, unload and restart,
+  // gateway budgets, limits, failover, routing weights and key revokes.
+  'vectordb_create_snapshot', 'vectordb_delete',
+  'inference_load_model', 'inference_unload_model', 'inference_restart',
+  'aigateway_set_budget', 'aigateway_set_rate_limit', 'aigateway_set_failover', 'aigateway_set_weights', 'aigateway_revoke_key',
 ]);
 
 export interface ToolGateVerdict {

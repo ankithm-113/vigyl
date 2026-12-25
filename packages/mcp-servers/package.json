@@ -65,7 +65,10 @@
     "vigyl-mcp-appstore": "dist/appstore/index.js",
     "vigyl-mcp-fastly": "dist/fastly/index.js",
     "vigyl-mcp-cloudfront": "dist/cloudfront/index.js",
-    "vigyl-mcp-akamai": "dist/akamai/index.js"
+    "vigyl-mcp-akamai": "dist/akamai/index.js",
+    "vigyl-mcp-vectordb": "dist/vectordb/index.js",
+    "vigyl-mcp-inference": "dist/inference/index.js",
+    "vigyl-mcp-aigateway": "dist/aigateway/index.js"
   },
   "files": [
     "dist",

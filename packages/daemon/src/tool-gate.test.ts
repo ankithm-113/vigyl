@@ -83,6 +83,10 @@ const WRITES = [
   'fastly_purge_url', 'fastly_purge_key', 'fastly_purge_all',
   'cfront_invalidate', 'cfront_invalidate_all',
   'akamai_purge_url',
+  // Part 3 features 185, 186, 188.
+  'vectordb_create_snapshot', 'vectordb_delete',
+  'inference_load_model', 'inference_unload_model', 'inference_restart',
+  'aigateway_set_budget', 'aigateway_set_rate_limit', 'aigateway_set_failover', 'aigateway_set_weights', 'aigateway_revoke_key',
 ];
 
 const READS = [
@@ -108,6 +112,10 @@ const READS = [
   // Part 2 features 115-120: reads run unasked.
   'pve_nodes', 'truenas_pools', 'ha_states', 'pihole_summary', 'mc_players', 'a2s_info', 'wp_plugins', 'woo_order_counts',
   'shopify_shop', 'play_tracks', 'asc_review_state', 'fastly_stats', 'cfront_distributions', 'akamai_properties',
+  // Part 3 features 185, 186, 188: reads run unasked.
+  'vectordb_list', 'vectordb_health', 'vectordb_probe', 'vectordb_backups',
+  'inference_models', 'inference_metrics', 'inference_errors',
+  'aigateway_keys', 'aigateway_budgets', 'aigateway_health', 'aigateway_failover', 'aigateway_models',
 ];
 
 describe('toolGate', () => {
