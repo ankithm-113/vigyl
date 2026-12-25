@@ -20,6 +20,8 @@ export type SupervisorFailure =
   | 'offline'
   /** Part 2 feature 113: llm.budget's monthly cap is reached (llm-budget.ts). */
   | 'budget'
+  /** Part 3 features 192-193: data residency or the approved-model list refused the call before it was sent (governance.ts). */
+  | 'governance'
   | 'unknown';
 
 export class SupervisorError extends Error {

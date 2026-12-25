@@ -37,6 +37,8 @@ import {
   trimBase,
 } from './llm-endpoints';
 import { maskingProvider } from './data-mask';
+import { governedProvider } from './governance';
+import type { DataClass } from './governance-config';
 import { budgetedProvider } from './llm-budget';
 import { observedProvider } from './agent-observe';
 import { logger } from './logger';
@@ -59,6 +61,11 @@ export interface StructuredRequest<S extends z.ZodType> {
    * other provider refuses a request that carries one, rather than drop it.
    */
   image?: ModelImage;
+  /**
+   * Part 3 feature 193: an explicit data class for this request. It can only
+   * raise the class the approved-model list detects (governance.ts).
+   */
+  dataClass?: DataClass;
 }
 
 /** A PNG or JPEG, already checked for type and size, as base64. */
@@ -95,6 +102,36 @@ export interface LlmProvider {
 export interface ProviderOptions {
   /** llm.offline: refuse to send anything off this machine. */
   offline?: boolean;
+  /**
+   * OpenAI and Anthropic: the API base URL, passed to the SDK explicitly so
+   * the endpoint data residency checks is the one the SDK sends to (an
+   * OPENAI_BASE_URL or ANTHROPIC_BASE_URL in the environment cannot move it).
+   */
+  baseUrl?: string;
+}
+
+export const DEFAULT_OPENAI_URL = 'https://api.openai.com/v1';
+export const DEFAULT_ANTHROPIC_URL = 'https://api.anthropic.com';
+
+/*
+ * Part 3 feature 193: every provider object built here is noted when tracking
+ * is on (tests only), so a test can prove each one went through
+ * governedProvider and none was built around it.
+ */
+let tracked: LlmProvider[] | undefined;
+
+/** Tests only: start (true) or stop (false) noting every provider built. */
+export function trackProviders(on: boolean): void {
+  tracked = on ? [] : undefined;
+}
+
+/** Tests only: the providers built since trackProviders(true). */
+export function trackedProviders(): readonly LlmProvider[] {
+  return tracked ?? [];
+}
+
+function noteCreated(provider: LlmProvider): void {
+  tracked?.push(provider);
 }
 
 /*
@@ -308,7 +345,8 @@ export class OpenAIProvider implements LlmProvider {
     private readonly options: ProviderOptions = {},
   ) {
     // The SDK retries 429 and 5xx with exponential backoff itself.
-    this.client = client ?? new OpenAI({ apiKey, maxRetries: 3 });
+    this.client = client ?? new OpenAI({ apiKey, maxRetries: 3, baseURL: options.baseUrl ?? DEFAULT_OPENAI_URL });
+    noteCreated(this);
   }
 
   async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
@@ -396,7 +434,8 @@ export class AnthropicProvider implements LlmProvider {
     client?: Anthropic,
     private readonly options: ProviderOptions = {},
   ) {
-    this.client = client ?? new Anthropic({ apiKey, maxRetries: 3 });
+    this.client = client ?? new Anthropic({ apiKey, maxRetries: 3, baseURL: options.baseUrl ?? DEFAULT_ANTHROPIC_URL });
+    noteCreated(this);
   }
 
   async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
@@ -653,6 +692,7 @@ export class OllamaProvider implements LlmProvider {
     private readonly options: ProviderOptions = {},
   ) {
     this.baseUrl = trimBase(baseUrl);
+    noteCreated(this);
   }
 
   structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
@@ -719,6 +759,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
     const mode = options.schemaMode ?? 'auto';
     this.auto = mode === 'auto';
     this.mode = mode === 'auto' ? 'json_schema' : mode;
+    noteCreated(this);
   }
 
   /** The mode the next request uses (json_schema, json_object or prompt). */
@@ -905,6 +946,7 @@ export class GeminiProvider implements LlmProvider {
     private readonly options: ProviderOptions = {},
   ) {
     this.baseUrl = trimBase(baseUrl);
+    noteCreated(this);
   }
 
   async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
@@ -973,15 +1015,37 @@ export class GeminiProvider implements LlmProvider {
  * budget so a refused call is seen too.
  */
 export function createProvider(settings: LlmSettings, agent?: string, variant?: string): LlmProvider {
-  const masked = maskingProvider(createUnmaskedProvider(settings));
-  return agent === undefined ? masked : observedProvider(budgetedProvider(masked, agent), agent, variant);
+  // Part 3 features 192-193: residency and the approved-model list, outside the
+  // mask so the request is classified as written (governance.ts). The one place.
+  const raw = createUnmaskedProvider(settings);
+  const governed = governedProvider(maskingProvider(raw), providerEndpoint(settings), raw);
+  return agent === undefined ? governed : observedProvider(budgetedProvider(governed, agent), agent, variant);
+}
+
+/** The URL a provider built from these settings sends to. */
+export function providerEndpoint(settings: LlmSettings): string {
+  switch (settings.provider) {
+    case 'anthropic':
+      return settings.base_url ?? DEFAULT_ANTHROPIC_URL;
+    case 'ollama':
+      return settings.base_url ?? DEFAULT_OLLAMA_URL;
+    case 'lmstudio':
+      return settings.base_url ?? DEFAULT_LMSTUDIO_URL;
+    case 'gemini':
+      return settings.base_url ?? DEFAULT_GEMINI_URL;
+    case 'openai_compatible':
+      return settings.base_url ?? '';
+    case 'openai':
+    default:
+      return settings.base_url ?? DEFAULT_OPENAI_URL;
+  }
 }
 
 function createUnmaskedProvider(settings: LlmSettings): LlmProvider {
   const options: ProviderOptions = { offline: settings.offline === true };
   switch (settings.provider) {
     case 'anthropic':
-      return new AnthropicProvider(settings.api_key, settings.model, undefined, options);
+      return new AnthropicProvider(settings.api_key, settings.model, undefined, { ...options, baseUrl: providerEndpoint(settings) });
     case 'ollama':
       return new OllamaProvider(settings.model, settings.base_url ?? DEFAULT_OLLAMA_URL, options);
     case 'lmstudio':
@@ -999,6 +1063,6 @@ function createUnmaskedProvider(settings: LlmSettings): LlmProvider {
       });
     case 'openai':
     default:
-      return new OpenAIProvider(settings.api_key, settings.model, undefined, options);
+      return new OpenAIProvider(settings.api_key, settings.model, undefined, { ...options, baseUrl: providerEndpoint(settings) });
   }
 }

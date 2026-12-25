@@ -33,6 +33,7 @@ import {
 import { PluginNetworkProxy, proxyEnv } from './plugin-proxy';
 import { agentMeta, type OutboundIdentity } from './agent-identity';
 import { observeToolCall } from './agent-observe';
+import { enforceToolResidency } from './governance';
 
 import { checkMcpAccess, type McpAccessConfig } from './mcp-access';
 import { explainVersionRefusal, watchProtocolVersion, type ProtocolInfo } from './mcp-compat';
@@ -85,6 +86,8 @@ export interface McpServerConfig {
   url?: string;
   /** OAuth 2.1 sign-in for a remote server (`vigyl mcp login <name>`). */
   oauth?: RemoteOAuthConfig;
+  /** Part 3 feature 192: the region this server processes in, for governance.residency. */
+  region?: string;
 }
 
 /** A plugin and a remote server are both somebody else's code. */
@@ -644,6 +647,8 @@ export class McpHub {
   async callTool(name: string, args: Record<string, unknown>, options: HubCallOptions = {}): Promise<McpCallResult> {
     // mcp_access first, before any agent shows as busy: a refused call never reaches a server.
     this.checkAccess(name, options);
+    // Part 3 feature 192: data residency, before anything reaches the server (refused, audited).
+    this.checkResidency(name);
     // Part 3: a span and a trace entry per tool call (agent-observe.ts); never changes the result.
     const tool = this.findTool(name);
     const info = {
@@ -656,6 +661,14 @@ export class McpHub {
       // Tools report failure in the result, not by rejecting.
       succeeded: (result) => result?.isError !== true,
     }));
+  }
+
+  /** Throws GovernanceRefusal when governance.residency does not allow the tool's server. */
+  checkResidency(name: string): void {
+    const tool = this.findTool(name);
+    if (!tool) return;
+    const server = this.servers.find((config) => config.name === tool.serverId);
+    enforceToolResidency(name, { name: tool.serverId, url: server?.url, region: server?.region });
   }
 
   /** Throws McpAccessError when the requester's role may not use the tool's server. */
