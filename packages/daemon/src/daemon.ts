@@ -196,6 +196,8 @@ import {
 } from './policy';
 import { GrantError, GrantStore, parseGrantCommand, type GrantCommand, type GrantRequest } from './grants';
 import { DevWorkflow, FLAG_CHANGE_TOOLS } from './dev-workflow';
+import { LlmAppsConfigSchema, ModelRolloutConfigSchema } from './ai-ops-config';
+import { LlmAppMonitor, LlmAppReceiver } from './llm-app-monitor';
 import { DevWorkflowConfigSchema } from './dev-workflow-config';
 import { describeExpertRequest, EXPERT_USAGE, expertGrantRequest, isExpertHolder, parseExpertCommand, type ExpertCommand } from './expert-access';
 import { TeamManager } from './team';
@@ -226,6 +228,9 @@ import type { PendingApproval as InboxPending } from './hitl';
 import { safeModeRules, withSafeMode, type SafeModeRules } from './safe-mode';
 
 export const DAEMON_VERSION = '1.9.0';
+
+/** Part 3 feature 186: tools refused while an incident is open, unless the call carries incident_override. */
+export const INCIDENT_GUARDED_TOOLS: ReadonlySet<string> = new Set(['inference_restart']);
 
 export type CommandStatus =
   | 'completed'
@@ -630,6 +635,10 @@ export class VigylDaemon {
   private stopTrailPrune: (() => void) | undefined;
   /** Part 2 feature 114: re-validates an MSP client licence so its counts reach the board. */
   private healthReportTimer: NodeJS.Timeout | undefined;
+  /** Part 3 feature 184: the apps that call models (llm-app-monitor.ts), when llm_apps is on. */
+  readonly llmApps: LlmAppMonitor | undefined;
+  private llmAppReceiver: LlmAppReceiver | undefined;
+  private llmAppTimer: NodeJS.Timeout | undefined;
   /** Month 13: runbooks (their own approval store), catalog and triage. */
   private readonly runbooks: RunbookService;
   private onRunbookSuggestion: ((chatIds: readonly number[], suggestions: readonly RunbookSuggestion[]) => void) | undefined;
@@ -1153,6 +1162,9 @@ export class VigylDaemon {
       planRollback: (deploy, lastGood) => planRollback(deploy, lastGood, hubForPlaybooks, config.hitl.require_for),
       notify: (notice) => this.deliverRegression(notice),
     });
+    const llmAppsConfig = (): ReturnType<typeof LlmAppsConfigSchema.parse> => this.config.llm_apps ?? LlmAppsConfigSchema.parse({});
+    this.llmApps = llmAppsConfig().enabled ? new LlmAppMonitor(llmAppsConfig, LlmAppMonitor.fileFor(config.workspace_root)) : undefined;
+    const llmApps = this.llmApps;
     this.devWorkflow = new DevWorkflow({
       workspaceRoot: this.security.workspaceRoot,
       config: () => this.config.dev_workflow ?? DevWorkflowConfigSchema.parse({}),
@@ -1170,6 +1182,8 @@ export class VigylDaemon {
       publish: (level, title, text) => this.alerts.publish({ source: 'health', level, title, text }),
       recordTimeline: (text, by) => this.incidents.store.recordChange(text, by),
       audit: (input) => audit(this.auditState, input),
+      rolloutConfig: () => this.config.model_rollout ?? ModelRolloutConfigSchema.parse({}),
+      ...(llmApps === undefined ? {} : { llmApps }),
     });
     this.autonomy = this.makeAutonomy();
     this.secretsGate = new SecretsGate({
@@ -1223,6 +1237,7 @@ export class VigylDaemon {
     this.backupVerifier.start();
     this.teamProcess.start();
     this.devWorkflow.start();
+    await this.startLlmApps();
     this.autonomy.start();
     this.securityTrust.start();
     // Only logs expiries: GrantStore.active() checks the clock on every use.
@@ -1251,6 +1266,53 @@ export class VigylDaemon {
     });
   }
 
+  /**
+   * Part 3 feature 184: the OTLP receiver on 127.0.0.1 and a check every
+   * minute for cost spikes and provider failure bursts, sent where health
+   * alerts go. A receiver that cannot start (no key, port taken) is said
+   * once; the daemon runs on.
+   */
+  private async startLlmApps(): Promise<void> {
+    const monitor = this.llmApps;
+    if (monitor === undefined) return;
+    const config = (): ReturnType<typeof LlmAppsConfigSchema.parse> => this.config.llm_apps ?? LlmAppsConfigSchema.parse({});
+    const receiver = new LlmAppReceiver({ config, monitor, onError: (message) => logger.warn(message) });
+    try {
+      await receiver.start();
+      this.llmAppReceiver = receiver;
+    } catch (err) {
+      const reason = err instanceof Error && err.message.startsWith('llm_apps') ? err.message : 'the llm_apps receiver could not listen on 127.0.0.1:' + config().port + '.';
+      logger.warn('LLM app receiver did not start', { reason });
+      this.alerts.publish({ source: 'health', level: 'warning', title: 'LLM app monitoring is off', text: reason });
+    }
+    // Nothing awaits this timer: each check is self-contained.
+    this.llmAppTimer = setInterval(() => {
+      try {
+        for (const alert of monitor.evaluate()) {
+          this.alerts.publish({ source: 'health', level: alert.level, title: alert.title, text: alert.text });
+          const chatIds = this.monitor.subscribedChatIds;
+          if (chatIds.length > 0) this.onHealthAlert?.(chatIds, [{ metric: 'llm_apps', message: alert.title + ': ' + alert.text }]);
+        }
+        monitor.save();
+      } catch (err) {
+        logger.warn('LLM app check failed', { reason: err instanceof Error ? err.message : String(err) });
+      }
+    }, 60_000);
+    this.llmAppTimer.unref?.();
+  }
+
+  private async stopLlmApps(): Promise<void> {
+    if (this.llmAppTimer !== undefined) clearInterval(this.llmAppTimer);
+    this.llmAppTimer = undefined;
+    await this.llmAppReceiver?.stop().catch(() => undefined);
+    this.llmAppReceiver = undefined;
+    try {
+      this.llmApps?.save();
+    } catch {
+      // Losing the last minute of buckets is not worth failing a stop over.
+    }
+  }
+
   /** What each agent is doing, for the app's pipeline screen. */
   get agentState(): AgentStateSource {
     return this.agents;
@@ -1272,6 +1334,7 @@ export class VigylDaemon {
     this.backupVerifier.stop();
     this.teamProcess.stop();
     this.devWorkflow.stop();
+    await this.stopLlmApps();
     this.autonomy.stop();
     this.securityTrust.stop();
     if (this.k8sTimer !== undefined) clearInterval(this.k8sTimer);
@@ -2503,6 +2566,14 @@ export class VigylDaemon {
     // Part 3 feature 159: every tool call, approved or not, meets the guard before it is sent.
     const guarded = this.enforceGuard('tool_call', this.safe.guard.checkToolCall(call.tool, call.args), call.tool, owner);
     if (guarded.refusal !== undefined) return { status: 'tool_result', tool: call.tool, description: call.description, text: guarded.refusal.reason, isError: true };
+    // Part 3 feature 186: a model restart during an open incident needs incident_override with a reason,
+    // which the approver saw in the arguments. The inference server repeats both in its result.
+    if (INCIDENT_GUARDED_TOOLS.has(call.tool) && call.args.incident_override !== true) {
+      const open = this.incidents.list().filter((incident) => incident.status !== 'resolved' && incident.owner !== INVESTIGATOR_ACTOR);
+      if (open.length > 0) {
+        return { status: 'tool_result', tool: call.tool, description: call.description, text: 'Refused: ' + open.length + ' incident(s) are open, and a restart can make one worse. Ask again with incident_override: true and a reason if it is the fix.', isError: true };
+      }
+    }
     if (SECRETS_GATE_TOOLS.has(call.tool)) {
       // Part 2, feature 88: a deploy inside a freeze is refused unless an override was approved.
       const frozen = this.devWorkflow.freezeBlock(call.tool);

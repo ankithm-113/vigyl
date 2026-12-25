@@ -1957,3 +1957,61 @@ checks a board ([EDGE.md](EDGE.md)); `vigyl observe llm` shows what cost routing
 `vigyl mcp generate <spec> --name <n>` makes a server from an OpenAPI 3 file in
 a Vigyl checkout; see [MCP-GENERATE.md](MCP-GENERATE.md). The server reads
 `<NAME>_URL` and the variables named by `--auth` from its `env` block.
+
+## AI operations (part 3)
+
+Features 184-189: watching the apps that call models, vector databases,
+inference servers, model rollouts, AI gateways and the agent runbooks. The
+three MCP servers (`vigyl-mcp-vectordb`, `vigyl-mcp-inference`,
+`vigyl-mcp-aigateway`) are configured under `mcp_servers` like any other; see
+[VECTOR-DB.md](VECTOR-DB.md), [INFERENCE-SERVERS.md](INFERENCE-SERVERS.md) and
+[AI-GATEWAY.md](AI-GATEWAY.md). The daemon blocks:
+
+```json
+{
+  "llm_apps": {
+    "enabled": false,
+    "port": 4319,
+    "key_env": "VIGYL_LLM_APPS_KEY",
+    "capture_content": false,
+    "max_body_kb": 1024,
+    "prices": { "gpt-4.1-mini": { "input": 0.4, "output": 1.6 } },
+    "baseline_hours": 24,
+    "spike_ratio": 3,
+    "min_hourly_usd": 1,
+    "burst": { "window_minutes": 5, "min_errors": 10, "error_ratio": 0.5 },
+    "cooldown_minutes": 30
+  },
+  "model_rollout": {
+    "watch_minutes": 30,
+    "interval_seconds": 60,
+    "max_cost_ratio": 1.5,
+    "max_error_ratio": 2,
+    "max_quality_drop": 0.1,
+    "min_requests": 20
+  }
+}
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `llm_apps.enabled` | `false` | the OTLP/HTTP JSON receiver on 127.0.0.1; see [LLM-APP-MONITORING.md](LLM-APP-MONITORING.md) |
+| `llm_apps.port` | `4319` | not 4318, so a local collector keeps its port |
+| `llm_apps.key_env` | `VIGYL_LLM_APPS_KEY` | the `.env` variable with the receiver's key; the key itself is refused in this file, and without it the receiver does not start |
+| `llm_apps.capture_content` | `false` | keep prompts and completions an app put on its spans: masked, last 50, in memory only |
+| `llm_apps.prices` | `{}` | USD per million tokens per model name on the span, for spans without a cost |
+| `llm_apps.baseline_hours` / `spike_ratio` / `min_hourly_usd` | `24` / `3` / `1` | a cost spike: this hour at least spike_ratio times the hourly average, and at least min_hourly_usd |
+| `llm_apps.burst.*` | `5` min, `10` errors, `0.5` | a provider failure burst per app and provider |
+| `llm_apps.cooldown_minutes` | `30` | one alert per app or provider per cooldown |
+| `model_rollout.watch_minutes` | `30` | how long each step is watched; see [MODEL-ROLLOUT.md](MODEL-ROLLOUT.md) |
+| `model_rollout.max_cost_ratio` / `max_error_ratio` / `max_quality_drop` | `1.5` / `2` / `0.1` | what counts as a regression of the new model against the old one |
+| `model_rollout.min_requests` | `20` | fewer calls to the new model in a watch is reported as not enough to judge |
+
+Variables for the servers (all in `.env`, named in each server's `env`):
+`PINECONE_API_KEY`, `QDRANT_URL`, `QDRANT_API_KEY`, `WEAVIATE_URL`,
+`WEAVIATE_API_KEY`, `WEAVIATE_BACKUP_BACKEND`, `PGVECTOR_DATABASE_URL`,
+`VLLM_URL`, `VLLM_API_KEY`, `OLLAMA_URL`, `TRITON_URL`, `TRITON_METRICS_URL`,
+`INFERENCE_ALLOW_PRIVATE_HTTP`, `LITELLM_URL`, `LITELLM_MASTER_KEY`,
+`LITELLM_ALLOW_PRIVATE_HTTP`, `PORTKEY_API_KEY`. Which vendor API versions were
+checked: [AI-OPS-STATUS.md](AI-OPS-STATUS.md). The five runbooks for agent
+systems are in the hub: `vigyl runbook search ai`.

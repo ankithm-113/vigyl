@@ -6,6 +6,7 @@
  *   /freeze ...    freeze.ts     the calendar, and an admin-approved override
  *   /canary ...    canary.ts     one step per tap; the final promote is destructive
  *   /deps ...      deps.ts       outdated list; an upgrade PR only if tests pass
+ *   /rollout ...   model-rollout.ts  model or prompt rollouts (part 3 feature 187); /llmapps
  *
  * Feature flags (87) are MCP servers; this file only records their changes
  * on an open incident's timeline. Release notes (86) are a CLI command.
@@ -18,6 +19,9 @@
 import type { ApprovalRequiredResult, CommandResult } from './daemon';
 import type { HealthSource } from './deploy-watch';
 import { CanaryRunner, parseCanaryCommand, type AskResult, type CanaryRun, type CanarySubject } from './canary';
+import { ModelRolloutConfigSchema, type ModelRolloutConfig } from './ai-ops-config';
+import type { LlmStats, LlmStatsFilter } from './llm-app-monitor';
+import { ModelRolloutRunner, parseRolloutCommand, type RolloutRun, type RolloutSubject } from './model-rollout';
 import type { DevWorkflowConfig } from './dev-workflow-config';
 import { checkOutdated, formatCheck, parseDepsCommand, planUpgrade, runUpgrade, type UpgradePlan } from './deps';
 import {
@@ -41,7 +45,8 @@ export type DevSubject =
   | { kind: 'tool'; call: McpToolCall }
   | { kind: 'freeze_override'; request: FreezeOverrideRequest }
   | { kind: 'deps_upgrade'; plan: UpgradePlan }
-  | CanarySubject;
+  | CanarySubject
+  | RolloutSubject;
 
 export type DevRisk = 'write' | 'destructive';
 
@@ -72,6 +77,10 @@ export interface DevWorkflowOptions {
   recordTimeline(text: string, by: string): string[];
   audit(input: DevAuditInput): void;
   env?: NodeJS.ProcessEnv;
+  /** Part 3 feature 187: rollout settings (defaults when absent). */
+  rolloutConfig?: () => ModelRolloutConfig;
+  /** Part 3 feature 184: the LLM app monitor, when llm_apps is on. */
+  llmApps?: { stats(filter: LlmStatsFilter): LlmStats; summary(): string };
   /** Tests: no timers (the canary watch and the daily check are called directly). */
   timers?: boolean;
   now?: () => number;
@@ -100,6 +109,7 @@ export class DevWorkflow {
   readonly approvals: ApprovalStore<DevSubject>;
   readonly overrides: FreezeOverrides;
   readonly canary: CanaryRunner;
+  readonly rollout: ModelRolloutRunner;
   private readonly canaryOwners = new Map<string, { owner?: ApprovalOwner; delegates: readonly ApprovalDelegate[] }>();
   private dailyTimer: NodeJS.Timeout | undefined;
   private starting: { owner?: ApprovalOwner; delegates: readonly ApprovalDelegate[] } | undefined;
@@ -119,6 +129,19 @@ export class DevWorkflow {
       ...(options.now === undefined ? {} : { now: options.now }),
       ...(options.timers === false ? { timers: false } : {}),
     });
+    const llmApps = options.llmApps;
+    this.rollout = new ModelRolloutRunner({
+      hub: { findTool: (name) => options.findTool(name), callTool: (call) => options.callTool(call) },
+      config: () => options.rolloutConfig?.() ?? ModelRolloutConfigSchema.parse({}),
+      triggers: options.triggers(),
+      ...(llmApps === undefined ? {} : { stats: (filter: LlmStatsFilter) => llmApps.stats(filter) }),
+      ask: (subject, command, description, isDestructive) => this.askRollout(subject, command, description, isDestructive),
+      propose: (title, body, ask) => options.propose(title, body, ask?.result as ApprovalRequiredResult | undefined),
+      freezeBlock: (target) => this.freezeBlock(target),
+      audit: (event, run, outcome, detail) => this.auditRollout(event, run, outcome, detail),
+      ...(options.now === undefined ? {} : { now: options.now }),
+      ...(options.timers === false ? { timers: false } : {}),
+    });
   }
 
   start(): void {
@@ -132,6 +155,7 @@ export class DevWorkflow {
     if (this.dailyTimer !== undefined) clearInterval(this.dailyTimer);
     this.dailyTimer = undefined;
     this.canary.stop();
+    this.rollout.stop();
   }
 
   get pendingCount(): number {
@@ -151,7 +175,7 @@ export class DevWorkflow {
   // Commands
   // -------------------------------------------------------------------------
 
-  /** A /previews, /freeze, /canary or /deps command; undefined for anything else. */
+  /** A /previews, /freeze, /canary, /deps, /rollout or /llmapps command; undefined for anything else. */
   async handle(message: string, request: DevRequest): Promise<CommandResult | undefined> {
     const previews = parsePreviewCommand(message);
     if (previews !== undefined) return this.previews(previews, request);
@@ -161,6 +185,8 @@ export class DevWorkflow {
     if (canary !== undefined) return this.canaryCommand(canary, request);
     const deps = parseDepsCommand(message);
     if (deps !== undefined) return this.deps(deps, request);
+    const rollout = parseRolloutCommand(message);
+    if (rollout !== undefined) return this.rolloutCommand(rollout, request);
     return undefined;
   }
 
@@ -299,6 +325,45 @@ export class DevWorkflow {
     }
   }
 
+  private askRollout(subject: RolloutSubject, command: string, description: string, isDestructive: boolean): AskResult {
+    let who = this.canaryOwners.get(subject.runId);
+    if (who === undefined && this.starting !== undefined) {
+      who = this.starting;
+      this.canaryOwners.set(subject.runId, who);
+    }
+    who = who ?? { delegates: [] };
+    const reasons = subject.kind === 'rollout_step'
+      ? [subject.final ? 'the final promote sends all of the model group to the new model: destructive, so approve it in the Vigyl app' : 'every rollout step needs a person: Vigyl never promotes on its own']
+      : ['a roll back changes live routing, so a person approves it'];
+    const result = this.ask(subject, { ...(who.owner === undefined ? {} : { owner: who.owner }), delegates: who.delegates }, command, description, isDestructive, reasons);
+    return { approvalId: result.approvalId, result };
+  }
+
+  private auditRollout(event: string, run: RolloutRun, outcome: DevAuditInput['outcome'], detail: Record<string, unknown> = {}): void {
+    this.options.audit({ type: 'dev_workflow', actor: typeof detail.by === 'string' ? detail.by : 'system', target: 'rollout ' + run.group, outcome, detail: { feature: 'model_rollout', step: event, run: run.id, mode: run.mode, deployment: run.deployment, ...detail } });
+  }
+
+  private async rolloutCommand(command: NonNullable<ReturnType<typeof parseRolloutCommand>>, request: DevRequest): Promise<CommandResult> {
+    if (command.action === 'usage') return { status: 'rejected', reason: command.message };
+    if (command.action === 'apps') return text('llmapps', 'LLM apps', this.options.llmApps?.summary() ?? 'llm_apps is off. Turn it on to watch the apps that call models (docs/LLM-APP-MONITORING.md).');
+    if (command.action === 'status') return text('rollout', 'Model rollout', this.rollout.status());
+    if (command.action === 'abort' || command.action === 'resume') {
+      const run = this.rollout.current;
+      if (run !== undefined && request.owner !== undefined && !this.canaryOwners.has(run.id)) this.canaryOwners.set(run.id, { owner: request.owner, delegates: request.delegates ?? [] });
+      const out = command.action === 'abort' ? this.rollout.abort() : this.rollout.resume();
+      return out.ok ? (out.ask.result as ApprovalRequiredResult) : { status: 'rejected', reason: out.message };
+    }
+    if (!this.options.isPerson(request.owner)) return { status: 'rejected', reason: 'A rollout must be started by a person.' };
+    this.starting = { ...(request.owner === undefined ? {} : { owner: request.owner }), delegates: request.delegates ?? [] };
+    try {
+      const started = await this.rollout.start(command.start);
+      if (!started.ok) return { status: 'rejected', reason: started.message };
+      return started.ask.result as ApprovalRequiredResult;
+    } finally {
+      this.starting = undefined;
+    }
+  }
+
   private async deps(command: NonNullable<ReturnType<typeof parseDepsCommand>>, request: DevRequest): Promise<CommandResult> {
     if (command.action === 'usage') return { status: 'rejected', reason: command.message };
     const context = this.upgradeContext(request);
@@ -385,6 +450,14 @@ export class DevWorkflow {
         const out = await this.canary.approveRollback(subject, by);
         return out.ok ? text('canary', 'Canary', out.message) : { status: 'rejected', reason: out.message };
       }
+      case 'rollout_step': {
+        const out = await this.rollout.approveStep(subject, by);
+        return out.ok ? text('rollout', 'Model rollout', out.message) : { status: 'rejected', reason: out.message };
+      }
+      case 'rollout_rollback': {
+        const out = await this.rollout.approveRollback(subject, by);
+        return out.ok ? text('rollout', 'Model rollout', out.message) : { status: 'rejected', reason: out.message };
+      }
     }
   }
 
@@ -420,6 +493,8 @@ export function describeSubject(subject: DevSubject): string {
     case 'deps_upgrade': return 'deps upgrade ' + subject.plan.name;
     case 'canary_step': return 'canary step ' + subject.percent + '%';
     case 'canary_rollback': return 'canary roll back';
+    case 'rollout_step': return 'rollout step ' + subject.percent + '%';
+    case 'rollout_rollback': return 'rollout roll back';
   }
 }
 
@@ -429,6 +504,8 @@ export function subjectRisk(subject: DevSubject, toolRisk: (call: { tool: string
     case 'tool': return toolRisk(subject.call);
     case 'canary_step': return subject.final ? 'destructive' : 'write';
     case 'canary_rollback': return 'write';
+    case 'rollout_step': return subject.final ? 'destructive' : 'write';
+    case 'rollout_rollback': return 'write';
     case 'freeze_override': return 'write';
     case 'deps_upgrade': return 'write';
   }

@@ -2,6 +2,22 @@
   "version": 1,
   "runbooks": [
     {
+      "name": "broken-mcp-server",
+      "title": "MCP server broken or missing tools",
+      "description": "A Vigyl MCP server stopped answering or lost its tools: binary, variables, token, then a restart.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "broken-mcp-server.md",
+      "sha256": "7a903c6703b5a5ad0172d5ebd703d69eeb3830af3107dc7bae2bc0b0b3b5f956",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "mcp",
+        "vigyl",
+        "ai"
+      ]
+    },
+    {
       "name": "disk-almost-full",
       "title": "Disk almost full",
       "description": "Find what filled the disk before deleting anything: logs, build output, Docker images.",
@@ -48,6 +64,23 @@
       ]
     },
     {
+      "name": "poisoned-knowledge-base",
+      "title": "Poisoned knowledge base",
+      "description": "Retrieved documents carry instructions or false facts: snapshot as evidence, then remove and rebuild.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "poisoned-knowledge-base.md",
+      "sha256": "4c1ba593f80e831f4f0e2d2d6539d0ef3c4b262653ba40d5754ea46274a4878c",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "rag",
+        "vector-db",
+        "security",
+        "ai"
+      ]
+    },
+    {
       "name": "postgres-pool-exhausted",
       "title": "Postgres connection pool exhausted",
       "description": "PostgreSQL refuses new connections: find who holds them before raising limits.",
@@ -60,6 +93,55 @@
       "tags": [
         "postgres",
         "database"
+      ]
+    },
+    {
+      "name": "prompt-regression",
+      "title": "Prompt or model regression",
+      "description": "Answers got worse after a new prompt or model: compare old and new, then roll back with one approval.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "prompt-regression.md",
+      "sha256": "26bc6661c44896dc3d337846c0da78b842b2acb9bd75a3511ef62f6b6e3b3b75",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "llm",
+        "rollout",
+        "ai"
+      ]
+    },
+    {
+      "name": "runaway-cost",
+      "title": "Runaway model spend",
+      "description": "Model spend jumped: find the key that spends, cap or slow it, revoke only a leaked one.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "runaway-cost.md",
+      "sha256": "602d89a6c1c24217859a00c5ec45bdb688740568d0a8ddd85e75503b6e987111",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "llm",
+        "cost",
+        "gateway",
+        "ai"
+      ]
+    },
+    {
+      "name": "stuck-agent-loop",
+      "title": "AI agent stuck in a loop",
+      "description": "An agent repeats the same call with no progress: slow its key, restart it, revoke only if it loops again.",
+      "author": "ankithm-113",
+      "version": "1.0.0",
+      "file": "stuck-agent-loop.md",
+      "sha256": "ce7267e43b6002449e3de6cdadf07150d60836dbb7a002b53c8474dbc54bcc5e",
+      "rating": null,
+      "reviewed": false,
+      "tags": [
+        "agent",
+        "llm",
+        "ai"
       ]
     }
   ]

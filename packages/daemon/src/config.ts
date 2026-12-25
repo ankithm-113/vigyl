@@ -18,6 +18,7 @@ import { DEFAULT_GEMINI_URL, DEFAULT_LMSTUDIO_URL, DEFAULT_OLLAMA_URL, isLoopbac
 import { LOG_LEVELS, logger, setLogLevel } from './logger';
 import { SecretsGateConfigSchema } from './secrets-gate';
 import { DevWorkflowConfigSchema } from './dev-workflow-config';
+import { LlmAppsConfigSchema, ModelRolloutConfigSchema } from './ai-ops-config';
 import {
   BrowserAgentConfigSchema,
   ComputerUseConfigSchema,
@@ -1774,6 +1775,10 @@ export const VigylConfigSchema = z
     /** Part 2, features 85-90: previews, deploy freezes, canary, dependency upgrades. Optional, read with defaults. */
     dev_workflow: DevWorkflowConfigSchema.optional(),
 
+    /** Part 3 features 184 and 187: the LLM app receiver (off) and model rollouts. Read with defaults. */
+    llm_apps: LlmAppsConfigSchema.optional(),
+    model_rollout: ModelRolloutConfigSchema.optional(),
+
     /** Part 3 (161-167): images, panels, the inbox, and the off-by-default computer-use and browser agents. Read with defaults. */
     images: ImagesConfigSchema.optional(),
     panels: PanelsConfigSchema.optional(),
@@ -2295,6 +2300,7 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   }
   applyModelEnv(merged);
   applyTelemetryEnv(merged);
+  applyLlmAppsEnv(merged);
 
   const logLevel = process.env['VIGYL_LOG_LEVEL'];
   if (logLevel !== undefined && logLevel !== '') daemonSection['log_level'] = logLevel;
@@ -2465,6 +2471,26 @@ function applyTelemetryEnv(merged: Record<string, unknown>): void {
   otlp['header_values'] = values;
   telemetry['otlp'] = otlp;
   merged['telemetry'] = telemetry;
+}
+
+/**
+ * Part 3 feature 184: llm_apps.key_env names the .env variable holding the
+ * receiver's key; its value is read here, never from the config file, and
+ * may not be another service's secret (apps on this machine send it).
+ */
+function applyLlmAppsEnv(merged: Record<string, unknown>): void {
+  if (!isRecord(merged['llm_apps'])) return;
+  const apps = { ...merged['llm_apps'] };
+  if ('key_value' in apps) {
+    throw new ConfigError('llm_apps.key_value must not be in ' + CONFIG_FILENAME + '. Put the key in .env and name its variable in llm_apps.key_env.');
+  }
+  const envName = typeof apps['key_env'] === 'string' ? apps['key_env'] : 'VIGYL_LLM_APPS_KEY';
+  if (FOREIGN_SECRET_ENVS.includes(envName)) {
+    throw new ConfigError('llm_apps.key_env must not be ' + envName + ': that variable holds the secret of another service.');
+  }
+  const value = isEnvName(envName) ? process.env[envName] : undefined;
+  apps['key_value'] = value !== undefined ? value.trim() : '';
+  merged['llm_apps'] = apps;
 }
 
 /** Non-fatal shape checks. Wrong-looking credentials are worth saying out loud. */
