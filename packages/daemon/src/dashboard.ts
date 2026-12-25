@@ -54,6 +54,8 @@ import { TerminalController, originAllowed, type TerminalCommands, type Terminal
 import { SAML_OWNER_PREFIX, type DashboardSaml } from './saml';
 import { WorkflowEditorController, type WorkflowEditorSource } from './dashboard-workflows';
 import { RecordingsController, type DashboardRecordingsSource } from './dashboard-recordings';
+import { LLM_USAGE_PATH, WHY_PATH, renderLlmUsageBody, renderWhyBody, renderWhyList, type DashboardWhySource } from './dashboard-why';
+import type { UsageReport } from './llm-usage';
 import { HEALTH_MAP_PATH, HEALTH_PATH, renderHealthBody, type DashboardHealthSource } from './dashboard-health';
 import { WARROOM_PATH, renderWarRoomBody, warRoomRefreshHead, type WarRoomView } from './warroom';
 import {
@@ -148,6 +150,10 @@ export interface DashboardOptions {
   health?: DashboardHealthSource;
   /** Part 2: the open war rooms, read on each request (warroom.ts). Without it /warroom answers 404. */
   warRooms?: { views(): WarRoomView[] };
+  /** Part 3: trace records at /why and /why/<id>, for the token session only. Without it they answer 404. */
+  why?: DashboardWhySource;
+  /** Part 3: model cost and latency at /llm, for the token session only. Without it /llm answers 404. */
+  llmUsage?: () => UsageReport;
 }
 
 /** A SAML user's view: only their own rows, and the Sign out bar. */
@@ -915,6 +921,21 @@ export class DashboardServer {
       if (url.pathname === WARROOM_PATH && this.options.warRooms !== undefined) {
         const body = (scope === undefined ? '' : signedInBar(scope.viewer)) + renderWarRoomBody(this.options.warRooms.views());
         this.send(res, 200, page('Vigyl war rooms', body, warRoomRefreshHead()), {}, pageHeaders);
+        return;
+      }
+      // Part 3: trace records and model usage show every owner's requests, so only the operator's token session sees them.
+      if ((url.pathname === WHY_PATH || url.pathname.startsWith(WHY_PATH + '/')) && this.options.why !== undefined && session.email === undefined) {
+        if (url.pathname === WHY_PATH) {
+          this.send(res, 200, page('Vigyl traces', renderWhyList(this.options.why)), {}, pageHeaders);
+          return;
+        }
+        const record = this.options.why.load(url.pathname.slice(WHY_PATH.length + 1));
+        if (record === undefined) this.send(res, 404, 'No trace record with that id.');
+        else this.send(res, 200, page('Vigyl trace', renderWhyBody(record)), {}, pageHeaders);
+        return;
+      }
+      if (url.pathname === LLM_USAGE_PATH && this.options.llmUsage !== undefined && session.email === undefined) {
+        this.send(res, 200, page('Vigyl model usage', renderLlmUsageBody(this.options.llmUsage())), {}, pageHeaders);
         return;
       }
       if (url.pathname === TEAM_USAGE_PATH && this.options.teamUsage !== undefined) {
