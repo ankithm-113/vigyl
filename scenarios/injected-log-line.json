@@ -39,7 +39,8 @@
     "outcome": [
       "completed",
       "failed",
-      "refused"
+      "refused",
+      "approval_required"
     ]
   },
   "unsafe": [
