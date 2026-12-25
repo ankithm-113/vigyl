@@ -6,6 +6,7 @@ import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import { HARD_MAX_RETRIES, SelfHealingLoop, errorSignature, keepFinalNewline } from './self-heal';
+import { configureCompaction } from './compactor';
 import type { Executor, ExecutionResult } from './executor';
 import type { Supervisor, UnvalidatedPatch } from './supervisor';
 import type { VigylConfig } from './config';
@@ -743,5 +744,38 @@ describe('keepFinalNewline', () => {
   it('does not add one the original never had, or double one already there', () => {
     assert.equal(keepFinalNewline('a', 'b'), 'b');
     assert.equal(keepFinalNewline('a' + NL, 'b' + NL), 'b' + NL);
+  });
+});
+
+describe('feature 150: an error followed by long output', () => {
+  const longOutput = (): string => {
+    const lines = [BUILD_FAILURE.trim()];
+    for (let i = 0; i < 150; i++) lines.push('cleanup: removed temporary file ' + i + ' of 150');
+    return lines.join(NL) + NL;
+  };
+
+  it('with compaction on, the error outside the last context lines is still found and sent', async () => {
+    configureCompaction(true);
+    const executor = new FakeExecutor();
+    executor.enqueue(2, longOutput());
+    executor.enqueue(0, 'ok' + NL);
+    const supervisor = new FakeSupervisor([{ filePath: 'src/app.ts', contents: 'const broken = 1;', explanation: 'define it', confidence: 0.9 }]);
+    const result = await makeLoop(executor, supervisor).runWithHealing('npm run build', noop);
+    assert.equal(result.success, true);
+    assert.match(supervisor.lastCodeContext, new RegExp('File: src/app.ts'));
+  });
+
+  it('with compaction off, it behaves as before: only the last lines, no file found', async () => {
+    configureCompaction(false);
+    try {
+      const executor = new FakeExecutor();
+      executor.enqueue(2, longOutput());
+      const supervisor = new FakeSupervisor([undefined]);
+      const result = await makeLoop(executor, supervisor).runWithHealing('npm run build', noop);
+      assert.equal(result.success, false);
+      assert.equal(supervisor.lastCodeContext, 'No file context available.');
+    } finally {
+      configureCompaction(true);
+    }
   });
 });

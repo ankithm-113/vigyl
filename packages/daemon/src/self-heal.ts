@@ -23,7 +23,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from './logger';
-import { Monitor, type ErrorContext, type ErrorType } from './monitor';
+import { Monitor, classifyError, type ErrorContext, type ErrorType } from './monitor';
 import { SecurityError, SecurityLayer } from './security';
 import type { Executor } from './executor';
 import { SupervisorError } from './supervisor';
@@ -283,9 +283,19 @@ export class SelfHealingLoop {
 
       // workspaceRoot: the location must be a file inside the workspace, so a
       // stack frame in a global tool or outside the sandbox is never the target.
-      const context = monitor.classify(result.exitCode, this.config.self_heal.context_lines, {
+      let context = monitor.classify(result.exitCode, this.config.self_heal.context_lines, {
         workspaceRoot: this.security.workspaceRoot,
       });
+      // Feature 150: the error scrolled out of the last context_lines lines
+      // (cleanup output after it, say). Classify the compacted whole output
+      // instead, which keeps every error line. Only when the window found
+      // nothing, so a classification that worked before is never changed.
+      const budget = this.config.self_heal.context_lines;
+      if (compactionEnabled() && context.type === 'unknown' && monitor.lines.length > budget) {
+        const compacted = compactLines(monitor.lines, { maxLines: budget, tailLines: Math.max(1, Math.floor(budget / 2)), workspaceRoot: this.security.workspaceRoot });
+        const second = classifyError(compacted.lines.filter((line) => !line.startsWith('[vigyl: ')), result.exitCode, { workspaceRoot: this.security.workspaceRoot });
+        if (second.type !== 'unknown') context = { ...second, rawLines: context.rawLines };
+      }
       lastContext = context;
       onProgress(
         `✗ Failed (exit ${result.exitCode}) — ${context.type}: ${truncate(context.message, 160)}`,
