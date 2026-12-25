@@ -90,9 +90,10 @@ jobs:
       - name: Build
         run: npx turbo run build --filter=@vigylx/daemon --filter=@vigylx/cli --filter=@vigylx/slm --filter=@vigylx/mcp-servers
 
-      # Run one package at a time and print each count: the node test runner
-      # can drop a file's output in CI and still report 0 failures, so the
-      # numbers are what to compare with a local run.
+      # Run one package at a time and print each count. The runner used to drop
+      # the end of a file's results and still report 0 failures; the test
+      # script now fails when that happens and prints a [test-check] line with
+      # the counts, which is what goes in the summary.
       - name: Test
         timeout-minutes: 15
         run: |
@@ -109,9 +110,10 @@ jobs:
             echo "## Tests on ${{ matrix.label }}"
             echo ""
             for pkg in daemon cli slm mcp-servers; do
-              COUNTS=$(grep -E '^(# |ℹ )(tests|pass|fail) [0-9]+' "test-$pkg.log" | sed -E 's/^(# |ℹ )//' | tr '\n' ' ')
-              echo "- @vigylx/$pkg: $COUNTS"
-              echo "@vigylx/$pkg: $COUNTS" >&2
+              COUNTS=$(grep -aF '[test-check]' "test-$pkg.log" | tail -n 1)
+              if [ -z "$COUNTS" ]; then COUNTS="[test-check] @vigylx/$pkg: no counts line (the test script did not finish)"; fi
+              echo "- $COUNTS"
+              echo "$COUNTS" >&2
             done
           } >> "$GITHUB_STEP_SUMMARY"
           exit $FAILED
@@ -308,9 +310,10 @@ jobs:
             Write-Host '::endgroup::'
             # The tail can scroll past a failure: print every failing test with the lines after it.
             Select-String -Path $log -Pattern '^ *not ok ' -Context 0,30 | ForEach-Object { Write-Host "::group::FAILED in @vigylx/${pkg}: $($_.Line.Trim())"; $_.Line; $_.Context.PostContext; Write-Host '::endgroup::' }
-            $counts = (Select-String -Path $log -Pattern '^(# |ℹ )(tests|pass|fail) [0-9]+' | ForEach-Object { $_.Line -replace '^(# |ℹ )', '' }) -join ' '
-            $summary += "- @vigylx/${pkg}: $counts"
-            Write-Host "@vigylx/${pkg}: $counts"
+            $counts = (Select-String -Path $log -SimpleMatch '[test-check]' | Select-Object -Last 1 | ForEach-Object { $_.Line })
+            if (-not $counts) { $counts = "[test-check] @vigylx/${pkg}: no counts line (the test script did not finish)" }
+            $summary += "- $counts"
+            Write-Host $counts
           }
           $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           exit $failed

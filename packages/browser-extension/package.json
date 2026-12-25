@@ -6,7 +6,7 @@
   "license": "AGPL-3.0-only",
   "author": "Ankith M",
   "scripts": {
-    "test": "node --test --test-force-exit test/payload.test.js test/manifest.test.js test/package.test.js",
+    "test": "node ../../scripts/run-node-tests.js test/payload.test.js test/manifest.test.js test/package.test.js",
     "package": "node scripts/package.js"
   },
   "engines": {

@@ -72,6 +72,13 @@ jobs:
         timeout-minutes: 12
         run: npx turbo run test --force --log-order=stream
 
+      # Each package's counts from the file its test run wrote, not from the
+      # log: the log could lose lines, and a run that lost results now fails
+      # (scripts/run-node-tests.js). Compare these with a local run.
+      - name: Test counts
+        if: always()
+        run: node scripts/test-counts.js
+
       - name: Check the tag matches the version
         if: startsWith(github.ref, 'refs/tags/')
         # A tag that disagrees with package.json publishes something nobody
