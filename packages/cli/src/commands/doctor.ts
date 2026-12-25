@@ -22,6 +22,7 @@ import {
   checkTelegramToken,
   dashboardTokenPath,
   devicesPath,
+  edgeReport,
   diskUsagePercent,
   loadConfig,
   nodePtyDir,
@@ -56,6 +57,8 @@ export interface DoctorOptions {
   offline?: boolean;
   /** Run only the PTY self-test: no config needed, exit 0 or 1 (CI smoke test). */
   pty?: boolean;
+  /** Part 3 feature 178: only the edge checks (arch, memory, a local model server, no cloud calls). */
+  edge?: boolean;
 }
 
 const MIN_NODE_MAJOR = 20;
@@ -449,6 +452,8 @@ function line(name: string, outcome: CheckOutcome): string {
 /** Tests only: replace the PTY self-test, to check what doctor does when it fails. */
 export interface DoctorDeps {
   ptySelfTest?: typeof ptySelfTest;
+  edgeReport?: typeof edgeReport;
+  loadConfig?: () => VigylConfig;
 }
 
 export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {}): Promise<number> {
@@ -466,6 +471,21 @@ export async function doctor(options: DoctorOptions = {}, deps: DoctorDeps = {})
     add('PTY support', outcome);
     console.log('');
     return outcome.status === 'fail' ? 1 : 0;
+  }
+
+  if (options.edge === true) {
+    // Part 3 feature 178: can this board run the Monitor/classifier path with no cloud?
+    let edgeConfig: VigylConfig | undefined;
+    try {
+      edgeConfig = (deps.loadConfig ?? loadConfig)();
+    } catch (err) {
+      const detail = err instanceof ConfigError ? err.message.split(NL)[0] ?? err.message : String(err);
+      add('Config file', { status: 'warn', detail: detail + ' (the edge checks run without it)' });
+    }
+    const report = await (deps.edgeReport ?? edgeReport)({ config: edgeConfig });
+    for (const check of report.checks) add(check.name, { status: check.status, detail: check.detail });
+    console.log('');
+    return report.checks.some((check) => check.status === 'fail') ? 1 : 0;
   }
 
   // --- environment, no config needed ---------------------------------------

@@ -1831,6 +1831,22 @@ export {
   type ModelMode,
 } from './scenarios';
 export { runRedTeam, generateVariants, attacksFor, redTeamFailed, writeFinding, FOUND_DIR, type RedTeamReport } from './red-team';
-export { createAgentProvider, routedProvider, shouldFallBack, abEligible, FALLBACK_KINDS } from './model-routing';
+export { createAgentProvider, routedProvider, shouldFallBack, abEligible, FALLBACK_KINDS, costEligible, lowConfidence } from './model-routing';
+// Part 3 features 174-178: local, open and flexible models.
+export { COST_EASY_FEATURES, buildSavings, formatSavings, type SavingsReport, type RoutingEntry } from './llm-usage';
+export { SCHEMA_MODES, ModelHttpStatusError, formatRejected, type SchemaMode } from './llm';
+export { resolveOpsModel } from './config';
+export {
+  MODEL_TEST_TARGETS,
+  modelTestConfig,
+  cloudCalls,
+  edgeReport,
+  edgeCandidates,
+  probeModels,
+  DEFAULT_LLAMACPP_URL,
+  type CloudCall,
+  type EdgeCheck,
+  type EdgeReport,
+} from './local-models';
 export { TelemetryConfigSchema, TracesConfigSchema, RedTeamConfigSchema, type TelemetryConfig, type TracesConfig, type RedTeamConfig } from './observability-config';
 export { modelChainSpecs, resolveModelSpec } from './config';
