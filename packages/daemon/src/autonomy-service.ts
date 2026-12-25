@@ -81,6 +81,20 @@ function commandStrings(value: unknown, depth = 0, out: string[] = []): string[]
   return out;
 }
 
+/**
+ * Words in ANY string argument that make the call destructive for autonomy: a SQL DROP in a
+ * query, a "delete" in a payload. Over-matching only ever means "ask".
+ */
+const DESTRUCTIVE_TEXT = new RegExp('(^|[^a-z_])(drop|truncate|delete|destroy|remove|wipe|purge|flush|flushall|flushdb|kill|terminate|rm|rmdir|shred|mkfs|format)([^a-z_]|$)', 'i');
+
+function allStrings(value: unknown, depth = 0, out: string[] = []): string[] {
+  if (out.length > 200) return out;
+  if (typeof value === 'string') out.push(value);
+  else if (depth <= 4 && Array.isArray(value)) for (const item of value) allStrings(item, depth + 1, out);
+  else if (depth <= 4 && typeof value === 'object' && value !== null) for (const item of Object.values(value as Record<string, unknown>)) allStrings(item, depth + 1, out);
+  return out;
+}
+
 export class AutonomyService {
   readonly store: AutonomyStore;
   readonly trust: EarnedTrust;
@@ -124,6 +138,10 @@ export class AutonomyService {
         action.destructive = true;
         action.actionType = 'destructive';
       }
+    }
+    if (allStrings(call.args ?? {}).some((text) => DESTRUCTIVE_TEXT.test(text))) {
+      action.destructive = true;
+      action.actionType = 'destructive';
     }
     const level = this.store.levelOf(action.service, action.actionType);
     const verdict = decideAutonomy({

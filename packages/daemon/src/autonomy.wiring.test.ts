@@ -202,6 +202,10 @@ describe('autonomy in tryTool', () => {
     // A destructive command in an argument makes even a plain write tool destructive.
     choose(s, 'svc_exec', { service: 'web', command: 'rm -rf build' });
     reasonsOf(await d.handleCommand('is the web ok', noop, { owner: 42 }));
+    // So does a destructive word in any argument: a SQL DROP in a query.
+    choose(s, 'svc_exec', { service: 'web', query: 'DROP TABLE users' });
+    const sql = reasonsOf(await d.handleCommand('is the web ok', noop, { owner: 42 }));
+    assert.ok(sql.some((reason) => reason.includes('destructive actions always ask a person')), sql.join(' | '));
     assert.equal(calls.length, 0);
   });
 
