@@ -292,6 +292,11 @@ export function pluginEntryFor(server: RegistryServer, pkg: RegistryPackage, npm
     command: 'node',
     bin: npm.bin,
     env: pkg.env.map((e) => e.name),
+    // Feature 103 needs a manifest. A registry entry gets the narrowest one:
+    // no tools, no network, no files, only the variables it declares. Nothing
+    // it offers runs until the operator approves real permissions
+    // (vigyl plugin approve), so this fails closed.
+    permissions: { tools: {}, env: pkg.env.map((e) => e.name), network: 'none', files: 'none' },
     homepage: homepageCandidates[0] ?? OFFICIAL_REGISTRY_URL + '/v0.1/servers/' + encodeURIComponent(server.name) + '/versions/latest',
   });
   if (!parsed.success) throw new Error('This entry cannot be installed as a plugin: ' + parsed.error.issues.map((i) => i.path.join('.') + ' ' + i.message).join('; '));
