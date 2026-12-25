@@ -715,6 +715,31 @@ Four optional blocks (part 2, features 91-96), all read with defaults:
 War rooms ([WAR-ROOM.md](WAR-ROOM.md)) and scorecards ([SCORECARDS.md](SCORECARDS.md))
 need no configuration.
 
+## Safe execution: sandbox, guard and limits
+
+Three optional blocks (part 3, features 155, 159, 160); without them the
+sandbox is off, every topic is allowed, and the default limits apply.
+
+```json
+{
+  "self_heal": {
+    "sandbox": { "mode": "docker", "image": "node:22-bookworm-slim", "cpus": 1, "memory_mb": 1024, "pids": 256, "timeout_seconds": 300, "exclude": [".git"] }
+  },
+  "guard": { "topics": [] },
+  "limits": { "retries": 3, "model_calls": 20, "tokens": 200000, "minutes": 15, "usd": 1, "per_kind": {} }
+}
+```
+
+| Block | Default | See |
+|---|---|---|
+| `self_heal.sandbox` | `mode: off`: patches are written directly, as before | [SANDBOX.md](SANDBOX.md), [CLONE-TEST.md](CLONE-TEST.md) |
+| `guard` | no topic list; the secret and blocklist checks are always on | [GUARDRAILS.md](GUARDRAILS.md) |
+| `limits` | 3 retries, 20 model calls, 200k tokens, 15 minutes, USD 1 per task | [LIMITS.md](LIMITS.md) |
+
+A catalog service may carry a `test` block for clone-and-test
+([CLONE-TEST.md](CLONE-TEST.md)). Durable runs ([DURABLE-RUNS.md](DURABLE-RUNS.md))
+and undo ([UNDO.md](UNDO.md)) need no configuration.
+
 ## Environment variables
 
 | Variable | Overrides |
