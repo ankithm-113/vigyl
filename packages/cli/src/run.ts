@@ -44,6 +44,7 @@ import {
   loadConfig,
   logger,
   LlmUsageLedger,
+  meterUsage,
   redactSecrets,
   selfHealNotice,
   setupDashboardSaml,
@@ -214,6 +215,9 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       // Part 3: /why and /why/<id> (trace records) and /llm (model cost and latency), token session only.
       why: daemon.traces,
       llmUsage: () => new LlmUsageLedger({ stateDir: path.join(workspaceRoot, '.vigyl'), prices: config.llm?.budget?.prices }).report(configuredModels(config)),
+      // Part 3 features 179-180: /purchases (budget and receipts) and /usage (metered usage), read-only.
+      purchases: () => daemon.purchasesView(),
+      usage: () => meterUsage({ stateDir: path.join(workspaceRoot, '.vigyl'), workspaceRoot }),
       // Month 16: the workflow editor at /workflows (validated JSON; dry run only).
       ...(config.workflows?.enabled === false ? {} : { workflows: daemon.workflowEditor() }),
       // Month 16: /recordings and the player, and the terminal's own session
