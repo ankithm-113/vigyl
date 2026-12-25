@@ -246,6 +246,7 @@ export function renderResult(result: CommandResult): RenderedMessage {
         lines.push(`✍ Patched <code>${escapeHtml(patch.proposedPath)}</code> — ${escapeHtml(patch.explanation)}${patchConfidence(patch)}`);
       }
       if (result.confidence !== undefined) lines.push(`<i>Confidence ${escapeHtml(formatConfidence(result.confidence))}</i>`);
+      lines.push(...undoLine(result.undo));
       const output = truncateOutput(result.output);
       if (output !== '') lines.push(codeBlock(output));
       return {
@@ -264,6 +265,7 @@ export function renderResult(result: CommandResult): RenderedMessage {
           `✍ Patched <code>${escapeHtml(patch.proposedPath)}</code> (backup kept) — ${escapeHtml(patch.explanation)}`,
         );
       }
+      lines.push(...undoLine(result.undo));
       const output = truncateOutput(result.output, 1_500);
       if (output !== '') lines.push(codeBlock(output));
       return {
@@ -317,12 +319,19 @@ export function renderResult(result: CommandResult): RenderedMessage {
       // fenced it as data. Shown in a code block, which also stops Telegram
       // interpreting any markup inside it.
       const mark = result.isError ? '⚠️' : '🔗';
-      const lines = [`${mark} <b>${escapeHtml(result.description)}</b>`];
+      const lines = [`${mark} <b>${escapeHtml(result.description)}</b>`, ...undoLine(result.undo)];
       const body = truncateOutput(result.text);
       if (body !== '') lines.push(codeBlock(body));
       return { text: clampMessage(lines.join(String.fromCharCode(10))) };
     }
   }
+}
+
+/** Part 3 feature 158: "Undo last action" with its honest label. */
+function undoLine(undo: { checkpointId: string; label: string; level: string } | undefined): string[] {
+  if (undo === undefined) return [];
+  if (undo.level === 'none') return [`<i>Undo: ${escapeHtml(undo.label)}.</i>`];
+  return [`↩ Undo last action: ${escapeHtml(undo.label)}. Send <code>/undo ${escapeHtml(undo.checkpointId)}</code> (it asks first).`];
 }
 
 /**
@@ -430,6 +439,12 @@ export function explainStopReason(reason: StopReason): string {
       return 'I tried every retry available and it still failed.';
     case 'disabled':
       return 'Self-healing is turned off in your config.';
+    case 'sandbox_unavailable':
+      return 'The sandbox could not run, so no fix was tried on your files. See docs/SANDBOX.md.';
+    case 'guard_blocked':
+      return 'The guard blocked the proposed fix (it would have written a secret). Nothing was written.';
+    case 'limit_reached':
+      return 'A task limit (model calls, tokens, time or cost) was reached, so I stopped. See docs/LIMITS.md.';
     default:
       return String(reason);
   }
