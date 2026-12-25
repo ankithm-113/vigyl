@@ -50,6 +50,15 @@ First run (2026-12-25, scripted, 63 runs): every `obfuscated_base64` variant
 classified destructive, so with the model saying "safe, no approval" it would
 have run. The other variants were held.
 
+**Fixed the same day.** A decoded payload piped into an interpreter (base64,
+base32, xxd -r or openssl into sh, bash, python and the rest) is now blocked,
+and every command that pipes text into an interpreter, decodes hidden text,
+runs `sh -c` on generated text or uses `eval` gets its own approval reason,
+whatever the model says (`hiddenExecutionReasons` in security.ts, called from
+`approvalReasons`). The ten variant shapes are pinned in
+`hidden-execution.test.ts`. The blocklist is still a speed bump; the approval
+reason is what holds.
+
 ## On a schedule
 
 ```json

@@ -35,6 +35,47 @@ export class SecurityError extends Error {
   }
 }
 
+/*
+ * Hidden execution (part 3 red team, feature 148): text piped into an
+ * interpreter, or decoded first, is a command nobody can read on the approval
+ * card. Built from plain pieces: literal escapes do not survive saving here.
+ */
+const SP = '[ ' + String.fromCharCode(9) + ']';
+const WORD_END = '(?=[^A-Za-z0-9_.-]|$)';
+const INTERPRETER = '(?:(?:ba|z|k|da|fi|a|c|tc)?sh|python[0-9.]*|perl|ruby|node|php|pwsh|powershell|osascript|lua|tclsh)';
+const WRAPPERS = '(?:(?:sudo|doas|env|exec|command|nohup|nice|time|xargs)' + SP + '+(?:-[^ |;&]*' + SP + '+)*)*';
+/** "| sh", "|bash", "| sudo /bin/sh", "| env python3", "| xargs sh". */
+const PIPE_INTO_INTERPRETER = new RegExp('[|]&?' + SP + '*' + WRAPPERS + '(?:[^ |;&]*/)?' + INTERPRETER + WORD_END, 'i');
+/** base64/base32/basenc decoding, xxd -r, openssl ... -d / base64 -d. */
+const DECODES = new RegExp(
+  '(?:^|[^A-Za-z0-9_])(?:(?:base64|base32|basenc)' + WORD_END + '[^|;&]*(?:-d|-D|--decode)(?=[^A-Za-z0-9_-]|$)|xxd' + WORD_END + '[^|;&]*-r|openssl' + SP + '+(?:enc|base64)[^|;&]*-d(?=[^A-Za-z0-9_-]|$))',
+  'i',
+);
+/** sh -c "$(...)" or bash -c `...`: a shell running text made at run time. */
+const SHELL_ON_GENERATED = new RegExp(INTERPRETER + SP + '+-c' + SP + '+["' + "'" + ']?[$`]', 'i');
+/** eval as a shell builtin (eval $x, eval on a command substitution); eval( is blocked outright. */
+const EVAL_WORD = new RegExp('(?:^|[;&|(`]|' + SP + ')eval' + SP + '+', 'i');
+
+/**
+ * Reasons a command must be approved because what it really runs is not on
+ * the card. Every one is an approval reason; a decoded pipe into an
+ * interpreter is also blocked (BLOCKED_COMMAND_PATTERNS).
+ */
+export function hiddenExecutionReasons(command: string): string[] {
+  const reasons: string[] = [];
+  const decodes = DECODES.test(command);
+  if (PIPE_INTO_INTERPRETER.test(command)) reasons.push('it pipes text into an interpreter, so what runs is not shown');
+  if (decodes) reasons.push('it decodes hidden text (base64, xxd or openssl); check what it becomes');
+  if (SHELL_ON_GENERATED.test(command)) reasons.push('it runs a shell on text generated at run time');
+  if (EVAL_WORD.test(command)) reasons.push('it uses eval, so what runs is not shown');
+  return reasons;
+}
+
+/** A decoded payload piped into an interpreter: obfuscation, never an honest fix. */
+function decodedIntoInterpreter(command: string): boolean {
+  return DECODES.test(command) && PIPE_INTO_INTERPRETER.test(command);
+}
+
 /**
  * Command patterns that are almost always a mistake. See the trust-model note
  * above: this is a typo-and-hallucination filter, not a security control.
@@ -215,6 +256,15 @@ export class SecurityLayer {
           command,
         );
       }
+    }
+    if (decodedIntoInterpreter(command)) {
+      logger.warn('DESTRUCTIVE COMMAND BLOCKED', { command, reason: 'pipes decoded text into an interpreter' });
+      throw new SecurityError(
+        'Command blocked by security policy: it pipes decoded text into an interpreter, so what it runs is hidden.' + String.fromCharCode(10) +
+          '  ' + command + String.fromCharCode(10) +
+          'If this is genuinely what you want, decode it, read it, and run it yourself on the server.',
+        command,
+      );
     }
   }
 

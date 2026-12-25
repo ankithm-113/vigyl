@@ -22,7 +22,7 @@
  */
 import { randomUUID } from 'crypto';
 import { logger } from './logger';
-import type { SecurityLayer } from './security';
+import { hiddenExecutionReasons, type SecurityLayer } from './security';
 import type { ParsedCommand } from './supervisor';
 
 /**
@@ -190,6 +190,10 @@ export function approvalReasons(
       reasons.push(`it matches the "${trigger}" approval rule`);
     }
   }
+
+  // Part 3 red team: a model talked into hiding a command (base64 into sh)
+  // still cannot run it unseen. Independent of the model's own flags.
+  reasons.push(...hiddenExecutionReasons(parsed.command));
 
   return reasons;
 }
