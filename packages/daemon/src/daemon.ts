@@ -227,7 +227,7 @@ import type { InboxApprovalInput, InboxSources, InboxSummaryInput } from './inbo
 import type { PendingApproval as InboxPending } from './hitl';
 import { safeModeRules, withSafeMode, type SafeModeRules } from './safe-mode';
 
-export const DAEMON_VERSION = '1.9.0';
+export const DAEMON_VERSION = '2.0.0';
 
 /** Part 3 feature 186: tools refused while an incident is open, unless the call carries incident_override. */
 export const INCIDENT_GUARDED_TOOLS: ReadonlySet<string> = new Set(['inference_restart']);

@@ -398,7 +398,7 @@ export async function remoteClientFactory(config: McpServerConfig, context: Remo
   });
   watchProtocolVersion(transport, 'streamable-http', context.onProtocol);
 
-  const client = new Client({ name: 'vigyl-daemon', version: '1.9.0' }, { capabilities: {} });
+  const client = new Client({ name: 'vigyl-daemon', version: '2.0.0' }, { capabilities: {} });
   try {
     await client.connect(transport);
   } catch (error) {
