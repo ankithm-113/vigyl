@@ -1,5 +1,5 @@
 export type Block = string | { code: string[] } | { rows: [string, string][] }
-  | { note: string } | { href: string; label: string };
+  | { note: string } | { href: string; label: string } | { links: { href: string; label: string }[] };
 
 export function section(id: string, title: string, ...blocks: Block[]) {
   return { id, title, blocks };
@@ -18,3 +18,4 @@ export function mcpExample(name: string, ...keys: string[]) {
 }
 
 export const link = (label: string, href: string) => ({ label, href });
+export const links = (items: { href: string; label: string }[]) => ({ links: items });

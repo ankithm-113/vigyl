@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 import { groups, pages, searchIndex, type Doc } from '@/lib/docs';
 import type { Block } from '@/lib/docs/format';
+import { ExternalLink } from './ExternalLink';
 import { Contents, Sidebar, Snippet } from './ManualControls';
 
 function Paragraph({ block }: { block: Block }) {
@@ -11,6 +12,11 @@ function Paragraph({ block }: { block: Block }) {
     <dl>{block.rows.map(([name, value]) => (
       <Fragment key={name}><dt>{name}</dt><dd>{value}</dd></Fragment>
     ))}</dl>
+  );
+  if ('links' in block) return (
+    <ul className="doc-links">{block.links.map(({ href, label }) => (
+      <li key={href}><ExternalLink href={href}>{label}</ExternalLink></li>
+    ))}</ul>
   );
   return <a className="doc-link" href={block.href}>{block.label} →</a>;
 }
