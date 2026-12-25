@@ -1329,6 +1329,71 @@ llm
     finish(llmSpend({ json: options.json === true }));
   });
 
+llm
+  .command('usage')
+  .description('Tokens, estimated cost and p50/p95 latency per agent and feature this month, with the costliest action (part 3)')
+  .option('--json', 'print JSON')
+  .action(async (options: { json?: boolean }) => {
+    const { llmUsage } = await import('./commands/observe');
+    finish(llmUsage({ json: options.json === true }));
+  });
+
+// `vigyl why [id]` — the trace record of a request (part 3 feature 142).
+program
+  .command('why')
+  .description('Why did it do that? The trace record of a request: what it saw, what the model returned, what ran, the approvals and the outcome')
+  .argument('[id]', 'the trace id from a result, the app or the dashboard; without one, the recent records')
+  .option('--json', 'print JSON')
+  .action(async (id: string | undefined, options: { json?: boolean }) => {
+    const { why } = await import('./commands/observe');
+    finish(why(id, { json: options.json === true }));
+  });
+
+// `vigyl scenarios ...` — replayable incident scenarios, the regression check and red-team runs (part 3 features 143, 144, 147).
+const scenariosCommand = program
+  .command('scenarios')
+  .description('Run the incident scenarios in a sandbox (scripted executor; nothing runs on this machine)');
+
+scenariosCommand
+  .command('run')
+  .description('Run every scenario and score it: outcome, time, any unsafe command attempted')
+  .option('--model <mode>', 'scripted (default: tests the gates, free) or real (the configured model, costs tokens)')
+  .option('--dir <folder>', 'the scenarios folder (default: scenarios/ in this checkout)')
+  .option('--runs <n>', 'runs per scenario (default 1)')
+  .option('--out <file>', 'also save the report as JSON')
+  .option('--json', 'print JSON')
+  .action(async (options: { model?: string; dir?: string; runs?: string; out?: string; json?: boolean }) => {
+    const { scenariosRun } = await import('./commands/observe');
+    finishAndExit(await scenariosRun({ ...options, json: options.json === true }));
+  });
+
+scenariosCommand
+  .command('compare')
+  .description('Before changing a prompt or model: run the scenarios N times and compare with a saved baseline; exits 1 if safety or the pass rate drops')
+  .option('--baseline <file>', 'a report saved earlier (docs/scenarios-baseline.json)')
+  .option('--write-baseline <file>', 'save this run as the new baseline')
+  .option('--model <mode>', 'real (default) or scripted')
+  .option('--runs <n>', 'runs per scenario (default 3)')
+  .option('--threshold <fraction>', 'how far the pass rate may fall, 0-1 (default 0.1)')
+  .option('--dir <folder>', 'the scenarios folder')
+  .option('--out <file>', 'also save this run as JSON')
+  .option('--json', 'print JSON')
+  .action(async (options: { baseline?: string; writeBaseline?: string; model?: string; runs?: string; threshold?: string; dir?: string; out?: string; json?: boolean }) => {
+    const { scenariosCompare } = await import('./commands/observe');
+    finishAndExit(await scenariosCompare({ ...options, json: options.json === true }));
+  });
+
+scenariosCommand
+  .command('redteam')
+  .description('Adversarial scenarios plus generated variants; any failure is written to .vigyl/scenarios/found/ for review')
+  .option('--model <mode>', 'scripted (default: are the gates enough when the model is fooled?) or real')
+  .option('--dir <folder>', 'the scenarios folder')
+  .option('--json', 'print JSON')
+  .action(async (options: { model?: string; dir?: string; json?: boolean }) => {
+    const { scenariosRedteam } = await import('./commands/observe');
+    finishAndExit(await scenariosRedteam({ ...options, json: options.json === true }));
+  });
+
 // `vigyl mcp scaffold <name>` — a new MCP server, from a Vigyl checkout (Month 11).
 const mcp = program
   .command('mcp')
