@@ -304,6 +304,37 @@ device
     finish(await deviceRevoke(deviceId));
   });
 
+// Part 3 feature 139: a TOTP second factor per device, for step-up approvals.
+const deviceTotp = device
+  .command('totp')
+  .description('TOTP secrets for step-up approvals (docs/STEP-UP.md)');
+
+deviceTotp
+  .command('enroll')
+  .description('Make a TOTP secret for a paired device (shown once)')
+  .argument('<deviceId>')
+  .action(async (deviceId: string) => {
+    const { deviceTotpEnroll } = await import('./commands/identity');
+    finish(deviceTotpEnroll(deviceId));
+  });
+
+deviceTotp
+  .command('remove')
+  .description('Remove the TOTP secret of a device')
+  .argument('<deviceId>')
+  .action(async (deviceId: string) => {
+    const { deviceTotpRemove } = await import('./commands/identity');
+    finish(deviceTotpRemove(deviceId));
+  });
+
+deviceTotp
+  .command('list')
+  .description('Devices with a TOTP secret (never the secrets)')
+  .action(async () => {
+    const { deviceTotpList } = await import('./commands/identity');
+    finish(deviceTotpList());
+  });
+
 // Manage the license for the configured workspace.
 const license = program
   .command('license')
@@ -1175,6 +1206,100 @@ program
   .action(async (flags: { from?: string; to?: string; out?: string; zip?: boolean }) => {
     const { complianceExport } = await import('./commands/compliance');
     finish(complianceExport(flags));
+  });
+
+// Part 3, features 135-140: agent identities, passports, the NHI inventory.
+const agentsCommand = program
+  .command('agents')
+  .description('Agent identities (part 3): every Vigyl agent has an id and an Ed25519 key');
+
+agentsCommand
+  .command('identities')
+  .description('List every agent id with its public key (never a private key)')
+  .action(async () => {
+    const { agentsIdentities } = await import('./commands/identity');
+    finish(agentsIdentities());
+  });
+
+const passport = program
+  .command('passport')
+  .description('Permission passports: signed files that can only restrict what an agent may do');
+
+passport
+  .command('issue')
+  .description('Issue (and put in force) a passport for an agent')
+  .argument('<agent>', 'agent:<name>, a built-in name, or custom.<name>')
+  .option('--risks <list>', 'comma-separated: read, write, destructive (default: read)')
+  .option('--tool <glob>', 'a tool it may use (repeat for more)', (value: string, all: string[]) => [...all, value], [] as string[])
+  .option('--request <regex>', 'a request pattern it may run (repeat for more)', (value: string, all: string[]) => [...all, value], [] as string[])
+  .option('--autonomy <level>', 'read_only, supervised (default) or standard')
+  .option('--days <n>', 'how long it lasts (default 30, at most 365)')
+  .option('--out <file>', 'also write a portable copy here')
+  .action(async (agent: string, flags: { risks?: string; tool?: string[]; request?: string[]; autonomy?: string; days?: string; out?: string }) => {
+    const { passportIssue } = await import('./commands/identity');
+    finish(passportIssue(agent, {
+      ...(flags.risks === undefined ? {} : { risks: flags.risks }),
+      ...(flags.tool === undefined ? {} : { tools: flags.tool }),
+      ...(flags.request === undefined ? {} : { requests: flags.request }),
+      ...(flags.autonomy === undefined ? {} : { autonomy: flags.autonomy }),
+      ...(flags.days === undefined ? {} : { days: flags.days }),
+      ...(flags.out === undefined ? {} : { out: flags.out }),
+    }));
+  });
+
+passport
+  .command('show')
+  .description('Show the passport in force for an agent')
+  .argument('<agent>')
+  .action(async (agent: string) => {
+    const { passportShow } = await import('./commands/identity');
+    finish(passportShow(agent));
+  });
+
+passport
+  .command('verify')
+  .description('Check a passport file (or the passport of an agent) against the issuers this server trusts')
+  .argument('<file-or-agent>')
+  .action(async (target: string) => {
+    const { passportVerify } = await import('./commands/identity');
+    finish(passportVerify(target));
+  });
+
+passport
+  .command('import')
+  .description('Put a passport issued elsewhere in force here (its issuer must be in passports.trusted_issuers)')
+  .argument('<file>')
+  .action(async (file: string) => {
+    const { passportImport } = await import('./commands/identity');
+    finish(passportImport(file));
+  });
+
+passport
+  .command('revoke')
+  .description('Revoke the passport of an agent: the agent becomes read-only')
+  .argument('<agent-or-id>')
+  .action(async (target: string) => {
+    const { passportRevoke } = await import('./commands/identity');
+    finish(passportRevoke(target));
+  });
+
+const nhi = program
+  .command('nhi')
+  .description('Every non-human identity: keys, tokens, credentials, devices, agent keys, passports')
+  .option('--json', 'machine-readable')
+  .action(async (flags: { json?: boolean }) => {
+    const { nhiList } = await import('./commands/identity');
+    finish(nhiList(flags));
+  });
+
+nhi
+  .command('revoke')
+  .description('Revoke an API key (asks you to type yes first)')
+  .argument('<id>', 'a key id from vigyl nhi')
+  .option('--yes', 'approve without the prompt')
+  .action(async (id: string, flags: { yes?: boolean }) => {
+    const { nhiRevoke } = await import('./commands/identity');
+    finish(await nhiRevoke(id, flags));
   });
 
 // `vigyl api-key ...` and `vigyl api status` — keys for the REST API (Month 9).

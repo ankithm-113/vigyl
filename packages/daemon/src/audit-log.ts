@@ -33,6 +33,7 @@ import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { logger, redactSecrets } from './logger';
+import { inferAuditAgent, isAgentId } from './agent-identity';
 
 export const AUDIT_EVENT_TYPES = [
   'command_run',
@@ -95,6 +96,9 @@ export const AUDIT_EVENT_TYPES = [
   'delegation',
   'handoff',
   'skill_import',
+  // Part 3, features 135-140: tokens minted, passports issued or revoked, step-up
+  // checks, TOTP enrolment and NHI revocations; detail.step says which.
+  'agent_identity',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];
@@ -111,6 +115,13 @@ export interface AuditInput {
   target?: string;
   outcome: AuditOutcome;
   detail?: Record<string, unknown>;
+  /**
+   * Part 3 feature 135: the agent that caused it (agent:<name>), beside the
+   * human actor. When omitted the log infers it from the type
+   * (agent-identity.ts inferAuditAgent); a value that is not an agent id is
+   * dropped, never written.
+   */
+  agent?: string;
 }
 
 export interface AuditEntry {
@@ -118,6 +129,8 @@ export interface AuditEntry {
   at: string;
   type: AuditEventType;
   actor: string;
+  /** Present only on entries an agent caused (part 3); older entries have none. */
+  agent?: string;
   target: string;
   outcome: AuditOutcome;
   detail: Record<string, unknown>;
@@ -192,9 +205,11 @@ export function canonicalJson(value: unknown): string {
 
 /** sha256 over the canonical JSON of everything except `hash` itself. */
 export function entryHash(entry: Omit<AuditEntry, 'hash'>): string {
-  const { seq, at, type, actor, target, outcome, detail, prev } = entry;
+  const { seq, at, type, actor, agent, target, outcome, detail, prev } = entry;
+  // canonicalJson leaves out undefined keys, so an entry without an agent
+  // hashes exactly as it did before agents existed: old logs still verify.
   return createHash('sha256')
-    .update(canonicalJson({ seq, at, type, actor, target, outcome, detail, prev }))
+    .update(canonicalJson({ seq, at, type, actor, agent, target, outcome, detail, prev }))
     .digest('hex');
 }
 
@@ -269,6 +284,7 @@ const EntrySchema = z.strictObject({
   at: z.string().min(1),
   type: z.enum(AUDIT_EVENT_TYPES),
   actor: z.string(),
+  agent: z.string().refine((value) => isAgentId(value)).optional(),
   target: z.string(),
   outcome: z.enum(AUDIT_OUTCOMES),
   detail: z.record(z.string(), z.unknown()),
@@ -310,6 +326,8 @@ export interface AuditVerifyResult {
 
 export interface AuditFilter {
   type?: AuditEventType;
+  /** Part 3: entries caused by this agent (agent:<name>). */
+  agent?: string;
   actor?: string;
   /** Inclusive, epoch ms. */
   since?: number;
@@ -363,11 +381,13 @@ export class AuditLog {
       let file = auditFileName(at);
       if (head.lastFile !== '' && head.lastFile > file) file = head.lastFile;
       const scrub = makeScrubber([...registeredSecrets, ...this.licenceSecrets()]);
+      const agent = input.agent !== undefined ? (isAgentId(input.agent) ? input.agent : undefined) : inferAuditAgent(input.type, input.detail);
       const body: Omit<AuditEntry, 'hash'> = {
         seq: head.lastSeq + 1,
         at: at.toISOString(),
         type: input.type,
         actor: capChars(stripControl(scrub(input.actor === '' ? 'system' : input.actor)), MAX_ACTOR_CHARS),
+        ...(agent === undefined ? {} : { agent }),
         target: capChars(stripControl(scrub(input.target ?? '')), MAX_TARGET_CHARS),
         outcome: input.outcome,
         detail: prepareDetail(input.detail, scrub),
@@ -409,6 +429,7 @@ export class AuditLog {
     return this.entries().filter((entry) => {
       if (filter.type !== undefined && entry.type !== filter.type) return false;
       if (filter.actor !== undefined && entry.actor !== filter.actor) return false;
+      if (filter.agent !== undefined && entry.agent !== filter.agent) return false;
       const at = Date.parse(entry.at);
       if (filter.since !== undefined && !(at >= filter.since)) return false;
       if (filter.until !== undefined && !(at <= filter.until)) return false;
@@ -697,7 +718,8 @@ export function csvCell(value: unknown): string {
   return text;
 }
 
-export const CSV_COLUMNS = ['seq', 'at', 'type', 'actor', 'target', 'outcome', 'detail', 'prev', 'hash'] as const;
+/** agent (part 3) is last, so a reader of the older nine columns still lines up. */
+export const CSV_COLUMNS = ['seq', 'at', 'type', 'actor', 'target', 'outcome', 'detail', 'prev', 'hash', 'agent'] as const;
 
 export function toCsv(entries: readonly AuditEntry[]): string {
   const rows = [CSV_COLUMNS.join(',')];
@@ -891,6 +913,7 @@ export function auditApproval(
   target: string,
   outcome: AuditOutcome,
   detail: Record<string, unknown> = {},
+  agent?: string,
 ): void {
-  audit(stateDir, { type, actor: owner === undefined ? 'system' : String(owner), target, outcome, detail });
+  audit(stateDir, { type, actor: owner === undefined ? 'system' : String(owner), target, outcome, detail, ...(agent === undefined ? {} : { agent }) });
 }

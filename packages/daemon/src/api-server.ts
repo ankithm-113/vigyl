@@ -9,6 +9,11 @@
  *   GET  /v1/commands        this key's recent ones     commands:run or commands:read
  *   GET  /v1/status          version, uptime, plan      status:read
  *   GET  /v1/metrics         the Datadog snapshot       metrics:read
+ *   POST /v1/tokens          a short-lived token        any key (part 3, feature 136)
+ *
+ * A token from /v1/tokens (agent-tokens.ts) is accepted wherever a key is:
+ * at most 15 minutes, scopes a subset of its key's, refused once the key is
+ * revoked. A token cannot mint another one.
  *
  * Command output appears in a response only for a key with commands:read.
  *
@@ -42,6 +47,7 @@ import {
   type ApiScope,
   type AuthenticatedKey,
 } from './api-keys';
+import type { MintRequest, MintResult } from './agent-tokens';
 import type { ApprovalRequiredResult, CommandResult } from './daemon';
 import { A2A_RPC_PATH, A2A_VERSION_HEADER, WELL_KNOWN_AGENT_CARD_PATH, type AgentCard } from './a2a';
 import { A2aRpc, type A2aJobSnapshot } from './a2a-server';
@@ -103,6 +109,12 @@ export interface ApiServerOptions {
   requestApproval?: (result: ApprovalRequiredResult, requestedBy: string) => Promise<ApprovalOutcome> | undefined;
   host?: string;
   port?: number;
+  /**
+   * Part 3 feature 136: mints short-lived tokens (ApiCredentials). Without
+   * it POST /v1/tokens is 404. When `keys` is an ApiCredentials, pass the same
+   * object here.
+   */
+  tokens?: { mint(parent: AuthenticatedKey, request: MintRequest): MintResult };
   /** Accepted requests per key per minute. */
   requestsPerMinute?: number;
   /** Answer 202 when the command has not finished by then. */
@@ -274,7 +286,8 @@ type Route =
   | { kind: 'status' }
   | { kind: 'metrics' }
   | { kind: 'a2a-card' }
-  | { kind: 'a2a' };
+  | { kind: 'a2a' }
+  | { kind: 'tokens' };
 
 function route(pathname: string, a2a: boolean): Route | undefined {
   if (a2a && pathname === WELL_KNOWN_AGENT_CARD_PATH) return { kind: 'a2a-card' };
@@ -283,6 +296,7 @@ function route(pathname: string, a2a: boolean): Route | undefined {
   if (pathname === '/v1/commands/explain') return { kind: 'explain' };
   if (pathname === '/v1/status') return { kind: 'status' };
   if (pathname === '/v1/metrics') return { kind: 'metrics' };
+  if (pathname === '/v1/tokens') return { kind: 'tokens' };
   const match = COMMAND_ID_PATTERN.exec(pathname);
   if (match !== null && match[1] !== undefined) return { kind: 'command', id: match[1] };
   return undefined;
@@ -291,6 +305,7 @@ function route(pathname: string, a2a: boolean): Route | undefined {
 function allowedMethods(found: Route): string[] {
   if (found.kind === 'explain') return ['POST'];
   if (found.kind === 'a2a') return ['POST'];
+  if (found.kind === 'tokens') return ['POST'];
   return found.kind === 'commands' ? ['GET', 'POST'] : ['GET'];
 }
 
@@ -407,7 +422,7 @@ export class ApiServer {
       return;
     }
     const found = route(pathname, this.a2aRpc !== undefined && this.options.a2a?.enabled() === true);
-    if (found === undefined) {
+    if (found === undefined || (found.kind === 'tokens' && this.options.tokens === undefined)) {
       req.resume();
       this.send(res, 404, { error: 'not_found', message: 'Not found.' });
       return;
@@ -439,8 +454,10 @@ export class ApiServer {
       return;
     }
 
+    // A token request needs no scope of its own: it can only narrow the key's.
     const needed: ApiScope[] =
-      found.kind === 'a2a' ? ['a2a:call']
+      found.kind === 'tokens' ? [...key.scopes]
+      : found.kind === 'a2a' ? ['a2a:call']
       : found.kind === 'status' ? ['status:read']
         : found.kind === 'metrics' ? ['metrics:read']
           // Explaining runs nothing, so a read-only key is enough (and is what the shell and extension use).
@@ -477,6 +494,9 @@ export class ApiServer {
         return;
       case 'explain':
         await this.postExplain(req, res, key);
+        return;
+      case 'tokens':
+        await this.mintToken(req, res, key);
         return;
       case 'command': {
         req.resume();
@@ -659,6 +679,80 @@ export class ApiServer {
     }
     logger.info('API command accepted', { keyId: key.id, name: key.name });
     await this.run(res, key, command.trim(), withOutput);
+  }
+
+  /** POST /v1/tokens: { scopes?, ttl_seconds?, task? }. Only a plain key may ask. */
+  private async mintToken(req: http.IncomingMessage, res: http.ServerResponse, key: AuthenticatedKey): Promise<void> {
+    const minter = this.options.tokens;
+    if (minter === undefined) {
+      req.resume();
+      this.send(res, 404, { error: 'not_found', message: 'Not found.' });
+      return;
+    }
+    if (key.via === 'token') {
+      req.resume();
+      this.send(res, 403, { error: 'forbidden', message: 'A short-lived token cannot mint another token. Use the API key.' });
+      return;
+    }
+    if (!isJsonContentType(typeof req.headers['content-type'] === 'string' ? req.headers['content-type'] : undefined)) {
+      req.resume();
+      this.send(res, 415, { error: 'content_type', message: 'Send application/json.' });
+      return;
+    }
+    const body = await readBody(req);
+    if (!body.ok) {
+      this.send(res, body.status, { error: 'body', message: body.message }, { Connection: 'close' });
+      return;
+    }
+    let parsed: unknown;
+    try {
+      parsed = body.body.length === 0 ? {} : JSON.parse(body.body.toString('utf8'));
+    } catch {
+      this.send(res, 400, { error: 'json', message: 'The body is not valid JSON.' });
+      return;
+    }
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      this.send(res, 400, { error: 'json', message: 'The body must be a JSON object.' });
+      return;
+    }
+    const fields = parsed as Record<string, unknown>;
+    if (Object.keys(fields).some((name) => name !== 'scopes' && name !== 'ttl_seconds' && name !== 'task')) {
+      this.send(res, 400, { error: 'body', message: 'Only "scopes", "ttl_seconds" and "task" are accepted.' });
+      return;
+    }
+    const scopes = fields['scopes'];
+    if (scopes !== undefined && (!Array.isArray(scopes) || scopes.length > 10 || !scopes.every((scope) => typeof scope === 'string'))) {
+      this.send(res, 400, { error: 'scopes', message: '"scopes" is a list of scope names.' });
+      return;
+    }
+    const ttl = fields['ttl_seconds'];
+    if (ttl !== undefined && typeof ttl !== 'number') {
+      this.send(res, 400, { error: 'ttl_seconds', message: '"ttl_seconds" is a number.' });
+      return;
+    }
+    const task = fields['task'];
+    if (task !== undefined && typeof task !== 'string') {
+      this.send(res, 400, { error: 'task', message: '"task" is a string.' });
+      return;
+    }
+    const minted = minter.mint(key, {
+      ...(scopes === undefined ? {} : { scopes: scopes as string[] }),
+      ...(ttl === undefined ? {} : { ttlSeconds: ttl }),
+      ...(task === undefined ? {} : { task }),
+    });
+    if (!minted.ok) {
+      this.send(res, 400, { error: 'token', message: minted.reason });
+      return;
+    }
+    logger.info('API token minted', { keyId: key.id, tokenId: minted.claims.jti, expiresAt: minted.expiresAt });
+    this.send(res, 201, {
+      token: minted.token,
+      token_type: 'Bearer',
+      expires_in: minted.claims.exp - minted.claims.iat,
+      expires_at: minted.expiresAt,
+      scope: minted.scopes.join(' '),
+      ...(minted.claims.task === undefined ? {} : { task: minted.claims.task }),
+    });
   }
 
   private addJob(job: ApiJob): void {

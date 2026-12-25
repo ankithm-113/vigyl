@@ -1749,3 +1749,61 @@ export {
   watchHandoff,
   type HandoffRecord,
 } from './handoff';
+// Part 3, features 135-140: identity and access for agents.
+export {
+  AGENT_HEADER,
+  AGENT_ID_PREFIX,
+  AgentKeyError,
+  AgentKeyStore,
+  BUILTIN_AGENTS,
+  ISSUER_ID,
+  MCP_META_AGENT,
+  MCP_META_DELEGATION,
+  ON_BEHALF_HEADER,
+  agentHeaders,
+  agentId,
+  agentKeysDir,
+  agentMeta,
+  agentNameOf,
+  approvedForLine,
+  customAgentId,
+  inferAuditAgent,
+  isAgentId,
+  keyIdOf,
+  verifyEd25519,
+  type AgentIdentity,
+  type OutboundIdentity,
+  type Signer,
+} from './agent-identity';
+export {
+  ApiCredentials,
+  DEFAULT_TOKEN_TTL_SECONDS,
+  MAX_TOKEN_TTL_SECONDS,
+  TOKEN_ALG,
+  TOKEN_AUDIENCE,
+  TokenService,
+  looksLikeJwt,
+  signJwt,
+  verifyJwt,
+  type MintRequest,
+  type MintResult,
+  type TokenClaims,
+  type TokenEvent,
+} from './agent-tokens';
+export {
+  AUTONOMY_LEVELS,
+  MAX_PASSPORT_DAYS,
+  PassportStore,
+  combineWithPolicy,
+  evaluatePassport,
+  issuePassport,
+  passportsDir,
+  verifyPassport,
+  type Autonomy,
+  type Passport,
+  type PassportDecision,
+  type PassportState,
+} from './passports';
+export { TotpStore, base32Decode, base32Encode, hotp, matchTotp, totpCode, totpPath, type TotpDeviceSummary, type TotpEnrollment } from './totp';
+export { StepUpConfigSchema, matchStepUp, stepUpReason, type StepUpConfig, type StepUpFactor } from './step-up';
+export { NHI_KINDS, ROTATE_DAYS, UNUSED_DAYS, buildInventory, formatInventory, nudgesFor, scrubValues, type NhiItem, type NhiSources } from './nhi';

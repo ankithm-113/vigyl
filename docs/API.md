@@ -56,6 +56,9 @@ repository.
 | `status:read` | `GET /v1/status` |
 | `metrics:read` | `GET /v1/metrics` |
 
+Any key may also call `POST /v1/tokens` for a short-lived token with a subset of
+its scopes. Tokens are the preferred way to give a job access ([TOKENS.md](TOKENS.md)).
+
 There is no `*` or admin scope. Command output appears in a response only for a
 key that has `commands:read`; without it the response says `"outputOmitted": true`.
 A CI key usually wants `--scope commands:run --scope commands:read`.

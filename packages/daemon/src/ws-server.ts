@@ -101,6 +101,8 @@ export function lanBindingWarning(host: string): string | null {
 
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 
+const TOTP_CODE = new RegExp('^[0-9]{6}$');
+
 export const HEADER_DEVICE = 'x-vigyl-device';
 export const HEADER_SIGNATURE = 'x-vigyl-signature';
 export const HEADER_TIMESTAMP = 'x-vigyl-timestamp';
@@ -125,6 +127,12 @@ export interface ClientMessage {
      * an older daemon drops the field and sends everything.
      */
     low_bandwidth?: boolean;
+    /**
+     * On `approve` (part 3, feature 139): a 6-digit code from the device's
+     * authenticator, for a step-up approval. Checked against this device's
+     * own enrolled secret, once. Additive: an older app never sends it.
+     */
+    totp?: string;
   };
 }
 
@@ -188,6 +196,14 @@ export interface ServerEvent {
      */
     command?: string;
     /**
+     * On `hitl_request` (part 3, feature 139): this approval needs a second
+     * factor. 'totp' and 'either' mean the app should ask for an
+     * authenticator code and send it as `totp` with the approve frame.
+     * Additive, so older apps ignore it (and their approve is refused with a
+     * step-up message, leaving the approval pending).
+     */
+    stepUp?: { factor: 'totp' | 'second_approver' | 'either'; rule: string };
+    /**
      * On `hello`: the daemon's clock in ms. Approval deadlines (`expiresAt`)
      * are set by this clock, so the app measures them against it, not against
      * the phone's own clock, which may be off by up to the two-minute window
@@ -214,6 +230,14 @@ export interface ServerEvent {
      */
     features?: string[];
   };
+}
+
+/** A result's step-up field, only in the shape the daemon makes. */
+function stepUpOf(value: unknown): { factor: 'totp' | 'second_approver' | 'either'; rule: string } | undefined {
+  if (value === null || typeof value !== 'object') return undefined;
+  const { factor, rule } = value as Record<string, unknown>;
+  if (factor !== 'totp' && factor !== 'second_approver' && factor !== 'either') return undefined;
+  return { factor, rule: typeof rule === 'string' ? rule.slice(0, 64) : '' };
 }
 
 /**
@@ -258,6 +282,11 @@ export function parseClientMessage(raw: string): { message?: ClientMessage; reas
   if (type === 'approve' || type === 'deny') {
     const approvalId = typeof payload.approvalId === 'string' ? payload.approvalId.trim() : '';
     if (approvalId === '') return { reason: `${type} has no approvalId` };
+    // Part 3: only exactly six digits is a code; anything else is dropped, not guessed at.
+    if (type === 'approve' && payload.totp !== undefined) {
+      if (typeof payload.totp !== 'string' || !TOTP_CODE.test(payload.totp)) return { reason: 'totp must be six digits' };
+      return { message: { id, type, payload: { approvalId, totp: payload.totp } } };
+    }
     return { message: { id, type, payload: { approvalId } } };
   }
 
@@ -537,7 +566,7 @@ export interface WsDaemonLike {
   approve(
     approvalId: string,
     onProgress: (message: string) => void,
-    options?: { owner?: string },
+    options?: { owner?: string; stepUp?: { totp?: string } },
   ): Promise<unknown>;
   deny(approvalId: string, options?: { owner?: string }): boolean;
   /** Optional: undefined once an approval is no longer pending, so a pushed one is not shown again. */
@@ -1494,7 +1523,8 @@ export class VigylWebSocketServer {
       }
 
       if (message.type === 'approve') {
-        const result = await this.daemon.approve(message.payload.approvalId ?? '', onProgress, owner);
+        const totp = message.payload.totp;
+        const result = await this.daemon.approve(message.payload.approvalId ?? '', onProgress, totp === undefined ? owner : { ...owner, stepUp: { totp } });
         this.send(client.socket, toEvent(message.id, result));
         return;
       }
@@ -1644,6 +1674,7 @@ export function toEvent(id: string, result: unknown): ServerEvent {
           ...(typeof value.expiresAt === 'number' ? { expiresAt: value.expiresAt } : {}),
           ...(typeof value.description === 'string' ? { description: value.description } : {}),
           ...(typeof value.command === 'string' && value.command !== '' ? { command: value.command } : {}),
+          ...(stepUpOf(value.stepUp) === undefined ? {} : { stepUp: stepUpOf(value.stepUp) }),
         },
       };
 

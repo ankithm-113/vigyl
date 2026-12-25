@@ -81,7 +81,8 @@ describe('audit log: entries and the chain', () => {
     assert.equal(first.prev, GENESIS_HASH);
     assert.equal(second.seq, 2);
     assert.equal(second.prev, first.hash);
-    assert.deepEqual(Object.keys(first).sort(), ['actor', 'at', 'detail', 'hash', 'outcome', 'prev', 'seq', 'target', 'type']);
+    // Part 3: a command_run is caused by an agent, so it carries one beside the actor.
+    assert.deepEqual(Object.keys(first).sort(), ['actor', 'agent', 'at', 'detail', 'hash', 'outcome', 'prev', 'seq', 'target', 'type']);
     const { hash, ...body } = second;
     assert.equal(entryHash(body), hash);
     assert.equal(log.files()[0], 'audit-2026-12.jsonl');
@@ -326,7 +327,7 @@ describe('audit log: CSV export', () => {
     log.append({ type: 'command_run', actor: '=cmd|calc', target: '=1+1', outcome: 'success', detail: { x: 1 } });
     const csv = toCsv(log.entries());
     const rows = csv.split(CR + NL).filter((row) => row !== '');
-    assert.equal(rows[0], 'seq,at,type,actor,target,outcome,detail,prev,hash');
+    assert.equal(rows[0], 'seq,at,type,actor,target,outcome,detail,prev,hash,agent');
     assert.ok(rows[1]?.includes(",'=cmd|calc,'=1+1,"), rows[1]);
     for (const row of rows.slice(1)) {
       for (const cell of row.split(',')) assert.ok(!cell.startsWith('='), cell);

@@ -31,6 +31,7 @@ import {
   type PluginPermissions,
 } from './plugin-permissions';
 import { PluginNetworkProxy, proxyEnv } from './plugin-proxy';
+import { agentMeta, type OutboundIdentity } from './agent-identity';
 
 import { checkMcpAccess, type McpAccessConfig } from './mcp-access';
 import { explainVersionRefusal, watchProtocolVersion, type ProtocolInfo } from './mcp-compat';
@@ -60,6 +61,12 @@ export interface McpServerConfig {
   enabled?: boolean;
   /** Plugin or remote tools the operator chose to run without approval. Their risk. */
   trust_tools?: readonly string[];
+  /**
+   * Part 3 feature 135: send the acting agent's id (and, after a human
+   * approval, a delegation token) in each tools/call `_meta`. Off by default:
+   * some servers reject fields they do not know.
+   */
+  agent_identity?: boolean;
   /**
    * Part 2 feature 103: the permission manifest the operator approved for a
    * plugin. A plugin without one is not started.
@@ -311,7 +318,7 @@ export interface McpClientLike {
    * and the options carry the progress callback (feature 122).
    */
   callTool(
-    request: { name: string; arguments: Record<string, unknown> },
+    request: { name: string; arguments: Record<string, unknown>; _meta?: Record<string, unknown> },
     resultSchema?: unknown,
     options?: McpCallOptions,
   ): Promise<unknown>;
@@ -356,6 +363,8 @@ export class McpAccessError extends Error {
 /** Who is calling: the role mcp_access is checked against. Absent means the daemon itself. */
 export interface HubCallOptions {
   requester?: RequesterRole;
+  /** Part 3 feature 135: the acting agent, sent in _meta when the server opted in. */
+  identity?: OutboundIdentity;
 }
 
 /** A tool that reports progress may run this long in total, however often it reports. */
@@ -626,11 +635,16 @@ export class McpHub {
    * this is reached. Keeping the two apart means a future caller cannot
    * accidentally inherit a "already approved" flag from somewhere.
    */
+  /** Whether this server opted in to receiving the acting agent's identity. */
+  sendsAgentIdentity(serverId: string): boolean {
+    return this.servers.some((config) => config.name === serverId && config.agent_identity === true);
+  }
+
   async callTool(name: string, args: Record<string, unknown>, options: HubCallOptions = {}): Promise<McpCallResult> {
     // mcp_access first, before any agent shows as busy: a refused call never reaches a server.
     this.checkAccess(name, options);
-    if (!this.agentState) return this.callToolImpl(name, args);
-    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args), {
+    if (!this.agentState) return this.callToolImpl(name, args, options.identity);
+    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args, options.identity), {
       // Tools report failure in the result, not by rejecting.
       succeeded: (result) => result?.isError !== true,
     });
@@ -645,7 +659,7 @@ export class McpHub {
     if (!verdict.allowed) throw new McpAccessError(verdict.reason);
   }
 
-  private async callToolImpl(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
+  private async callToolImpl(name: string, args: Record<string, unknown>, identity?: OutboundIdentity): Promise<McpCallResult> {
     const tool = this.findTool(name);
     if (!tool) throw new Error(`No such tool: ${name}`);
 
@@ -653,9 +667,11 @@ export class McpHub {
     if (!client) throw new Error(`MCP server not connected: ${tool.serverId}`);
 
     const started = Date.now();
+    // Only to a server that opted in; never to one that did not ask.
+    const meta = agentMeta(identity, this.sendsAgentIdentity(tool.serverId));
     let result: McpCallResult;
     try {
-      result = (await this.callWithProgress(client, tool, args)) as McpCallResult;
+      result = (await this.callWithProgress(client, tool, args, meta)) as McpCallResult;
     } catch (error) {
       this.noteHealth(tool.serverId, { ok: false, error: (error as Error).message });
       throw error;
@@ -685,7 +701,7 @@ export class McpHub {
    * A tool that reports nothing still gets exactly this.timeoutMs. Neither
    * timer is unref'd: the call awaits them, and both are cleared.
    */
-  private async callWithProgress(client: McpClientLike, tool: McpTool, args: Record<string, unknown>): Promise<unknown> {
+  private async callWithProgress(client: McpClientLike, tool: McpTool, args: Record<string, unknown>, meta?: Record<string, unknown>): Promise<unknown> {
     const handle = this.progress.begin(tool.name, tool.serverId);
     const message = `${tool.name} did not answer within ${this.timeoutMs}ms`;
     let fail: (error: Error) => void = () => undefined;
@@ -705,7 +721,7 @@ export class McpHub {
     arm();
     try {
       return await Promise.race([
-        client.callTool({ name: tool.name, arguments: args }, undefined, {
+        client.callTool(meta === undefined ? { name: tool.name, arguments: args } : { name: tool.name, arguments: args, _meta: meta }, undefined, {
           onprogress: (notice) => {
             handle.update(notice);
             arm();

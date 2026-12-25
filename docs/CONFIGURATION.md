@@ -807,6 +807,31 @@ Both blocks are optional; absent means off.
 - `handoff.repo` is where `/handoff <incident>` proposes its issue (a CI hand-off uses its own repo). `labels` are the ones `--label` may use; the first is the default. `time_limit_minutes` and `cost_cap_usd` form the delegation contract. See [HANDOFF.md](HANDOFF.md) and [DELEGATION.md](DELEGATION.md).
 - There is no setting for AGENTS.md: it is always read when present, and it can never weaken a safety rule ([AGENTS-MD.md](AGENTS-MD.md)). Imported skills ([SKILLS.md](SKILLS.md)) need `reviewed: true`, set by hand in the draft runbook.
 
+## Identity and access for agents
+
+Part 3, features 135-140. Every block is optional; with none of them, nothing
+changes.
+
+```json
+{
+  "step_up": {
+    "timeout_minutes": 15,
+    "rules": [{ "id": "destructive", "min_risk": "destructive", "factor": "totp" }]
+  },
+  "passports": { "trusted_issuers": [] },
+  "mcp_servers": [{ "name": "internal-tools", "command": "node", "args": ["server.js"], "agent_identity": true }]
+}
+```
+
+| Setting | Default | See |
+|---|---|---|
+| `step_up` | no rules: an approval needs one tap (and the biometric prompt in the app) | [STEP-UP.md](STEP-UP.md) |
+| `passports.trusted_issuers` | only this server's own issuer key | [PASSPORTS.md](PASSPORTS.md) |
+| `mcp_servers[].agent_identity` | `false`: no agent id or delegation token is sent | [AGENT-IDENTITY.md](AGENT-IDENTITY.md) |
+
+Short-lived tokens ([TOKENS.md](TOKENS.md)) are on whenever the REST API is
+(`api.enabled`). The inventory ([NHI.md](NHI.md)) needs no configuration.
+
 ## Environment variables
 
 | Variable | Overrides |
