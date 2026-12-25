@@ -1518,3 +1518,12 @@ export { changelogBreaking, checkOutdated, formatCheck, parseDepsCommand, planUp
 export { DEFAULT_PRICES_PER_MILLION, LlmSpendLedger, formatSpend, priceFor, type LlmBudgetConfig, type SpendReport } from './llm-budget';
 export { parseExpertCommand, expertGrantRequest, EXPERT_PREFIX, type ExpertCommand } from './expert-access';
 export { type ExpertRequest, type HealthSummary } from './billing';
+// Part 3 features 155-160: safe execution.
+export { GuardConfigSchema, LimitsConfigSchema, SandboxConfigSchema, ServiceTestSchema, limitsFor, type GuardConfig, type LimitsConfig, type SandboxConfig, type ServiceTest, type TaskKind } from './safe-config';
+export { CopySandbox, DockerSandbox, createSandbox, dockerCreateArgs, describeSandboxRun } from './sandbox';
+export { CloneTester, loadRecordedRequests, replayRequests, type RecordedRequest } from './clone-test';
+export { RUN_ID_PATTERN, RunStore, formatRunDetail, formatRunList, journalFor, planResume, type DurableRun, type ResumePlan, type StepJournal } from './durable-runs';
+export { CHECKPOINT_ID_PATTERN, CheckpointStore, formatCheckpoints, undoLabel, type Checkpoint, type RestorePoint } from './checkpoints';
+export { Guard, manipulationReasons, type GuardVerdict } from './guard';
+export { LimitExceededError, limitedProvider, runTask, type LimitHit } from './task-limits';
+export { type PatchVerifier, type SandboxRun, type HealOptions, type PendingPatch } from './self-heal';

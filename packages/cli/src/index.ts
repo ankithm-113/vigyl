@@ -493,6 +493,56 @@ workflow
     finishAndExit(await workflowRun(name, flags));
   });
 
+// `vigyl runs ...` and `vigyl undo` (part 3 features 157, 158): durable runs in .vigyl/runs and the
+// restore points in .vigyl/checkpoints. A runbook resumes here, asking before every non-read step.
+const runs = program
+  .command('runs')
+  .description('Durable runbook, workflow and self-heal runs (.vigyl/runs): list, show, resume, cancel');
+
+runs
+  .command('list')
+  .description('Every recorded run, newest first')
+  .action(async () => {
+    const { runsList } = await import('./commands/runs');
+    finish(runsList());
+  });
+
+runs
+  .command('show')
+  .description("One run's steps and how it would resume")
+  .argument('<id>', 'the run id (run-...)')
+  .action(async (id: string) => {
+    const { runsShow } = await import('./commands/runs');
+    finish(runsShow(id));
+  });
+
+runs
+  .command('resume')
+  .description('Resume an interrupted runbook run here (it asks again before any write); others: /runs resume in a chat')
+  .argument('<id>', 'the run id (run-...)')
+  .action(async (id: string) => {
+    const { runsResume } = await import('./commands/runs');
+    finishAndExit(await runsResume(id));
+  });
+
+runs
+  .command('cancel')
+  .description('Cancel a run that has not finished; a late approval for it is refused')
+  .argument('<id>', 'the run id (run-...)')
+  .action(async (id: string) => {
+    const { runsCancel } = await import('./commands/runs');
+    finish(runsCancel(id));
+  });
+
+program
+  .command('undo [id]')
+  .description('Undo the last action (or one checkpoint): says honestly what can and cannot be undone, then asks')
+  .option('--list', 'list the recorded actions and their undo labels')
+  .action(async (id: string | undefined, flags: { list?: boolean }) => {
+    const { undoCommand } = await import('./commands/runs');
+    finishAndExit(await undoCommand(id, { list: flags.list === true }));
+  });
+
 const catalog = program
   .command('catalog')
   .description('The service catalog (.vigyl/catalog.json): owners, tiers, dependencies');

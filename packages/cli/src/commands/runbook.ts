@@ -36,7 +36,10 @@ import {
   runbooksDir,
   type Catalog,
   type McpServerConfig,
+  type Runbook,
   type RunbookApprovalDecision,
+  type RunbookRunOptions,
+  type StepJournal,
   type VigylConfig,
 } from '@vigylx/daemon';
 
@@ -52,6 +55,8 @@ export interface RunbookCommandOptions {
   /** Ask the person at the terminal. Default: an inquirer prompt when stdin is a TTY. */
   confirm?: (question: string) => Promise<boolean>;
   isTTY?: boolean;
+  /** Part 3 feature 157 (vigyl runs resume): the stored definition, where to start, and the run's journal. */
+  resume?: { runbook: Runbook; options: RunbookRunOptions; journal?: StepJournal };
 }
 
 function withConfig(load?: () => VigylConfig): VigylConfig | undefined {
@@ -151,7 +156,7 @@ async function defaultConfirm(question: string): Promise<boolean> {
 export async function runbookRun(id: string, flags: { dryRun?: boolean }, options: RunbookCommandOptions = {}): Promise<number> {
   const config = withConfig(options.loadConfig);
   if (config === undefined) return 1;
-  const runbook = loadRunbooks(config.workspace_root).runbooks.get(id);
+  const runbook = options.resume?.runbook ?? loadRunbooks(config.workspace_root).runbooks.get(id);
   if (runbook === undefined) {
     console.error(chalk.red('✗ No runbook "' + id + '". See: vigyl runbook list'));
     return 1;
@@ -207,6 +212,7 @@ export async function runbookRun(id: string, flags: { dryRun?: boolean }, option
         },
         audit: (input) => audit(stateDir, input),
         actor: 'cli',
+        ...(options.resume?.journal === undefined ? {} : { journal: options.resume.journal }),
         onProgress: (line) => {
           if (interactive) console.error(chalk.gray(line));
         },
@@ -225,7 +231,7 @@ export async function runbookRun(id: string, flags: { dryRun?: boolean }, option
           auditApproval(stateDir, yes ? 'approval_granted' : 'approval_denied', 'cli', target, yes ? 'success' : 'denied', { runbook: runbook.id });
           return yes ? 'approved' : 'denied';
         },
-      });
+      }, options.resume?.options ?? {});
 
       const transcript = formatRunTranscript(runbook, result);
       if (result.status === 'done') console.log(transcript);
