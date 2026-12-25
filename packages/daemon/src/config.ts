@@ -179,9 +179,49 @@ export function modelChainSpecs(spec: string | readonly string[] | undefined): s
  * sends a share of an agent's eligible calls (read-only text features, never
  * a decision about a command, patch or approval) to a candidate model.
  */
+/** Part 3 feature 175: how an OpenAI-compatible server is asked for JSON (llm.ts SCHEMA_MODES). */
+const SchemaModeSchema = z.enum(['auto', 'json_schema', 'json_object', 'prompt']);
+
+/**
+ * Part 3 feature 176: llm.routing.cost. Off by default (today's behaviour).
+ * When on, an easy, read-only text feature (a summary, an explanation, a
+ * draft: model-routing.ts COST_EASY_FEATURES, whatever `features` says) goes
+ * to `cheap` (or llm.ops_model) first; a parse failure, an empty answer, a
+ * provider error or a confidence below min_confidence falls back to the
+ * agent's own model. A command, a patch, a tool call, a second opinion, a
+ * confidence score or a schedule never goes to the cheap model.
+ */
+const LlmCostRoutingSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    cheap: ModelSpecSchema.optional(),
+    /** Narrow it to these schema names; names outside COST_EASY_FEATURES are ignored. */
+    features: z.array(z.string().min(1).max(64)).max(20).optional(),
+    /** An answer carrying a numeric `confidence` below this falls back. */
+    min_confidence: z.number().min(0).max(1).default(0.5),
+  })
+  .strict();
+
+/**
+ * Part 3 feature 177: llm.ops_model, the slot for an ops-tuned small model the
+ * operator downloads and serves (docs/OPS-MODEL.md). It is an
+ * openai_compatible endpoint: https, or http only to this machine; its key,
+ * when it needs one, comes from the .env variable api_key_env names.
+ */
+const OpsModelSchema = z
+  .object({
+    base_url: ModelUrlSchema,
+    model: z.string().min(1).max(200),
+    api_key_env: z.string().refine(isEnvName, 'must be an environment variable name such as MY_LLM_KEY').optional(),
+    api_key: z.string().default(''),
+    schema_mode: SchemaModeSchema.optional(),
+  })
+  .strict();
+
 const LlmRoutingSchema = z
   .object({
     sensitive: z.enum(['off', 'prefer_local', 'local_only']).default('off'),
+    cost: LlmCostRoutingSchema.optional(),
     ab: z
       .array(
         z
@@ -1203,6 +1243,8 @@ export const VigylConfigSchema = z
         model: z.string().min(1),
         api_key_env: z.string().refine(isEnvName, 'must be an environment variable name such as MY_LLM_KEY').optional(),
         api_key: z.string().default(''),
+        /** Part 3 feature 175: auto (default), json_schema, json_object or prompt. */
+        schema_mode: SchemaModeSchema.optional(),
       })
       .strict()
       .optional(),
@@ -1225,8 +1267,10 @@ export const VigylConfigSchema = z
           })
           .strict()
           .optional(),
-        /** Part 3 feature 148: sensitivity routing and A/B (model-routing.ts). */
+        /** Part 3 feature 148: sensitivity routing and A/B (model-routing.ts); 176: cost routing. */
         routing: LlmRoutingSchema.optional(),
+        /** Part 3 feature 177: an ops-tuned small model the operator serves (docs/OPS-MODEL.md). */
+        ops_model: OpsModelSchema.optional(),
       })
       .strict()
       .optional(),
@@ -1651,6 +1695,29 @@ export const VigylConfigSchema = z
       const parsed = parseModelSpec(entry.candidate);
       if (parsed !== undefined) uses.push({ where: 'llm.routing.ab', ...parsed });
     }
+    const cost = config.llm?.routing?.cost;
+    if (cost?.cheap !== undefined) {
+      const parsed = parseModelSpec(cost.cheap);
+      if (parsed !== undefined) uses.push({ where: 'llm.routing.cost', ...parsed });
+    }
+    if (cost?.enabled === true && cost.cheap === undefined && config.llm?.ops_model === undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['llm', 'routing', 'cost', 'cheap'],
+        message: 'required when cost routing is on: a "provider:model" for the easy tasks, or set llm.ops_model',
+      });
+    }
+    const ops = config.llm?.ops_model;
+    if (ops !== undefined && ops.api_key_env !== undefined && ops.api_key === '') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['llm', 'ops_model', 'api_key_env'], message: ops.api_key_env + ' is not set in .env' });
+    }
+    if (ops !== undefined && config.llm?.offline === true && !isLoopbackUrl(ops.base_url)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['llm', 'offline'],
+        message: 'llm.ops_model is not on this machine; offline mode allows only a 127.0.0.1, localhost or [::1] base_url',
+      });
+    }
     const reported = new Set<string>();
     for (const use of uses) {
       const settings = settingsFor(config, use.provider, use.model);
@@ -1687,6 +1754,8 @@ export interface LlmSettings {
   api_key_env?: string;
   /** llm.offline: the provider refuses any URL that is not on this machine. */
   offline?: boolean;
+  /** Part 3 feature 175: openai_compatible only; absent means auto. */
+  schema_mode?: 'auto' | 'json_schema' | 'json_object' | 'prompt';
 }
 
 /** The parts of the config resolveLlm reads; a structural type so the schema can use it too. */
@@ -1697,7 +1766,8 @@ export interface LlmConfigView {
   ollama?: { base_url: string; model: string } | undefined;
   lmstudio?: { base_url: string; model?: string | undefined } | undefined;
   gemini?: { api_key: string; model: string; base_url: string } | undefined;
-  openai_compatible?: { base_url: string; model: string; api_key_env?: string | undefined; api_key: string } | undefined;
+  openai_compatible?: { base_url: string; model: string; api_key_env?: string | undefined; api_key: string;
+    schema_mode?: 'auto' | 'json_schema' | 'json_object' | 'prompt' | undefined } | undefined;
   llm?: { offline: boolean; agents?: Partial<Record<LlmAgent, string | readonly string[] | undefined>> | undefined;
     budget?: { on_cap: 'local' | 'stop'; local?: string | undefined } | undefined } | undefined;
 }
@@ -1754,10 +1824,43 @@ function settingsFor(config: LlmConfigView, provider: Provider, model: string | 
         model: model ?? block.model,
         base_url: block.base_url,
         ...(block.api_key_env === undefined ? {} : { api_key_env: block.api_key_env }),
+        ...(block.schema_mode === undefined ? {} : { schema_mode: block.schema_mode }),
         ...offline,
       };
     }
   }
+}
+
+/** The ops_model block as config.ts parses it. */
+export interface OpsModelBlock {
+  base_url: string;
+  model: string;
+  api_key_env?: string | undefined;
+  api_key: string;
+  schema_mode?: 'auto' | 'json_schema' | 'json_object' | 'prompt' | undefined;
+}
+
+/**
+ * Part 3 feature 177: llm.ops_model as openai_compatible settings, or
+ * undefined when it is not set. Throws ConfigError when offline mode is on
+ * and it is not on this machine (a hand-built config; the schema refuses it).
+ */
+export function resolveOpsModel(config: { llm?: { offline?: boolean; ops_model?: OpsModelBlock | undefined } | undefined }): LlmSettings | undefined {
+  const block = config.llm?.ops_model;
+  if (block === undefined) return undefined;
+  const settings: LlmSettings = {
+    provider: 'openai_compatible',
+    api_key: block.api_key,
+    model: block.model,
+    base_url: block.base_url,
+    ...(block.api_key_env === undefined ? {} : { api_key_env: block.api_key_env }),
+    ...(block.schema_mode === undefined ? {} : { schema_mode: block.schema_mode }),
+    ...(config.llm?.offline === true ? { offline: true } : {}),
+  };
+  if (settings.offline === true && !offlineAllowed(settings)) {
+    throw new ConfigError('Offline mode (llm.offline) refuses llm.ops_model: it is not on this machine.');
+  }
+  return settings;
 }
 
 /**
@@ -2178,26 +2281,34 @@ function applyModelEnv(merged: Record<string, unknown>): void {
   const geminiKey = process.env['GEMINI_API_KEY'];
   if (geminiKey !== undefined && geminiKey.trim() !== '') merged['gemini'] = { ...(gemini ?? {}), api_key: geminiKey.trim() };
 
-  if (!isRecord(merged['openai_compatible'])) return;
-  const compatible = { ...merged['openai_compatible'] };
-  if ('api_key' in compatible) {
+  if (isRecord(merged['openai_compatible'])) merged['openai_compatible'] = withEnvKey(merged['openai_compatible'], 'openai_compatible');
+  // Part 3 feature 177: llm.ops_model follows the same rule.
+  if (isRecord(merged['llm']) && isRecord(merged['llm']['ops_model'])) {
+    merged['llm'] = { ...merged['llm'], ops_model: withEnvKey(merged['llm']['ops_model'], 'llm.ops_model') };
+  }
+}
+
+/** An OpenAI-compatible block with its key read from the .env variable api_key_env names. */
+function withEnvKey(block: Record<string, unknown>, where: string): Record<string, unknown> {
+  const out = { ...block };
+  if ('api_key' in out) {
     throw new ConfigError(
-      'openai_compatible.api_key must not be in ' + CONFIG_FILENAME + '. Put the key in .env and name its variable ' +
-        'in openai_compatible.api_key_env.',
+      where + '.api_key must not be in ' + CONFIG_FILENAME + '. Put the key in .env and name its variable ' +
+        'in ' + where + '.api_key_env.',
     );
   }
-  const name = compatible['api_key_env'];
+  const name = out['api_key_env'];
   if (typeof name === 'string' && isEnvName(name)) {
     if (FOREIGN_SECRET_ENVS.includes(name)) {
       throw new ConfigError(
-        'openai_compatible.api_key_env must not be ' + name + ': that variable holds the secret of another service. ' +
+        where + '.api_key_env must not be ' + name + ': that variable holds the secret of another service. ' +
           'Give this server a variable of its own.',
       );
     }
     const value = process.env[name];
-    if (value !== undefined && value.trim() !== '') compatible['api_key'] = value.trim();
+    if (value !== undefined && value.trim() !== '') out['api_key'] = value.trim();
   }
-  merged['openai_compatible'] = compatible;
+  return out;
 }
 
 /**
