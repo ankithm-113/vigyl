@@ -14,6 +14,8 @@ import { useCommandStore } from '../stores/commandStore';
 import { useConnectionStore } from '../stores/connectionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useWorkspaceStore } from '../stores/workspaceStore';
+import { useInboxStore } from '../stores/inboxStore';
+import { isPurchaseApproval } from '../lib/purchaseCard';
 import type { HomeActions } from '../screens/HomeScreen';
 
 /** How often "last check" is redrawn while nothing else changes. */
@@ -40,7 +42,10 @@ export function useDeviceSurfaces(actions: SurfaceActions): void {
       read: () => {
         const workspaces = useWorkspaceStore.getState();
         const connection = useConnectionStore.getState();
+        const inbox = useInboxStore.getState();
         return {
+          // Part 3 (167): the count the active server's inbox last gave, never another server's.
+          inboxWaiting: inbox.workspaceId !== null && inbox.workspaceId === workspaces.activeId ? inbox.waiting : null,
           workspaceName: workspaces.workspaces.find(w => w.id === workspaces.activeId)?.name ?? null,
           status: connection.status,
           agentState: connection.agentState,
@@ -60,7 +65,7 @@ export function useDeviceSurfaces(actions: SurfaceActions): void {
       findApproval: (approvalId) => {
         const entry = useCommandStore.getState().commands.find(e =>
           e.status === 'awaiting_approval' && e.approval?.approvalId === approvalId && e.approval.decision === undefined);
-        return entry ? { entryId: entry.id } : null;
+        return entry ? { entryId: entry.id, ...(isPurchaseApproval(entry.approval) ? { purchase: true } : {}) } : null;
       },
       connected: () => useConnectionStore.getState().connected,
       deny: (entryId, approvalId) => latest.current.deny(entryId, approvalId),
@@ -87,6 +92,7 @@ export function useDeviceSurfaces(actions: SurfaceActions): void {
       useCommandStore.subscribe(onChange),
       useAlertStore.subscribe(onChange),
       useSettingsStore.subscribe(onChange),
+      useInboxStore.subscribe(onChange),
       onNotificationResponse(response => { router.handle(response); }),
     ];
     let active = true;

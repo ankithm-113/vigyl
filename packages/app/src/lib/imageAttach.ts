@@ -24,3 +24,26 @@ export function checkAttachment(mime: string, data: string): { ok: true; image: 
   if ((mime === 'image/png' && !looksPng) || (mime === 'image/jpeg' && !looksJpeg)) return { ok: false, reason: 'The image type does not match its contents.' };
   return { ok: true, image: { mime, data } };
 }
+
+/** What a picker hands back (expo-image-picker's asset, reduced to what is sent). */
+export interface PickedImage {
+  /** The type the picker reported; may be missing or wrong. */
+  mime?: string | null;
+  base64?: string | null;
+  /** Bytes on disk, when the picker knows them. */
+  size?: number | null;
+}
+
+/**
+ * A picked image as an attachment, through the same checks as checkAttachment.
+ * The type is taken from the bytes when they are PNG or JPEG (a picker may
+ * report a converted photo under its old type); anything else keeps the
+ * reported type and is refused. A size the picker reports over the limit is
+ * refused before the base64 is even looked at.
+ */
+export function attachmentFromPick(picked: PickedImage): { ok: true; image: ImageAttachment } | { ok: false; reason: string } {
+  if (typeof picked.size === 'number' && picked.size > MAX_IMAGE_BYTES) return { ok: false, reason: 'The image is over 5 MB.' };
+  const data = typeof picked.base64 === 'string' ? picked.base64 : '';
+  const sniffed = data.startsWith('iVBORw0KGgo') ? 'image/png' : data.startsWith('/9j/') ? 'image/jpeg' : null;
+  return checkAttachment(sniffed ?? (typeof picked.mime === 'string' ? picked.mime : ''), data);
+}

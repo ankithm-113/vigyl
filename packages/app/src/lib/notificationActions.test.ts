@@ -44,7 +44,8 @@ test('categories: Deny and Approve on phone both open the app; status has three 
   const registered: string[] = [];
   assert.equal(await registerCategories({ setNotificationCategoryAsync: async (id) => { registered.push(id); } }), true);
   // Part 3 (166): the glance category, one read-only action (glance.test.ts).
-  assert.deepEqual(registered, [APPROVAL_CATEGORY, STATUS_CATEGORY, 'vigyl.glance']);
+  // Part 3 (179): the purchase category, Deny only (purchaseCard.test.ts).
+  assert.deepEqual(registered, [APPROVAL_CATEGORY, 'vigyl.approval.purchase', STATUS_CATEGORY, 'vigyl.glance']);
   assert.equal(await registerCategories({ setNotificationCategoryAsync: async () => { throw new Error('no native'); } }), false);
 });
 

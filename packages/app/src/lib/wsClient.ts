@@ -9,6 +9,7 @@ import { AppE2ESession, parseE2EInit, relayAuthFrame, type Aead } from './e2e';
 import { isOnCallName } from './oncallProtocol';
 import { parseBillingStatus, type BillingStatus } from './billing';
 import { parseAlertFrame, type AlertEvent } from './alertsProtocol';
+import { isTotpCode } from './stepUp';
 
 export type { AlertEvent } from './alertsProtocol';
 
@@ -477,8 +478,13 @@ export class VIGYLWSClient extends EventEmitter<Events> {
     return this.send('command', { text, image: { mime: image.mime, data: image.data } }, beforeSend);
   }
 
-  approve(approvalId: string, beforeSend?: BeforeSend): SentRequest {
-    return this.send('approve', { approvalId }, beforeSend);
+  /**
+   * Part 3 (139): `totp` is a step-up code, sent only when it is exactly six
+   * digits (the daemon refuses anything else). Not kept after the frame is built.
+   */
+  approve(approvalId: string, beforeSend?: BeforeSend, options: { totp?: string } = {}): SentRequest {
+    if (options.totp !== undefined && !isTotpCode(options.totp)) throw new Error('A step-up code is six digits.');
+    return this.send('approve', { approvalId, ...(options.totp !== undefined ? { totp: options.totp } : {}) }, beforeSend);
   }
 
   deny(approvalId: string, beforeSend?: BeforeSend): SentRequest {

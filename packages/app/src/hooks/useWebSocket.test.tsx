@@ -9,7 +9,7 @@ function fakeController(): jest.Mocked<ConnectionController> {
     metrics: jest.fn(), serverInfo: jest.fn(), oncall: jest.fn(), addShift: jest.fn(), removeShift: jest.fn(),
     team: { team: jest.fn(), invite: jest.fn(), removeMember: jest.fn() },
     billing: { billing: jest.fn() }, refreshAlerts: jest.fn(() => true),
-    features: jest.fn(() => []), fullLogs: jest.fn(), incidents: jest.fn(), incidentTimeline: jest.fn(), inbox: jest.fn(), readOnly: jest.fn(), diagnoseImage: jest.fn(),
+    features: jest.fn(() => []), fullLogs: jest.fn(), incidents: jest.fn(), incidentTimeline: jest.fn(), inbox: jest.fn(), readOnly: jest.fn(), diagnoseImage: jest.fn(), autonomy: jest.fn(),
   } as jest.Mocked<ConnectionController>;
 }
 
@@ -36,6 +36,30 @@ test('the actions forward to the controller with the ids HomeScreen gives', asyn
   expect(controller.send).toHaveBeenCalledWith('npm test', { lowBandwidth: false });
   expect(controller.approve).toHaveBeenCalledWith('entry-1', 'approval-1');
   expect(controller.deny).toHaveBeenCalledWith('entry-2', 'approval-2');
+});
+
+test('a step-up code is forwarded once with the approve, and only when the card gave one', async () => {
+  const controller = fakeController();
+  const { result } = await renderHook(() => useWebSocket(() => controller));
+  result.current.approve('entry-1', 'approval-1', { totp: '246810' });
+  result.current.approve('entry-2', 'approval-2');
+  expect(controller.approve).toHaveBeenNthCalledWith(1, 'entry-1', 'approval-1', { totp: '246810' });
+  // No evidence argument at all: an older card path is unchanged.
+  expect(controller.approve.mock.calls[1]).toEqual(['entry-2', 'approval-2']);
+});
+
+test('autonomy and image diagnosis forward to the live controller only', async () => {
+  const controller = fakeController();
+  controller.autonomy.mockResolvedValue(null);
+  controller.diagnoseImage.mockResolvedValue('Looks like a 502 from the proxy.');
+  const { result, unmount } = await renderHook(() => useWebSocket(() => controller));
+  const { autonomy, diagnoseImage } = result.current;
+  await expect(autonomy('2.0.0')).resolves.toBeNull();
+  await expect(diagnoseImage('note', 'image/png', 'iVBORw0KGgoAAAA')).resolves.toBe('Looks like a 502 from the proxy.');
+  expect(controller.autonomy).toHaveBeenCalledWith('2.0.0');
+  await unmount();
+  await expect(autonomy('2.0.0')).rejects.toThrow('Not connected');
+  await expect(diagnoseImage('note', 'image/png', 'iVBORw0KGgoAAAA')).rejects.toThrow('Not connected');
 });
 
 test('a refusal while disconnected never throws into the UI', async () => {

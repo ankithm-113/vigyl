@@ -27,7 +27,16 @@ export interface StatusSnapshot {
   /** Some command is running on the server. */
   busy: boolean;
   deploy: { active: boolean; since: number | null };
+  /**
+   * Part 3 (167/38): how many inbox items wait for a person, as the active
+   * server's inbox last said. Optional: a record without it (written by an
+   * older app, or with no inbox read yet) still renders, without the count.
+   */
+  inbox?: number;
 }
+
+/** The widget shows at most this; a larger count is drawn as "999+". */
+export const MAX_INBOX_COUNT = 999;
 
 export interface StatusInputs {
   workspaceName: string | null;
@@ -38,6 +47,12 @@ export interface StatusInputs {
   now: number;
   /** The previous snapshot's lastCheck, kept while the server is unreachable. */
   lastSeen: number | null;
+  /** Part 3 (167): the active server's inbox count, or null/absent when unknown. */
+  inboxWaiting?: number | null;
+}
+
+function inboxCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_INBOX_COUNT + 1;
 }
 
 /** A health alert at error or critical this recent marks the server degraded. */
@@ -88,6 +103,12 @@ export function deriveStatus(inputs: StatusInputs): StatusSnapshot {
     health = recent && (newestHealth.level === 'error' || newestHealth.level === 'critical') ? 'degraded' : 'up';
   }
 
+  // Only while connected: a count from a server the phone cannot reach may be stale.
+  const waiting = inputs.inboxWaiting;
+  const inbox = connected && server !== null && typeof waiting === 'number' && Number.isFinite(waiting) && waiting >= 0
+    ? Math.min(MAX_INBOX_COUNT + 1, Math.floor(waiting))
+    : undefined;
+
   return {
     v: 1,
     server,
@@ -95,6 +116,7 @@ export function deriveStatus(inputs: StatusInputs): StatusSnapshot {
     lastCheck: server === null ? null : connected ? inputs.now : inputs.lastSeen,
     busy: connected && (active.length > 0 || inputs.agentState.machinePeer !== 'idle'),
     deploy: { active: deploys.length > 0, since },
+    ...(inbox === undefined ? {} : { inbox }),
   };
 }
 
@@ -118,12 +140,19 @@ export function parseSnapshot(raw: string | null | undefined): StatusSnapshot | 
   } catch {
     return null;
   }
-  if (!exactKeys(value, ['v', 'server', 'health', 'lastCheck', 'busy', 'deploy'])) return null;
+  // Exactly the old key set, or the old set plus `inbox` (part 3): nothing else.
+  const keys = ['v', 'server', 'health', 'lastCheck', 'busy', 'deploy'];
+  if (!exactKeys(value, keys) && !exactKeys(value, [...keys, 'inbox'])) return null;
   const { v, server, health, lastCheck, busy, deploy } = value;
   if (v !== 1 || !(server === null || (typeof server === 'string' && displayName(server) === server))) return null;
   if (typeof health !== 'string' || !HEALTH.includes(health as Health) || !time(lastCheck) || typeof busy !== 'boolean') return null;
   if (!exactKeys(deploy, ['active', 'since']) || typeof deploy.active !== 'boolean' || !time(deploy.since)) return null;
-  return { v: 1, server, health: health as Health, lastCheck, busy, deploy: { active: deploy.active, since: deploy.since } };
+  const hasInbox = Object.prototype.hasOwnProperty.call(value, 'inbox');
+  if (hasInbox && !inboxCount(value.inbox)) return null;
+  return {
+    v: 1, server, health: health as Health, lastCheck, busy, deploy: { active: deploy.active, since: deploy.since },
+    ...(hasInbox ? { inbox: value.inbox as number } : {}),
+  };
 }
 
 /** Rebuilt from the known fields only, so nothing else can be written. */
@@ -135,7 +164,15 @@ export function serializeSnapshot(snapshot: StatusSnapshot): string {
     lastCheck: snapshot.lastCheck,
     busy: snapshot.busy === true,
     deploy: { active: snapshot.deploy.active === true, since: snapshot.deploy.since },
+    ...(inboxCount(snapshot.inbox) ? { inbox: snapshot.inbox } : {}),
   });
+}
+
+/** The widget's inbox line, or null when the count is unknown. */
+export function inboxLine(snapshot: StatusSnapshot): string | null {
+  if (!inboxCount(snapshot.inbox) || snapshot.server === null) return null;
+  if (snapshot.inbox === 0) return 'Inbox clear';
+  return (snapshot.inbox > MAX_INBOX_COUNT ? MAX_INBOX_COUNT + '+' : String(snapshot.inbox)) + ' waiting in inbox';
 }
 
 /** "14:05" in the phone's time zone. */
@@ -165,7 +202,7 @@ export function statusLine(snapshot: StatusSnapshot): string {
 function sameForDisplay(a: StatusSnapshot, b: StatusSnapshot): boolean {
   const minute = (t: number | null) => (t === null ? null : Math.floor(t / 60000));
   return a.server === b.server && a.health === b.health && a.busy === b.busy &&
-    a.deploy.active === b.deploy.active && a.deploy.since === b.deploy.since &&
+    a.deploy.active === b.deploy.active && a.deploy.since === b.deploy.since && a.inbox === b.inbox &&
     minute(a.lastCheck) === minute(b.lastCheck);
 }
 

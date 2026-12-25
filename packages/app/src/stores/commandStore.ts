@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type { OnCallApproval } from '../lib/wsClient';
 import type { ServerEvent } from '@vigylx/daemon';
 import type { ResultSummary } from '../lib/lowBandwidth';
+import type { StepUp } from '../lib/stepUp';
 
 export const MAX_COMMANDS = 50;
 export const MAX_OUTPUT_LINES = 500;
@@ -34,7 +35,12 @@ function mergeResultOutput(previous: string[], output: string | undefined): stri
 }
 
 export type ApprovalMetadata = Required<Pick<ServerEvent['payload'], 'approvalId' | 'message' | 'reasons'>> &
-  Pick<ServerEvent['payload'], 'expiresAt' | 'command'> & OnCallApproval;
+  Pick<ServerEvent['payload'], 'expiresAt' | 'command'> & OnCallApproval & {
+    /** Part 3 (139): the approval needs a second factor (lib/stepUp.ts). Never holds a code. */
+    stepUp?: StepUp;
+    /** Why the last approve was refused while the approval stays pending (a wrong or used code). */
+    notice?: string;
+  };
 export type ApprovalDecision = 'approved' | 'denied';
 
 export interface CommandEntry {

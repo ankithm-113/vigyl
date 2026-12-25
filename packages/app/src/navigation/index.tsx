@@ -10,6 +10,7 @@ import { WorkspacesScreen } from '../screens/WorkspacesScreen';
 import { AddWorkspaceScreen } from '../screens/AddWorkspaceScreen';
 
 import { ServerInfoScreen } from '../screens/ServerInfoScreen';
+import type { AutonomyActions } from '../lib/autonomyView';
 import type { MetricsActions } from '../lib/metricsProtocol';
 import type { ServerInfoActions } from '../lib/serverInfo';
 import { OnCallScreen } from '../screens/OnCallScreen';
@@ -65,13 +66,13 @@ const theme: Theme = {
 };
 
 type WorkspaceActions = {
-  actions: HomeActions & Partial<ServerInfoActions & OnCallActions & MetricsActions & Pick<IncidentModeActions, 'incidentTimeline'> & Pick<InboxActions, 'inbox' | 'readOnly'>>;
+  actions: HomeActions & Partial<ServerInfoActions & AutonomyActions & OnCallActions & MetricsActions & Pick<IncidentModeActions, 'incidentTimeline'> & Pick<InboxActions, 'inbox' | 'readOnly'>>;
   team?: TeamActions;
   billing?: BillingActions;
 };
 
 function WorkspacesStack({ actions, team, billing }: WorkspaceActions) {
-  const { serverInfo, oncall, addShift, removeShift } = actions;
+  const { serverInfo, autonomy, oncall, addShift, removeShift } = actions;
   return (
     <Stack.Navigator
       screenOptions={{
@@ -83,7 +84,7 @@ function WorkspacesStack({ actions, team, billing }: WorkspaceActions) {
       <Stack.Screen name="WorkspacesList" component={WorkspacesScreen} options={{ title: 'Workspaces' }} />
       <Stack.Screen name="AddWorkspace" component={AddWorkspaceScreen} options={{ title: 'Add Server' }} />
       <Stack.Screen name="ServerInfo" options={{ title: 'Server Info' }}>
-        {() => <ServerInfoScreen serverInfo={serverInfo} />}
+        {() => <ServerInfoScreen serverInfo={serverInfo} autonomy={autonomy} />}
       </Stack.Screen>
       <Stack.Screen name="Team" options={{ title: 'Team' }}>
         {({ navigation }) => <TeamScreen team={team} openOnCall={() => navigation.navigate('OnCall')} />}

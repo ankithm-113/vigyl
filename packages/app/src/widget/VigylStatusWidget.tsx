@@ -1,5 +1,5 @@
 import { FlexWidget, TextWidget } from 'react-native-android-widget';
-import { HEALTH_LABEL, statusLine, type Health, type StatusSnapshot } from '../lib/deviceStatus';
+import { HEALTH_LABEL, inboxLine, statusLine, type Health, type StatusSnapshot } from '../lib/deviceStatus';
 
 /** The name in app.json's react-native-android-widget plugin entry. */
 export const WIDGET_NAME = 'VigylStatus';
@@ -21,6 +21,8 @@ export function VigylStatusWidget({ snapshot }: { snapshot: StatusSnapshot | nul
   const health = snapshot?.health ?? 'none';
   const headline = off ? 'Widget data is off' : snapshot.deploy.active ? 'Deploying' : HEALTH_LABEL[health];
   const color = off ? HEALTH_COLOR.none : snapshot.deploy.active ? '#ffd24e' : HEALTH_COLOR[health];
+  // Part 3 (167): only a count the record carries; an older record has none.
+  const inbox = off ? null : inboxLine(snapshot);
   return (
     <FlexWidget
       clickAction="OPEN_APP"
@@ -43,6 +45,9 @@ export function VigylStatusWidget({ snapshot }: { snapshot: StatusSnapshot | nul
         style={{ fontSize: 13, color: '#ffffff' }}
       />
       <TextWidget text={headline} style={{ fontSize: 18, color, fontWeight: 'bold' }} />
+      {inbox !== null && (
+        <TextWidget text={inbox} maxLines={1} truncate="END" style={{ fontSize: 11, color: '#ffd24e' }} />
+      )}
       <TextWidget
         text={off ? 'Opens Vigyl' : statusLine(snapshot)}
         maxLines={1}
