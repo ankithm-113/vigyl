@@ -39,6 +39,7 @@ import {
   type ReadOnlyHub,
 } from './read-only';
 import { FENCE_CLOSE, FENCE_OPEN, fence } from './supervisor';
+import { compactText, compactionEnabled } from './compactor';
 
 const NL = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -224,6 +225,19 @@ export function cleanOutput(text: string, limit = MAX_CHECK_OUTPUT): string {
   return out.length > limit ? out.slice(0, limit) + NL + `… cut at ${limit} characters` : out;
 }
 
+/**
+ * Feature 150: output longer than `limit` is compacted (error lines, workspace
+ * frames, lines naming the incident's words, the first and last lines) before
+ * the usual cut, instead of losing everything after the first `limit`
+ * characters. Output within the limit is exactly what cleanOutput gives.
+ */
+export function fitOutput(text: string, limit = MAX_CHECK_OUTPUT, terms?: string): string {
+  const cleaned = cleanOutput(text, Number.MAX_SAFE_INTEGER);
+  if (!compactionEnabled() || cleaned.length <= limit) return cleanOutput(text, limit);
+  const compacted = compactText(cleaned, { maxLines: 100_000, maxChars: Math.max(200, limit - 64), ...(terms === undefined ? {} : { terms }) });
+  return cleanOutput(compacted.text, limit);
+}
+
 function oneLine(text: unknown, limit = MAX_TEXT): string {
   const flat = cleanOutput(typeof text === 'string' ? text : '', limit * 2).split(NL).join(' ').trim();
   return flat.length > limit ? flat.slice(0, limit - 1) + '…' : flat;
@@ -330,7 +344,7 @@ export function evidenceBlock(parts: {
     `Health now (measured by Vigyl): ${healthText}`,
     '',
     'Log analysis of the service:',
-    fence(cleanOutput(parts.logs ?? 'not available', MAX_EVIDENCE_CHARS)),
+    fence(fitOutput(parts.logs ?? 'not available', MAX_EVIDENCE_CHARS, [incident.title, ...incident.symptoms].join(' '))),
     '',
     'Changes before the incident, most suspicious first:',
     fence(cleanOutput(changeText, MAX_EVIDENCE_CHARS)),
@@ -453,7 +467,7 @@ function raceTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
  */
 export async function runChecks(
   planned: readonly PlannedCheck[],
-  options: { concurrency: number; checkMs: number; deadline: number; now: () => number },
+  options: { concurrency: number; checkMs: number; deadline: number; now: () => number; terms?: string },
 ): Promise<{ outcomes: CheckOutcome[]; timedOut: boolean }> {
   const outcomes = planned.map((check) => ({ ...check.outcome }));
   let next = 0;
@@ -479,7 +493,7 @@ export async function runChecks(
       try {
         const result = await raceTimeout(check.run(limit), limit);
         outcome.status = result.status;
-        outcome.output = cleanOutput(result.output);
+        outcome.output = fitOutput(result.output, MAX_CHECK_OUTPUT, options.terms);
       } catch (err) {
         if (err instanceof CheckTimeout) {
           outcome.status = 'timeout';
@@ -678,6 +692,7 @@ export async function investigate(rawIncident: IncidentInput, deps: InvestigateD
     checkMs,
     deadline: started + totalMs,
     now,
+    terms: [incident.title, incident.service ?? '', ...incident.symptoms].join(' '),
   });
   const withChecks = hypotheses.map((h, hi) => ({
     title: h.title,

@@ -31,6 +31,7 @@ import type { Supervisor, UnvalidatedPatch } from './supervisor';
 import type { VigylConfig } from './config';
 import type { AgentStateReporter } from './agent-state';
 import { LOW_CONFIDENCE } from './confidence';
+import { compactLines, compactionEnabled } from './compactor';
 
 /** Absolute ceiling on retries. Config may lower this; nothing may raise it. */
 export const HARD_MAX_RETRIES = 3;
@@ -293,7 +294,7 @@ export class SelfHealingLoop {
         onProgress('🔧 Asking the model for a fix...');
 
         const code = this.gatherCodeContext(context);
-        const proposal = await this.requestPatch(context, code);
+        const proposal = await this.requestPatch(context, code, [...monitor.lines]);
         if (proposal === 'rate_limited') {
           onProgress('⚠ LLM rate limit reached. Stopping so you can retry shortly.');
           return this.failure(attempt, lastExitCode, 'rate_limited', context, patches, lastOutput);
@@ -361,8 +362,15 @@ export class SelfHealingLoop {
   private async requestPatch(
     context: ErrorContext,
     code: CodeContext,
+    allLines: readonly string[] = context.rawLines,
   ): Promise<UnvalidatedPatch | undefined | 'rate_limited'> {
-    const errorText = context.rawLines.slice(-this.config.self_heal.context_lines).join('\n');
+    const budget = this.config.self_heal.context_lines;
+    // Feature 150: when the output is longer than the budget, the error lines,
+    // workspace frames and first lines are kept too, not only the last N.
+    // Output within the budget reaches the model exactly as before.
+    const errorText = compactionEnabled() && allLines.length > budget
+      ? compactLines(allLines, { maxLines: budget, tailLines: Math.max(1, Math.floor(budget / 2)), workspaceRoot: this.security.workspaceRoot }).text
+      : context.rawLines.slice(-budget).join('\n');
 
     try {
       return await this.supervisor.generatePatch(errorText, code.text, this.config.workspace_root);

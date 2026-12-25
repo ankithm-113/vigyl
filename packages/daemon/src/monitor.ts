@@ -300,6 +300,15 @@ const RULES: readonly ClassificationRule[] = [
   },
 ];
 
+/**
+ * Does this line match any classification rule? For the context compactor
+ * (compactor.ts, part 3 feature 150), which keeps such lines exactly. None of
+ * the rule patterns carries the g flag, so test() holds no state between calls.
+ */
+export function matchesFailureRule(line: string): boolean {
+  return RULES.some((rule) => rule.patterns.some((pattern) => pattern.test(line)));
+}
+
 /** Location patterns, tried in order. Every capture group is checked. */
 const LOCATION_PATTERNS: readonly RegExp[] = [
   // TypeScript: src/app.ts(12,5): error TS2304: ...
