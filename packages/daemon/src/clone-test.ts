@@ -273,7 +273,9 @@ export class CloneTester implements PatchVerifier {
       const replay = await replayRequests(port, requests, this.options.fetch ?? fetch);
       const lines = ['Replayed ' + replay.total + ' recorded request(s): ' + replay.passed + ' matched.', ...replay.failures.slice(0, 20)];
       const passed = replay.failures.length === 0;
-      return { passed, exitCode: passed ? 0 : 1, output: output + String.fromCharCode(10) + lines.join(String.fromCharCode(10)), timedOut: false, replay };
+      // The replay summary first and the service's own output last: the failure
+      // classifier reads from the end, and the service's stack names the file to fix.
+      return { passed, exitCode: passed ? 0 : 1, output: lines.join(String.fromCharCode(10)) + String.fromCharCode(10) + output, timedOut: false, replay };
     } finally {
       await stopTree(child);
     }
