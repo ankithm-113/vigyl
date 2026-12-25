@@ -304,10 +304,8 @@ export class SelfHealingLoop {
     const pending: PendingPatch[] = [];
     const overlay = new Map<string, string>();
     const sandbox: SandboxRun[] = [];
-    const extras = (): Pick<HealResult, 'sandbox' | 'pending'> => ({
-      ...(sandbox.length === 0 ? {} : { sandbox: [...sandbox] }),
-      ...(deferred && pending.length > 0 ? { pending: [...pending] } : {}),
-    });
+    // Pending patches are handed back only with a verified pass (below), never with a failure.
+    const extras = (): Pick<HealResult, 'sandbox'> => (sandbox.length === 0 ? {} : { sandbox: [...sandbox] });
 
     let attempt = 0;
     let lastExitCode = 1;
@@ -340,7 +338,7 @@ export class SelfHealingLoop {
         onProgress(run.passed ? `✓ The ${verifier.mode} sandbox passed.` : `✗ The ${verifier.mode} sandbox failed (exit ${run.exitCode}${run.timedOut ? ', timed out' : ''}).`);
         if (run.passed) {
           if (deferred) {
-            return { success: true, attempts: attempt, finalExitCode: 0, stoppedBecause: 'success', output: run.output, patches, ...extras() };
+            return { success: true, attempts: attempt, finalExitCode: 0, stoppedBecause: 'success', output: run.output, patches, ...extras(), ...(pending.length === 0 ? {} : { pending: [...pending] }) };
           }
           if (pending.length === 0) {
             // Nothing to apply: the command passes in a clean copy (flaky, or fixed meanwhile). Confirm for real.

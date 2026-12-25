@@ -325,6 +325,19 @@ describe('self-heal with a sandbox', () => {
     assert.equal(appFile(), 'const fixed = 2;' + NL);
   });
 
+  it('defer mode hands back no pending patch when nothing passed', async () => {
+    const executor = new FakeExecutor(workspace);
+    const supervisor = new FakeSupervisor([{ filePath: 'src/app.ts', contents: 'still wrong' + NL, explanation: 'a' }]);
+    const verifier = new ScriptedVerifier([
+      { passed: false, exitCode: 2, output: BUILD_FAILURE },
+      { passed: false, exitCode: 2, output: OTHER_FAILURE },
+    ]);
+    const result = await loop(executor, supervisor, 1).runWithHealing('npm test', noop, { verifier, firstRun: 'verifier', commit: 'defer' });
+    assert.equal(result.success, false);
+    assert.equal(result.pending, undefined);
+    assert.equal(appFile(), 'const broken = foo;' + NL);
+  });
+
   it('commitPending refuses a file that changed after the fix was tested', async () => {
     const executor = new FakeExecutor(workspace);
     const supervisor = new FakeSupervisor([{ filePath: 'src/app.ts', contents: 'const fixed = 3;' + NL, explanation: 'fix' }]);

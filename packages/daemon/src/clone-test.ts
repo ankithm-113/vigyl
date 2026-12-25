@@ -256,6 +256,11 @@ export class CloneTester implements PatchVerifier {
     child.once('exit', (code) => {
       exited = code ?? 1;
     });
+    // A shell that cannot be started is an 'error' event; unhandled, it would crash the daemon.
+    child.once('error', (err) => {
+      output += String.fromCharCode(10) + 'could not start: ' + err.message;
+      exited = exited ?? 127;
+    });
     try {
       const deadline = Date.now() + test.ready_seconds * 1000;
       let ready = false;
