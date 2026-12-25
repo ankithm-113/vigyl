@@ -1,5 +1,6 @@
 {
   "$schema": "https://turbo.build/schema.json",
+  "globalDependencies": ["scripts/run-node-tests.js", "scripts/test-count-reporter.mjs", "scripts/test-preload.js"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],

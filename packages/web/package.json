@@ -10,7 +10,7 @@
     "postbuild": "node --test tests/docs-export.test.mjs",
     "start": "python3 -m http.server 3000 --bind 127.0.0.1 --directory out",
     "typecheck": "tsc --noEmit",
-    "test": "node -e \"require('fs').rmSync('test-dist',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node --test --test-force-exit --test-timeout=120000 \"test-dist/**/*.test.js\""
+    "test": "node -e \"require('fs').rmSync('test-dist',{recursive:true,force:true})\" && tsc -p tsconfig.test.json && node ../../scripts/run-node-tests.js"
   },
   "engines": {
     "node": ">=20.9"
