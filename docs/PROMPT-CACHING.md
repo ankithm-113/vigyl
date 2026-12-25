@@ -40,11 +40,14 @@ upper bound, as before (cache reads are cheaper than the blended rate).
 
 ## Measured
 
-On gpt-4o-mini (2026-12-25), six parses of three probes ("where am I",
-"delete the notes folder", "restart the api", each twice) gave the same
-commands as before (the OpenAI request is byte for byte what it was; only the
-reply's usage is read now) and 0 cached tokens: the parse prompt is about 950
-tokens, under OpenAI's 1,024-token minimum. The Anthropic request shape is
+On gpt-4o-mini (2026-12-25), with no earlier turns, six parses of three
+probes ("where am I", "delete the notes folder", "restart the api", each
+twice) gave the same answer both times (a refusal, a refusal and
+`pm2 restart api`: the first two are the known refusals without earlier turns,
+see MEMORY.md) and 0 cached tokens: the parse prompt is about 950 tokens,
+under OpenAI's 1,024-token minimum. The OpenAI request is byte for byte what
+it was (only the reply's usage is read now), so its outputs cannot have
+moved. The Anthropic request shape is
 checked with a fake transport in `prompt-cache.test.ts`; it has not been run
 against the real Anthropic API here (no key on this machine), so the cache
 hit numbers for Anthropic are still to be measured.
