@@ -664,6 +664,47 @@ out. See [MEMORY.md](MEMORY.md), [SECOND-OPINION.md](SECOND-OPINION.md) and
 | `second_opinion.enabled` | `true` | review every destructive action before it is put to a person; can block, never approve |
 | `second_opinion.timeout_seconds` | `30` | 1 to 300; slower is "unavailable", which still asks |
 
+## Memory teams, context compaction, knowledge and prompt caching
+
+Part 3 (features 149-154). Every block is optional and read with defaults.
+See [MEMORY.md](MEMORY.md), [COMPACTION.md](COMPACTION.md),
+[KNOWLEDGE.md](KNOWLEDGE.md), [REPO-GRAPH.md](REPO-GRAPH.md),
+[INFRA-GRAPH.md](INFRA-GRAPH.md) and [PROMPT-CACHING.md](PROMPT-CACHING.md).
+
+```json
+{
+  "memory": {
+    "enabled": true,
+    "learn": true,
+    "teams": [
+      { "id": "payments", "members": ["123456789", "app:alice-phone"], "services": ["billing-api"] }
+    ]
+  },
+  "context": { "compaction": true },
+  "knowledge": {
+    "enabled": true,
+    "notion_token_env": "NOTION_TOKEN",
+    "confluence": { "base_url": "https://acme.atlassian.net/wiki", "email_env": "CONFLUENCE_EMAIL", "token_env": "CONFLUENCE_TOKEN" },
+    "google_token_env": "GOOGLE_DRIVE_TOKEN"
+  },
+  "llm": { "prompt_cache": true }
+}
+```
+
+| Field | Default | Notes |
+|---|---|---|
+| `memory.teams` | none | each `{ id, members, services? }`; `id` is a-z, 0-9, `-`, `_` (up to 40); `members` are owner ids (a Telegram chat id, `app:<device id>`, `slack:<user id>`); `services` route resolved incidents into the team's episodic memory. Left out: one server-wide memory, as before |
+| `context.compaction` | `true` | compact long output at self-heal, the log analyzer and investigate instead of keeping one end of it |
+| `knowledge.enabled` | `true` | `vigyl knowledge ask` answers from the local knowledge base |
+| `knowledge.notion_token_env` | `NOTION_TOKEN` | the .env name of a Notion integration token (read content only) |
+| `knowledge.confluence.base_url` | none | https only; with `email_env` and `token_env` naming the .env variables of an Atlassian API token |
+| `knowledge.google_token_env` | `GOOGLE_DRIVE_TOKEN` | the .env name of an OAuth access token with `drive.readonly` |
+| `llm.prompt_cache` | `true` | send Anthropic system prompts as one cached block; OpenAI caches on its own |
+
+Catalog services also take `paths` (CODEOWNERS-style globs) for the repo
+graph, and the MCP hints `database`, `queue`, `host`, `dns_name` and
+`dns_zone` for the infrastructure graph.
+
 ## Schedules and workflows
 
 Schedules live in `<workspace>/.vigyl/schedules.json` (0600) and workflows in
