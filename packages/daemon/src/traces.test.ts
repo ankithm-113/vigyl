@@ -105,6 +105,14 @@ describe('trace records', () => {
     assert.deepEqual(record.approvals.map((a) => a.event), ['requested', 'approved']);
     assert.equal(typeof record.approvals[1]!.waitMs, 'number');
     assert.equal(typeof record.commands[0]!.approvalWaitMs, 'number');
+    assert.ok(!fs.readFileSync(path.join(store.dir, id + '.json'), 'utf8').includes('appr-1'), 'only a one-way ref to the approval is kept');
+
+    // An approve() the store refuses (another owner) is recorded as refused and leaves the request waiting.
+    const waiting = await runObserved({ kind: 'command', request: 'deploy' }, async () => ({ status: 'approval_required', approvalId: 'appr-3', reasons: [] }));
+    await runObserved({ kind: 'approval', request: 'approval', approvalId: 'appr-3', decision: 'approved' }, async () => ({ status: 'rejected', reason: 'not yours' }));
+    const real = await runObserved({ kind: 'approval', request: 'approval', approvalId: 'appr-3', decision: 'approved' }, async () => ({ status: 'completed', description: 'Deployed' }));
+    assert.equal((real as unknown as { traceId: string }).traceId, (waiting as unknown as { traceId: string }).traceId);
+    assert.deepEqual(store.load((waiting as unknown as { traceId: string }).traceId)!.approvals.map((a) => a.event), ['requested', 'refused', 'approved']);
 
     const second = await runObserved({ kind: 'command', request: 'drop table' }, async () => ({ status: 'approval_required', approvalId: 'appr-2', reasons: [] }));
     observeDenial('appr-2', true);

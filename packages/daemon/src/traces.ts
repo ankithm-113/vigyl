@@ -72,8 +72,10 @@ export interface TraceCommand {
 }
 
 export interface TraceApproval {
-  event: 'requested' | 'approved' | 'denied';
+  /** refused: an approve() the approval store did not accept (another owner, expired, busy). */
+  event: 'requested' | 'approved' | 'denied' | 'refused';
   at: string;
+  /** A one-way ref to the approval (as in the audit log), never the id itself. */
   approvalId?: string;
   reasons?: string[];
   waitMs?: number;

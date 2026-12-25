@@ -2035,7 +2035,7 @@ export class VigylDaemon {
   ): Promise<CommandResult> {
     if (!this.running) throw new DaemonNotStartedError();
     // Part 3: the approval continues the trace of the request that asked for it.
-    return runObserved({ kind: 'approval', request: 'approval ' + approvalId.slice(0, 12), owner: options.owner === undefined ? undefined : String(options.owner), approvalId, decision: 'approved' },
+    return runObserved({ kind: 'approval', request: 'an approval', owner: options.owner === undefined ? undefined : String(options.owner), approvalId, decision: 'approved' },
       () => this.approveObserved(approvalId, onProgress, options));
   }
 

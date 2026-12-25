@@ -18,6 +18,7 @@
  * and a span or record that cannot be written is simply not written.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 import type { z } from 'zod/v4';
 import { checkClaims, type EvidenceCommand, type EvidenceTool } from './claims';
 import { SupervisorError } from './errors';
@@ -372,6 +373,14 @@ interface PendingTrace {
   requestedAt: number;
 }
 
+/**
+ * Approval ids are handles to act on; a record keeps the same one-way ref the
+ * audit log uses (audit-log.ts approvalRef), never the id itself.
+ */
+function approvalRef(approvalId: string): string {
+  return createHash('sha256').update('vigyl-approval:' + approvalId).digest('hex').slice(0, 16);
+}
+
 /** Approval id to the trace that asked for it. Bounded: the oldest go first. */
 const pendingApprovals = new Map<string, PendingTrace>();
 const MAX_PENDING = 500;
@@ -421,14 +430,6 @@ export async function runObserved<T>(meta: RunMeta, work: () => Promise<T>): Pro
   if (traces !== undefined) {
     safely('trace start', () => {
       record = (pending === undefined ? undefined : traces.load(traceId)) ?? newTraceRecord(traceId, meta.kind, meta.request, new Date(started), meta.owner);
-      if (meta.decision !== undefined) {
-        pushBounded(record, record.approvals, {
-          event: meta.decision,
-          at: new Date(started).toISOString(),
-          ...(meta.approvalId === undefined ? {} : { approvalId: meta.approvalId }),
-          ...(pending === undefined ? {} : { waitMs: Math.max(0, started - pending.requestedAt) }),
-        });
-      }
     });
   }
   const context: RunContext = {
@@ -456,6 +457,18 @@ export async function runObserved<T>(meta: RunMeta, work: () => Promise<T>): Pro
       : stringField(result, 'reason') ?? stringField(result, 'description') ?? stringField(result, 'message') ?? '';
     const approvalId = stringField(result, 'approvalId');
     if (status === 'approval_required' && approvalId !== undefined) rememberApproval(approvalId, traceId);
+    // An approve() the store refused (another owner, expired, busy) did not approve anything:
+    // it is recorded as refused, and the request it named keeps waiting for its real answer.
+    const refused = meta.decision === 'approved' && ['rejected', 'busy', 'error', 'limit_reached'].includes(status);
+    if (refused && pending !== undefined && meta.approvalId !== undefined) pendingApprovals.set(meta.approvalId, pending);
+    if (record !== undefined && meta.decision !== undefined) {
+      pushBounded(record, record.approvals, {
+        event: refused ? 'refused' : meta.decision,
+        at: new Date(started).toISOString(),
+        ...(meta.approvalId === undefined ? {} : { approvalId: approvalRef(meta.approvalId) }),
+        ...(pending === undefined ? {} : { waitMs: Math.max(0, started - pending.requestedAt) }),
+      });
+    }
     claims = thrown === undefined ? checkClaims(finalText(result), context.evidence) : [];
 
     if (record !== undefined && traces !== undefined) {
@@ -464,7 +477,7 @@ export async function runObserved<T>(meta: RunMeta, work: () => Promise<T>): Pro
         pushBounded(record, record.approvals, {
           event: 'requested',
           at: new Date(ended).toISOString(),
-          ...(approvalId === undefined ? {} : { approvalId }),
+          ...(approvalId === undefined ? {} : { approvalId: approvalRef(approvalId) }),
           ...(Array.isArray(reasons) ? { reasons: reasons.filter((r): r is string => typeof r === 'string').map((r) => cleanText(r, 300)) } : {}),
         });
       }
@@ -517,7 +530,7 @@ export function observeDenial(approvalId: string, denied: boolean): void {
     const record = traces?.load(pending.traceId);
     if (traces === undefined || record === undefined) return;
     const at = now();
-    pushBounded(record, record.approvals, { event: 'denied', at: new Date(at).toISOString(), approvalId, waitMs: Math.max(0, at - pending.requestedAt) });
+    pushBounded(record, record.approvals, { event: 'denied', at: new Date(at).toISOString(), approvalId: approvalRef(approvalId), waitMs: Math.max(0, at - pending.requestedAt) });
     record.outcome = { status: 'denied', summary: 'The approval was denied; nothing ran.' };
     record.endedAt = new Date(at).toISOString();
     traces.save(record);
