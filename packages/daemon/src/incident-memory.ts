@@ -207,6 +207,24 @@ export class IncidentMemory {
     return doc;
   }
 
+  /** Correct an indexed incident's title, root cause or fix (part 3, feature 149). Re-indexes its terms. */
+  update(id: string, fields: { title?: string; rootCause?: string; fix?: string }): IndexedIncident | undefined {
+    const docs = this.load();
+    const doc = docs.find((entry) => entry.id === id);
+    if (doc === undefined) return undefined;
+    if (fields.title !== undefined) doc.title = cleanIncidentText(fields.title, MAX_FIELD);
+    if (fields.rootCause !== undefined) doc.rootCause = cleanIncidentText(fields.rootCause, MAX_FIELD);
+    if (fields.fix !== undefined) doc.fix = cleanIncidentText(fields.fix, MAX_FIELD);
+    const tokens = tokenize([doc.title, doc.service ?? '', doc.symptoms, doc.rootCause, doc.fix].join(' '));
+    doc.terms = {};
+    for (const token of tokens) doc.terms[token] = (doc.terms[token] ?? 0) + 1;
+    doc.length = tokens.length;
+    // The text changed, so an old embedding no longer describes it.
+    delete doc.embedding;
+    this.save(docs);
+    return doc;
+  }
+
   remove(id: string): boolean {
     const docs = this.load();
     const kept = docs.filter((doc) => doc.id !== id);

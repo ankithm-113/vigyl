@@ -59,6 +59,10 @@ export interface StructuredResponse<T> {
   parsed: T | undefined;
   stopReason: string;
   totalTokens: number;
+  /** Part 3 feature 154: prompt tokens served from the provider's cache, when it reports them. */
+  cacheReadTokens?: number;
+  /** Prompt tokens written to the cache (Anthropic only). */
+  cacheWriteTokens?: number;
 }
 
 export interface LlmProvider {
@@ -70,6 +74,39 @@ export interface LlmProvider {
 export interface ProviderOptions {
   /** llm.offline: refuse to send anything off this machine. */
   offline?: boolean;
+}
+
+/*
+ * Part 3 feature 154: prompt caching. Structure only, never wording.
+ *
+ * Anthropic caches a prefix the request marks with cache_control; the render
+ * order is tools, then system, then messages. Every Vigyl prompt puts the
+ * stable part (the rules, the command mappings, the tool list, the catalog
+ * and guidance a prompt carries) in the system prompt and everything that
+ * changes per request (the request, memory, recent output, evidence) in the
+ * user message. So the system prompt is sent as one text block marked
+ * ephemeral (5 minutes), byte for byte the same text as before. A prefix below
+ * the model's minimum (512 to 4,096 tokens depending on the model) is simply
+ * not cached: no error, cache_creation_input_tokens stays 0.
+ *
+ * OpenAI caches automatically from 1,024 prompt tokens when the start of the
+ * prompt repeats; the system message already comes first, so nothing
+ * changes there except recording usage.prompt_tokens_details.cached_tokens.
+ */
+let promptCache = true;
+
+/** Set once by the daemon from llm.prompt_cache (default on). */
+export function configurePromptCache(on: boolean): void {
+  promptCache = on;
+}
+
+export function promptCacheEnabled(): boolean {
+  return promptCache;
+}
+
+/** The Anthropic system field: the same text, as a cached block when caching is on. */
+export function anthropicSystem(system: string, cache = promptCache): string | Array<{ type: 'text'; text: string; cache_control: { type: 'ephemeral' } }> {
+  return cache && system !== '' ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : system;
 }
 
 // ---------------------------------------------------------------------------
@@ -86,6 +123,16 @@ interface Attempt {
   malformed?: boolean;
   stopReason: string;
   totalTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+}
+
+function withCache<T>(response: StructuredResponse<T>, read: number, write: number): StructuredResponse<T> {
+  return {
+    ...response,
+    ...(read > 0 ? { cacheReadTokens: read } : {}),
+    ...(write > 0 ? { cacheWriteTokens: write } : {}),
+  };
 }
 
 /** One ask and one retry: a model that slips once usually gets it right the second time. */
@@ -111,14 +158,18 @@ async function validated<S extends z.ZodType>(
   attempt: () => Promise<Attempt>,
 ): Promise<StructuredResponse<z.infer<S>>> {
   let tokens = 0;
+  let cacheRead = 0;
+  let cacheWrite = 0;
   let problem = 'was empty';
   for (let i = 0; i < VALIDATION_ATTEMPTS; i += 1) {
     const result = await attempt();
     tokens += result.totalTokens;
+    cacheRead += result.cacheReadTokens ?? 0;
+    cacheWrite += result.cacheWriteTokens ?? 0;
     // A refusal or a truncation: no answer at all. Callers have their own
     // wording for those, and asking again does not change them.
     if (result.value === undefined && result.text === undefined && result.malformed !== true) {
-      return { parsed: undefined, stopReason: result.stopReason, totalTokens: tokens };
+      return withCache<z.infer<S>>({ parsed: undefined, stopReason: result.stopReason, totalTokens: tokens }, cacheRead, cacheWrite);
     }
     let candidate: unknown = result.value;
     if (candidate === undefined && result.text !== undefined) {
@@ -133,7 +184,7 @@ async function validated<S extends z.ZodType>(
     } else {
       const check = req.schema.safeParse(candidate);
       if (check.success) {
-        return { parsed: check.data as z.infer<S>, stopReason: result.stopReason, totalTokens: tokens };
+        return withCache({ parsed: check.data as z.infer<S>, stopReason: result.stopReason, totalTokens: tokens }, cacheRead, cacheWrite);
       }
       problem = 'did not match the expected shape';
     }
@@ -215,10 +266,12 @@ export class OpenAIProvider implements LlmProvider {
         const choice = completion.choices[0];
         // A refusal fills message.refusal and leaves parsed null.
         const parsed = choice?.message.refusal ? undefined : (choice?.message.parsed ?? undefined);
+        const cached = completion.usage?.prompt_tokens_details?.cached_tokens ?? 0;
         return {
           ...(parsed === undefined ? {} : { value: parsed }),
           stopReason: choice?.message.refusal ? 'refusal' : (choice?.finish_reason ?? 'unknown'),
           totalTokens: completion.usage?.total_tokens ?? 0,
+          ...(cached > 0 ? { cacheReadTokens: cached } : {}),
         };
       } catch (err) {
         // The SDK throws on truncation rather than returning a partial object.
@@ -277,17 +330,23 @@ export class AnthropicProvider implements LlmProvider {
           {
             model: this.model,
             max_tokens: req.maxTokens,
-            system: req.system,
+            system: anthropicSystem(req.system),
             messages: [{ role: 'user', content: req.user }],
             output_config: { format: zodOutputFormat(req.schema) },
           },
           { timeout: req.timeoutMs },
         );
         const parsed = response.parsed_output ?? undefined;
+        // input_tokens counts only the uncached part, so the cached parts are
+        // added back: the total (and the spend estimate) means what it did.
+        const cacheRead = response.usage.cache_read_input_tokens ?? 0;
+        const cacheWrite = response.usage.cache_creation_input_tokens ?? 0;
         return {
           ...(parsed === undefined ? {} : { value: parsed }),
           stopReason: response.stop_reason ?? 'unknown',
-          totalTokens: response.usage.input_tokens + response.usage.output_tokens,
+          totalTokens: response.usage.input_tokens + cacheRead + cacheWrite + response.usage.output_tokens,
+          ...(cacheRead > 0 ? { cacheReadTokens: cacheRead } : {}),
+          ...(cacheWrite > 0 ? { cacheWriteTokens: cacheWrite } : {}),
         };
       } catch (err) {
         if (isOutputParseError(err)) return { malformed: true, stopReason: 'invalid_output', totalTokens: 0 };

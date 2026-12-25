@@ -69,6 +69,8 @@ export interface IncidentServiceOptions {
   poster?: StatusUpdatePoster;
   approvalTimeoutSeconds?: number;
   now?: () => Date;
+  /** Part 3 feature 149: layered memory clears the incident's short-term notes and fills team indexes. */
+  onResolved?: (incident: Incident) => Promise<void>;
 }
 
 export class IncidentService {
@@ -132,8 +134,19 @@ export class IncidentService {
       outcome: 'success',
       detail: { from: before.status, to: status },
     });
-    if (status === 'resolved') await this.memory.add(incident);
+    if (status === 'resolved') {
+      await this.memory.add(incident);
+      await this.resolvedHook(incident);
+    }
     return incident;
+  }
+
+  private async resolvedHook(incident: Incident): Promise<void> {
+    try {
+      await this.options.onResolved?.(incident);
+    } catch {
+      // Layered memory is a courtesy; resolving never fails because of it.
+    }
   }
 
   setSeverity(id: string, severity: IncidentSeverity, by: string): Incident {
@@ -156,7 +169,10 @@ export class IncidentService {
   /** Symptoms, root cause, fix or public title. A resolved incident is re-indexed. */
   async setDetails(id: string, details: IncidentDetails, by: string): Promise<Incident> {
     const incident = this.store.setDetails(id, details, by);
-    if (incident.status === 'resolved') await this.memory.add(incident);
+    if (incident.status === 'resolved') {
+      await this.memory.add(incident);
+      await this.resolvedHook(incident);
+    }
     return incident;
   }
 
