@@ -1784,3 +1784,4 @@ export {
   type ObservedAlert as GameDayObservedAlert,
   type PlannedStep as GameDayPlannedStep,
 } from './gameday';
+export { opsChildEnv, runOps } from './ops-cli';

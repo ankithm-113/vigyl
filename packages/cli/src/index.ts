@@ -1112,6 +1112,87 @@ policyCommand
     finish(policyTest(command, flags));
   });
 
+// `vigyl autonomy ...` and `vigyl gameday ...` (part 3, features 168 and 173).
+const autonomyCommand = program
+  .command('autonomy')
+  .description('Autonomy levels per service and action type (.vigyl/autonomy.json). Destructive actions always ask.');
+
+autonomyCommand
+  .command('show')
+  .description('Every level other than the default L1, and the pending raises')
+  .argument('[service]', 'only this service')
+  .action(async (service?: string) => {
+    const { autonomyShow } = await import('./commands/autonomy');
+    finish(autonomyShow(service));
+  });
+
+autonomyCommand
+  .command('set')
+  .description('Lower a level now, or ask for a raise above L1 (which then needs: vigyl autonomy approve <id>)')
+  .argument('<service>', 'the service, as Vigyl names it in approval cards')
+  .argument('<action>', 'restart_stateless, restart, cache_clear, log_rotate, ci_retry, scale, deploy or write')
+  .argument('<level>', 'L0 to L4')
+  .action(async (service: string, action: string, level: string) => {
+    const { autonomySet } = await import('./commands/autonomy');
+    finish(autonomySet(service, action, level));
+  });
+
+autonomyCommand
+  .command('approve')
+  .description('Approve a pending raise (yours or an earned-trust proposal), as the machine owner')
+  .argument('<id>', 'au_...')
+  .action(async (id: string) => {
+    const { autonomyDecide } = await import('./commands/autonomy');
+    finish(autonomyDecide(id, true));
+  });
+
+autonomyCommand
+  .command('deny')
+  .description('Deny a pending raise')
+  .argument('<id>', 'au_...')
+  .action(async (id: string) => {
+    const { autonomyDecide } = await import('./commands/autonomy');
+    finish(autonomyDecide(id, false));
+  });
+
+const gamedayCommand = program
+  .command('gameday')
+  .description('Chaos game days in staging (.vigyl/gamedays/<name>.json): every step asks, abort reverts');
+
+gamedayCommand
+  .command('plan')
+  .description('What each step would do and how it is undone; runs nothing')
+  .argument('<scenario>', 'the scenario name')
+  .action(async (scenario: string) => {
+    const { gamedayPlan } = await import('./commands/autonomy');
+    finish(gamedayPlan(scenario));
+  });
+
+gamedayCommand
+  .command('run')
+  .description('Run the drill; every step needs its own typed yes')
+  .argument('<scenario>', 'the scenario name')
+  .action(async (scenario: string) => {
+    const { gamedayRun } = await import('./commands/autonomy');
+    finish(await gamedayRun(scenario));
+  });
+
+gamedayCommand
+  .command('abort')
+  .description('Stop the drill and revert what it can (temp files, stopped services, latency)')
+  .action(async () => {
+    const { gamedayAbort } = await import('./commands/autonomy');
+    finish(await gamedayAbort());
+  });
+
+gamedayCommand
+  .command('report')
+  .description('Did an alert fire and a runbook match within the expected time, step by step')
+  .action(async () => {
+    const { gamedayReport } = await import('./commands/autonomy');
+    finish(gamedayReport());
+  });
+
 // `vigyl release-notes` and `vigyl freeze ...` (part 2, features 86 and 88).
 program
   .command('release-notes')
