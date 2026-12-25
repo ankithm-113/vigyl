@@ -52,6 +52,23 @@ export interface StructuredRequest<S extends z.ZodType> {
   timeoutMs: number;
   /** Human phrase for error messages: "parse the command". */
   what: string;
+  /**
+   * Part 3 feature 164: one image beside the user text (image-diagnosis.ts
+   * validates it first). Only OpenAI, Anthropic and Gemini send it; every
+   * other provider refuses a request that carries one, rather than drop it.
+   */
+  image?: ModelImage;
+}
+
+/** A PNG or JPEG, already checked for type and size, as base64. */
+export interface ModelImage {
+  mime: 'image/png' | 'image/jpeg';
+  base64: string;
+}
+
+/** Thrown before any request by a provider that cannot take an image. */
+function refuseImage(label: string): never {
+  throw new SupervisorError(label + ' is not set up to read images here. Use an OpenAI, Anthropic or Gemini model for screenshots (docs/IMAGES.md).', 'api');
 }
 
 export interface StructuredResponse<T> {
@@ -205,7 +222,15 @@ export class OpenAIProvider implements LlmProvider {
             temperature: 0,
             messages: [
               { role: 'system', content: req.system },
-              { role: 'user', content: req.user },
+              req.image === undefined
+                ? { role: 'user', content: req.user }
+                : {
+                    role: 'user',
+                    content: [
+                      { type: 'text', text: req.user },
+                      { type: 'image_url', image_url: { url: 'data:' + req.image.mime + ';base64,' + req.image.base64 } },
+                    ],
+                  },
             ],
             response_format: zodResponseFormat(req.schema, req.schemaName),
           },
@@ -278,7 +303,17 @@ export class AnthropicProvider implements LlmProvider {
             model: this.model,
             max_tokens: req.maxTokens,
             system: req.system,
-            messages: [{ role: 'user', content: req.user }],
+            messages: [
+              req.image === undefined
+                ? { role: 'user', content: req.user }
+                : {
+                    role: 'user',
+                    content: [
+                      { type: 'image', source: { type: 'base64', media_type: req.image.mime, data: req.image.base64 } },
+                      { type: 'text', text: req.user },
+                    ],
+                  },
+            ],
             output_config: { format: zodOutputFormat(req.schema) },
           },
           { timeout: req.timeoutMs },
@@ -506,6 +541,7 @@ export class OllamaProvider implements LlmProvider {
 
   structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
     const label = 'Ollama (' + this.model + ')';
+    if (req.image !== undefined) refuseImage(label);
     return validated(req, label, async () => {
       const reply = asRecord(
         await modelHttp({
@@ -564,6 +600,7 @@ export class OpenAICompatibleProvider implements LlmProvider {
 
   structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
     const label = this.title + ' (' + this.model + ')';
+    if (req.image !== undefined) refuseImage(label);
     return validated(req, label, async () => {
       const reply = asRecord(
         await modelHttp({
@@ -723,7 +760,12 @@ export class GeminiProvider implements LlmProvider {
           headers: { 'x-goog-api-key': this.apiKey },
           body: {
             systemInstruction: { parts: [{ text: req.system }] },
-            contents: [{ role: 'user', parts: [{ text: req.user }] }],
+            contents: [
+              {
+                role: 'user',
+                parts: req.image === undefined ? [{ text: req.user }] : [{ text: req.user }, { inline_data: { mime_type: req.image.mime, data: req.image.base64 } }],
+              },
+            ],
             generationConfig: {
               temperature: 0,
               maxOutputTokens: req.maxTokens,

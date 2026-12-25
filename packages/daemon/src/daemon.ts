@@ -52,6 +52,7 @@ import {
   resultToText,
   toolGate,
   type McpToolCall,
+  type McpCallResult,
 } from './mcp-guy';
 import { Executor, resolveShell } from './executor';
 import { ChannelRegistry } from './channels/registry';
@@ -182,6 +183,9 @@ import { commandRisk as policyCommandRisk } from './policy';
 import { loadCatalog } from './catalog';
 import { InjectionScope, addInjectionReasons, checkUntrusted, currentInjectionScope, injectionWarning, withInjectionScope, type InjectionHit } from './injection-shield';
 import { SecurityTrust, parseSecurityCommand } from './security-trust';
+import type { InboxApprovalInput, InboxSources, InboxSummaryInput } from './inbox';
+import type { PendingApproval as InboxPending } from './hitl';
+import { ReadOnlyHub } from './read-only';
 import { safeModeRules, withSafeMode, type SafeModeRules } from './safe-mode';
 
 export const DAEMON_VERSION = '1.9.0';
@@ -3037,6 +3041,87 @@ export class VigylDaemon {
     const command = this.approvals.peek(approvalId);
     if (command !== undefined) return commandRisk(command.subject);
     return undefined;
+  }
+
+  /**
+   * Part 3 feature 167: what the agent inbox (inbox.ts) lists, read on each
+   * call. A view only: answering an item goes through approve() and deny()
+   * as for any other approval. The CI healer keeps its store private and is
+   * not listed; its approvals still reach the chats as before.
+   */
+  inboxSources(): InboxSources {
+    const from = <T>(store: string, list: readonly InboxPending<T>[], what: (subject: T) => string, step?: (subject: T) => number): InboxApprovalInput[] =>
+      list.map((a) => ({
+        id: a.id,
+        store,
+        what: what(a.subject),
+        reasons: a.reasons,
+        requestedAt: a.requestedAt,
+        expiresAt: a.expiresAt,
+        ...(a.owner === undefined ? {} : { owner: a.owner }),
+        ...(a.delegates === undefined ? {} : { delegates: a.delegates }),
+        ...(a.approvers === undefined ? {} : { approvers: a.approvers }),
+        ...(step === undefined ? {} : { step: step(a.subject) }),
+      }));
+    const stateDir = this.auditState;
+    return {
+      approvals: () => [
+        ...from('commands', this.approvals.list(), (s) => s.command),
+        ...from('tools', this.toolApprovals.list(), (s) => s.tool + (s.description === '' ? '' : ': ' + s.description)),
+        ...from('grants', this.grantApprovals.list(), (s) => 'grant ' + s.scope + ' to ' + s.user + ' for ' + s.minutes + ' min'),
+        ...from('suggestions', this.suggestionApprovals.list(), (s) => 'policy suggestion: ' + s.summary),
+        ...from('schedules', this.scheduler.drafts.list(), (s) => 'schedule (' + s.definition.cron + '): ' + s.definition.request),
+        ...from('workflows', this.workflows.approvals.list(), (s) => 'workflow ' + s.workflow.name + ' step ' + (s.index + 1) + ': ' + (s.workflow.steps[s.index]?.run ?? '')),
+        ...from('runbooks', this.runbooks.approvals.list(), (s) => 'runbook ' + s.runbook.title + ' step ' + (s.index + 1) + ': ' + (s.runbook.steps[s.index]?.text ?? ''), (s) => s.index),
+        ...from('handovers', this.teamProcess.handovers.approvals.list(), (s) => 'send handover ' + s.handoverId),
+        ...from('security', this.securityTrust.approvals.list(), (s) => 'security: ' + s.kind),
+        ...from('dev_workflow', this.devWorkflow.approvals.list(), (s) => 'dev workflow: ' + (s.kind === 'tool' ? s.call.tool : s.kind)),
+      ],
+      risk: (id) => this.approvalRisk(id),
+      incidents: () => this.incidents.list().map((i) => ({ id: i.id, severity: i.severity, status: i.status })),
+      summaries: () => {
+        const out: InboxSummaryInput[] = [];
+        for (const record of this.teamProcess.handovers.list()) {
+          const at = Date.parse(record.createdAt);
+          if (!Number.isFinite(at)) continue;
+          const outgoing = record.facts.outgoing.deviceId;
+          const incoming = record.facts.incoming?.deviceId;
+          out.push({
+            id: record.id,
+            kind: 'handover',
+            title: 'Handover from ' + record.facts.outgoing.name + ' (' + record.status + ')',
+            at,
+            readableBy: (viewer) => String(viewer) === outgoing || (record.status === 'sent' && incoming !== undefined && String(viewer) === incoming),
+          });
+        }
+        let names: string[] = [];
+        try {
+          names = fs.readdirSync(path.join(stateDir, 'postmortems'));
+        } catch {
+          names = [];
+        }
+        for (const name of names.filter((n) => n.endsWith('.md')).slice(0, 200)) {
+          const id = name.slice(0, -3);
+          try {
+            const at = fs.statSync(path.join(stateDir, 'postmortems', name)).mtimeMs;
+            const incident = this.incidents.get(id);
+            out.push({ id, kind: 'postmortem', title: 'Postmortem: ' + (incident?.title ?? id), at });
+          } catch {
+            // gone since the listing
+          }
+        }
+        return out;
+      },
+    };
+  }
+
+  /**
+   * Part 3 feature 165: one read-only MCP tool call for a generated panel
+   * (prom_query, datadog_query_metrics). ReadOnlyHub refuses anything that
+   * is not declared read-only, exactly as for an investigation.
+   */
+  readOnlyToolCall(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
+    return new ReadOnlyHub(this.mcp).callTool(name, args);
   }
 
   /** findTool, hitl.require_for and the security layer, as runbooks and workflows see them. */
