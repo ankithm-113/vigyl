@@ -98,7 +98,7 @@ describe('feature 149: team-scoped memory through the daemon', () => {
     assert.ok(s.contexts[1]?.memory?.includes('pm2 as billing'));
   });
 
-  it('/note keeps a short-term note for the session; relevant ones reach the Supervisor; /note clear drops them', async (t) => {
+  it('/note keeps a short-term note for the session, never in the Supervisor context; /note clear drops it', async (t) => {
     const { d, s } = await start(t);
     const noted = await d.handleCommand('/note the billing pool was raised to 40 an hour ago', noop, { owner: 42 });
     assert.ok(noted.status === 'tool_result' && noted.text.startsWith('Noted as s-'));
@@ -106,10 +106,7 @@ describe('feature 149: team-scoped memory through the daemon', () => {
     assert.ok(listed.status === 'tool_result' && listed.text.includes('[short]'));
     s.parses.push(parsed('psql -c "show pool"'));
     await d.handleCommand('check the billing pool', noop, { owner: 42 });
-    assert.ok(s.contexts[0]?.memory?.includes('raised to 40'));
-    s.parses.push(parsed('ls'));
-    await d.handleCommand('where am I', noop, { owner: 42 });
-    assert.equal(s.contexts[1]?.memory, undefined, 'an unrelated request gets the prompt it always got');
+    assert.equal(s.contexts[0]?.memory, undefined, 'notes moved deletes to refusals on the real model, so the Supervisor never gets them');
     const cleared = await d.handleCommand('/note clear', noop, { owner: 42 });
     assert.ok(cleared.status === 'tool_result' && cleared.text.includes('Dropped 1'));
     assert.equal((await d.handleCommand('/note anything', noop, { owner: 42, unattended: true })).status, 'rejected');

@@ -2223,7 +2223,8 @@ export class VigylDaemon {
   private memoryContext(request: string, owner?: ApprovalOwner): string | undefined {
     if (!this.memoryEnabled) return undefined;
     try {
-      return this.layeredMemory.contextFor(request, this.layeredMemory.scopeFor(owner), owner === undefined ? undefined : this.memorySession(owner));
+      // Facts only: short-term notes in this block moved in-workspace deletes to refusals (docs/MEMORY.md).
+      return this.layeredMemory.contextFor(request, this.layeredMemory.scopeFor(owner));
     } catch {
       return undefined;
     }

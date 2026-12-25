@@ -19,11 +19,17 @@
  * and the CLI on the server, being the operator, may name any scope.
  *
  * RETRIEVAL keeps feature 61's rule: the Supervisor gets only facts that
- * share a word with the request (ServerMemory.contextText), and short-term
- * notes the same way, after them, inside the same 1,500-character cap. A
- * request that shares no word with anything gets exactly the prompt it got
- * before. Episodic memory is not given to the Supervisor at all: it answers
- * "have we seen this before?" for incidents and investigations, as it did.
+ * share a word with the request (ServerMemory.contextText), from the
+ * caller's scope. A request that shares no word with anything gets exactly
+ * the prompt it got before. Short-term notes are NOT given to the Supervisor:
+ * measured on the real model (docs/MEMORY.md), two relevant notes in the
+ * memory block turned "delete the api folder" from rm -rf api (4 of 4 with
+ * facts only) into a refusal (4 of 4), and "delete the notes folder" into a
+ * refusal in 2 to 3 of 4, whatever the notes said. They are for the people
+ * on the incident (/notes, the dashboard), and relevantNotes() is there for
+ * a caller that measures its own prompt. Episodic memory is not given to the
+ * Supervisor either: it answers "have we seen this before?" for incidents
+ * and investigations, as it did.
  */
 import { createHash, randomBytes } from 'node:crypto';
 import * as path from 'node:path';
@@ -304,16 +310,19 @@ export class LayeredMemory {
   }
 
   /**
-   * What the Supervisor is given for a request: the scope's relevant facts
-   * (exactly ServerMemory.contextText) and then the session's relevant
-   * short-term notes, inside the same cap. Undefined when nothing is relevant.
+   * What the Supervisor is given for a request: the scope's relevant facts,
+   * exactly ServerMemory.contextText. Undefined when nothing is relevant, so
+   * the prompt stays as it was. No short-term notes (see the header).
    */
-  contextFor(request: string, scope: MemoryScope, session?: string, maxChars = MEMORY_CONTEXT_CHARS): string | undefined {
-    const facts = this.semantic(scope).contextText(request, maxChars);
-    if (session === undefined) return facts;
+  contextFor(request: string, scope: MemoryScope, maxChars = MEMORY_CONTEXT_CHARS): string | undefined {
+    return this.semantic(scope).contextText(request, maxChars);
+  }
+
+  /** A session's short-term notes that share a word with the request, as "- text" lines. Not used in any prompt today. */
+  relevantNotes(request: string, scope: MemoryScope, session: string, maxChars = MEMORY_CONTEXT_CHARS): string[] {
     const wanted = relevantWords(request);
-    const lines = facts === undefined ? [] : facts.split(NL);
-    let used = lines.reduce((sum, line) => sum + line.length + 1, 0);
+    const lines: string[] = [];
+    let used = 0;
     for (const note of this.short.list(scope, session)) {
       let relevant = false;
       for (const word of relevantWords(note.text)) {
@@ -328,7 +337,7 @@ export class LayeredMemory {
       lines.push(line);
       used += line.length + 1;
     }
-    return lines.length === 0 ? undefined : lines.join(NL);
+    return lines;
   }
 
   /** The teams an incident belongs to: by its service, or by who opened it. */

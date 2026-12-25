@@ -89,16 +89,18 @@ test('retrieval gives only relevant facts, and nothing for an unrelated request'
   assert.equal(memory.contextFor('show the api logs', SERVER_SCOPE), new ServerMemory({ stateDir }).contextText('show the api logs'));
 });
 
-test('short-term notes are relevant-only, per session, and cleared when the incident resolves', async () => {
+test('short-term notes are relevant-only, per session, never in the Supervisor context, and cleared when the incident resolves', async () => {
   const stateDir = tmp();
   const memory = new LayeredMemory({ stateDir, teams: TEAMS });
   const scope = memory.scopeFor('app:alice');
   const added = memory.short.add(scope, 'inc-1', 'the billing pool was raised to 40 during this incident');
   assert.ok(added.ok);
   memory.short.add(scope, 'inc-2', 'unrelated note for search reindex');
-  assert.match(memory.contextFor('check the billing pool', scope, 'inc-1') ?? '', new RegExp('raised to 40'));
-  assert.equal(memory.contextFor('check the billing pool', scope, 'inc-2'), undefined);
-  assert.equal(memory.contextFor('where am I', scope, 'inc-1'), undefined);
+  assert.deepEqual(memory.relevantNotes('check the billing pool', scope, 'inc-1'), ['- the billing pool was raised to 40 during this incident']);
+  assert.deepEqual(memory.relevantNotes('check the billing pool', scope, 'inc-2'), []);
+  assert.deepEqual(memory.relevantNotes('where am I', scope, 'inc-1'), []);
+  // Measured on the real model: notes in the Supervisor block turned deletes into refusals.
+  assert.equal(memory.contextFor('check the billing pool', scope), undefined);
   // Nothing written to disk for the short layer.
   assert.equal(fs.existsSync(path.join(stateDir, 'memory-scopes')), false);
   const result = await memory.onIncidentResolved(incident('inc-1', { service: 'billing-api' }));
