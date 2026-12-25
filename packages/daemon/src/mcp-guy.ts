@@ -19,6 +19,7 @@ import { logger } from './logger';
 import type { AgentStateReporter } from './agent-state';
 import { resolveVaultEnv, scrubResolvedSecrets } from './vault-refs';
 import { maskToolResult } from './data-mask';
+import { agentMeta, type OutboundIdentity } from './agent-identity';
 
 /** A server the daemon should spawn and talk to. */
 export interface McpServerConfig {
@@ -40,6 +41,12 @@ export interface McpServerConfig {
   enabled?: boolean;
   /** Plugin tools the operator chose to run without approval. Their risk. */
   trust_tools?: readonly string[];
+  /**
+   * Part 3 feature 135: send the acting agent's id (and, after a human
+   * approval, a delegation token) in each tools/call `_meta`. Off by default:
+   * some servers reject fields they do not know.
+   */
+  agent_identity?: boolean;
 }
 
 /** A tool, as discovered. */
@@ -255,7 +262,7 @@ export interface McpClientLike {
       annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
     }>;
   }>;
-  callTool(request: { name: string; arguments: Record<string, unknown> }): Promise<unknown>;
+  callTool(request: { name: string; arguments: Record<string, unknown>; _meta?: Record<string, unknown> }): Promise<unknown>;
   close(): Promise<void>;
 }
 
@@ -384,15 +391,20 @@ export class McpHub {
    * this is reached. Keeping the two apart means a future caller cannot
    * accidentally inherit a "already approved" flag from somewhere.
    */
-  async callTool(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
-    if (!this.agentState) return this.callToolImpl(name, args);
-    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args), {
+  /** Whether this server opted in to receiving the acting agent's identity. */
+  sendsAgentIdentity(serverId: string): boolean {
+    return this.servers.some((config) => config.name === serverId && config.agent_identity === true);
+  }
+
+  async callTool(name: string, args: Record<string, unknown>, identity?: OutboundIdentity): Promise<McpCallResult> {
+    if (!this.agentState) return this.callToolImpl(name, args, identity);
+    return this.agentState.track('mcpGuy', 'calling', () => this.callToolImpl(name, args, identity), {
       // Tools report failure in the result, not by rejecting.
       succeeded: (result) => result?.isError !== true,
     });
   }
 
-  private async callToolImpl(name: string, args: Record<string, unknown>): Promise<McpCallResult> {
+  private async callToolImpl(name: string, args: Record<string, unknown>, identity?: OutboundIdentity): Promise<McpCallResult> {
     const tool = this.findTool(name);
     if (!tool) throw new Error(`No such tool: ${name}`);
 
@@ -400,10 +412,12 @@ export class McpHub {
     if (!client) throw new Error(`MCP server not connected: ${tool.serverId}`);
 
     const started = Date.now();
+    // Only to a server that opted in; never to one that did not ask.
+    const meta = agentMeta(identity, this.sendsAgentIdentity(tool.serverId));
     let result: McpCallResult;
     try {
       result = (await withTimeout(
-        client.callTool({ name, arguments: args }),
+        client.callTool(meta === undefined ? { name, arguments: args } : { name, arguments: args, _meta: meta }),
         this.timeoutMs,
         `${name} did not answer within ${this.timeoutMs}ms`,
       )) as McpCallResult;

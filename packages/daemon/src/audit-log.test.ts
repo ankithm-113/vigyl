@@ -326,7 +326,7 @@ describe('audit log: CSV export', () => {
     log.append({ type: 'command_run', actor: '=cmd|calc', target: '=1+1', outcome: 'success', detail: { x: 1 } });
     const csv = toCsv(log.entries());
     const rows = csv.split(CR + NL).filter((row) => row !== '');
-    assert.equal(rows[0], 'seq,at,type,actor,target,outcome,detail,prev,hash');
+    assert.equal(rows[0], 'seq,at,type,actor,target,outcome,detail,prev,hash,agent');
     assert.ok(rows[1]?.includes(",'=cmd|calc,'=1+1,"), rows[1]);
     for (const row of rows.slice(1)) {
       for (const cell of row.split(',')) assert.ok(!cell.startsWith('='), cell);

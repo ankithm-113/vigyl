@@ -23,6 +23,7 @@ import { BackupVerifyConfigSchema } from './backup-verify';
 import { DataMaskConfigSchema } from './data-mask';
 import { vaultRefError } from './vault-refs';
 import { TwoPersonConfigSchema } from './two-person';
+import { StepUpConfigSchema } from './step-up';
 import { SloConfigSchema } from './slo';
 import { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
 
@@ -1371,6 +1372,9 @@ export const VigylConfigSchema = z
             plugin: z.boolean().default(false),
             enabled: z.boolean().default(true),
             trust_tools: z.array(z.string().min(1)).default([]),
+            // Part 3 feature 135: send agent:<name> (and a delegation token after
+            // a human approval) in each tools/call _meta. Off by default.
+            agent_identity: z.boolean().default(false),
           })
           .strict()
           .refine((server) => server.plugin || server.trust_tools.length === 0, {
@@ -1478,6 +1482,13 @@ export const VigylConfigSchema = z
 
     /** Part 2 (91-96): optional, read with defaults. */
     two_person: TwoPersonConfigSchema.optional(),
+    /** Part 3 feature 139: approvals that need a TOTP code or a second approver (docs/STEP-UP.md). */
+    step_up: StepUpConfigSchema.optional(),
+    /** Part 3 feature 138: issuer keys (raw Ed25519, base64url) whose passports this server accepts besides its own. */
+    passports: z
+      .object({ trusted_issuers: z.array(z.string().regex(new RegExp('^[A-Za-z0-9_-]{43}$'), 'a raw Ed25519 public key, base64url')).max(20).default([]) })
+      .strict()
+      .optional(),
     handover: HandoverConfigSchema.optional(),
     impact: ImpactConfigSchema.optional(),
     slo: SloConfigSchema.optional(),

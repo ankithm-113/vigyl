@@ -76,6 +76,32 @@ export interface TwoPersonRequirement {
   approverCheck?: ApproverCheck;
   /** The whole approval expires this long after the request. */
   timeoutMs: number;
+  /**
+   * Part 3 feature 139: 'step_up' when this requirement exists only because a
+   * step-up rule asked for a second approver (step-up.ts). Only then may a
+   * TOTP code stand in for the second person (factor 'either'); a two-person
+   * rule of the operator's own is never replaced by a code.
+   */
+  source?: 'step_up';
+}
+
+/**
+ * Part 3 feature 139: an approval that needs a stronger check than one tap.
+ * Set at create time and never removed. 'totp': the claimer must send a valid
+ * code for their own device; 'either': a code, or a second approver (the
+ * two-person requirement made with it); 'second_approver': the two-person
+ * path only.
+ */
+export interface StepUpRequirement {
+  ruleId: string;
+  factor: 'totp' | 'second_approver' | 'either';
+  /** Checks (and uses up) a code for this claimer. False or throwing is no. */
+  verifyTotp?: (claimer: ApprovalOwner, code: string) => boolean;
+}
+
+/** What a claimer sends besides their identity (part 3: a TOTP code from the app). */
+export interface ClaimEvidence {
+  totp?: string;
 }
 
 /** One of the two yeses: who and when. */
@@ -111,6 +137,8 @@ export interface PendingApproval<TSubject = ParsedCommand> {
   approvers?: ApproverCheck;
   /** Feature 93: two different approvers are needed (see claimTwoPerson). */
   twoPerson?: TwoPersonState;
+  /** Part 3 feature 139: a second factor is needed (see StepUpRequirement). */
+  stepUp?: StepUpRequirement;
 }
 
 /**
@@ -119,10 +147,10 @@ export interface PendingApproval<TSubject = ParsedCommand> {
  * 'same_approver': the first approver tried to give the second yes too.
  * Every caller that does not know these treats them as "not claimed".
  */
-export type ClaimFailure = 'unknown' | 'expired' | 'wrong_owner' | 'partial' | 'requester' | 'same_approver';
+export type ClaimFailure = 'unknown' | 'expired' | 'wrong_owner' | 'partial' | 'requester' | 'same_approver' | 'step_up';
 
 export type ClaimResult<TSubject = ParsedCommand> =
-  | { ok: true; approval: PendingApproval<TSubject>; votes?: readonly ApprovalVote[] }
+  | { ok: true; approval: PendingApproval<TSubject>; votes?: readonly ApprovalVote[]; stepUp?: 'totp' }
   | { ok: false; failure: ClaimFailure; first?: ApprovalVote };
 
 function sameOwner(a: ApprovalOwner, b: ApprovalOwner): boolean {
@@ -190,6 +218,7 @@ export class ApprovalStore<TSubject = ParsedCommand> {
     delegates: readonly ApprovalDelegate[] = [],
     approvers?: ApproverCheck,
     twoPerson?: TwoPersonRequirement,
+    stepUp?: StepUpRequirement,
   ): PendingApproval<TSubject> {
     this.expire();
 
@@ -208,6 +237,7 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       ...(others.length === 0 ? {} : { delegates: others.map((d) => ({ ...d })) }),
       ...(approvers === undefined ? {} : { approvers }),
       ...(twoPerson === undefined ? {} : { twoPerson: { requirement: { ...twoPerson } } }),
+      ...(stepUp === undefined ? {} : { stepUp: { ...stepUp } }),
     };
 
     this.pending.set(approval.id, approval);
@@ -226,7 +256,7 @@ export class ApprovalStore<TSubject = ParsedCommand> {
    * Removal is part of claiming: an approval token that survives its use can
    * be replayed to run a destructive command a second time.
    */
-  claim(id: string, owner?: ApprovalOwner): ClaimResult<TSubject> {
+  claim(id: string, owner?: ApprovalOwner, evidence: ClaimEvidence = {}): ClaimResult<TSubject> {
     // Before the lookup, and without removing anything: a key that tries
     // leaves the approval pending for the person who can say yes.
     if (isApiOwner(owner)) {
@@ -251,8 +281,16 @@ export class ApprovalStore<TSubject = ParsedCommand> {
 
     this.expire();
 
+    const stepUp = approval.stepUp;
+    // Part 3: with factor 'either', a valid code from someone who may act
+    // finishes a two-person requirement that only step-up made. Nothing else
+    // skips the two-person path.
+    const totpInstead =
+      stepUp !== undefined && stepUp.factor === 'either' && evidence.totp !== undefined &&
+      (approval.twoPerson === undefined || approval.twoPerson.requirement.source === 'step_up');
+
     // Feature 93: never the single-approver rule below for these.
-    if (approval.twoPerson !== undefined) return this.claimTwoPerson(approval, approval.twoPerson, owner);
+    if (approval.twoPerson !== undefined && !totpInstead) return this.claimTwoPerson(approval, approval.twoPerson, owner, evidence);
 
     const who = this.whoMayAct(approval, owner);
     if (who === 'nobody') {
@@ -264,6 +302,21 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       return { ok: false, failure: 'wrong_owner' };
     }
 
+    // Part 3 feature 139: checked after the claimer is known to be allowed,
+    // so nobody else can spend the code; a refusal leaves the approval pending.
+    let usedTotp = false;
+    if (stepUp !== undefined && stepUp.factor !== 'second_approver') {
+      if (!this.totpPasses(stepUp, owner, evidence)) {
+        logger.warn('Approval refused: step-up code missing or wrong', { approvalId: id, rule: stepUp.ruleId, got: owner });
+        return { ok: false, failure: 'step_up' };
+      }
+      usedTotp = true;
+    } else if (stepUp !== undefined && approval.twoPerson === undefined) {
+      // A second_approver step-up always comes with its two-person requirement;
+      // without one, refuse rather than let one person through.
+      return { ok: false, failure: 'step_up' };
+    }
+
     // Deleted before returning, whoever claimed it: the requester and the
     // delegate race for one token, and the loser gets 'unknown'.
     this.pending.delete(id);
@@ -271,8 +324,19 @@ export class ApprovalStore<TSubject = ParsedCommand> {
       approvalId: id,
       command: this.describe(approval.subject),
       ...(who === 'delegate' ? { by: 'delegate', delegate: owner } : {}),
+      ...(usedTotp ? { stepUp: 'totp' } : {}),
     });
-    return { ok: true, approval };
+    return usedTotp ? { ok: true, approval, stepUp: 'totp' } : { ok: true, approval };
+  }
+
+  private totpPasses(stepUp: StepUpRequirement, owner: ApprovalOwner | undefined, evidence: ClaimEvidence): boolean {
+    const code = evidence.totp;
+    if (owner === undefined || code === undefined || stepUp.verifyTotp === undefined) return false;
+    try {
+      return stepUp.verifyTotp(owner, code) === true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -288,6 +352,7 @@ export class ApprovalStore<TSubject = ParsedCommand> {
     approval: PendingApproval<TSubject>,
     state: TwoPersonState,
     owner: ApprovalOwner | undefined,
+    evidence: ClaimEvidence = {},
   ): ClaimResult<TSubject> {
     const id = approval.id;
     const first = state.first === undefined ? undefined : { ...state.first };
@@ -298,6 +363,10 @@ export class ApprovalStore<TSubject = ParsedCommand> {
     if (owner === undefined) return refuse('wrong_owner');
     if (approval.owner !== undefined && sameOwner(owner, approval.owner)) return refuse('requester');
     if (!this.mayGiveTwoPersonYes(approval, state, owner)) return refuse('wrong_owner');
+    // Part 3: a 'totp' step-up on top of a two-person rule needs a code from each approver.
+    if (approval.stepUp?.factor === 'totp' && !(state.first !== undefined && sameOwner(state.first.by, owner))) {
+      if (!this.totpPasses(approval.stepUp, owner, evidence)) return refuse('step_up');
+    }
     const vote: ApprovalVote = { by: owner, at: Date.now() };
     // A first approver who has lost the right to act since (removed from the
     // team, role lowered) no longer counts: this yes becomes the first one.

@@ -69,6 +69,12 @@ export interface AuthenticatedKey {
   id: string;
   name: string;
   scopes: readonly ApiScope[];
+  /** Part 3 feature 136: how the request proved it: the key itself or a short-lived token from it. */
+  via?: 'key' | 'token';
+  /** The token's jti, when via is 'token'. */
+  tokenId?: string;
+  /** The task the token was bound to, if any. */
+  task?: string;
 }
 
 export function isApiKeyId(value: unknown): value is string {
@@ -230,6 +236,18 @@ export class ApiKeyStore {
     if (!wellFormed || match === undefined) return undefined;
     if (match.expiresAt !== null && Date.parse(match.expiresAt) <= this.now().getTime()) return undefined;
     return { id: match.id, name: match.name, scopes: [...match.scopes] };
+  }
+
+  /**
+   * Part 3 feature 136: a live key by id (not revoked, not expired), for a
+   * short-lived token checking its parent on every request. Undefined otherwise.
+   */
+  lookup(id: string): AuthenticatedKey | undefined {
+    if (!isApiKeyId(id)) return undefined;
+    const record = this.load().find((candidate) => candidate.id === id);
+    if (record === undefined) return undefined;
+    if (record.expiresAt !== null && Date.parse(record.expiresAt) <= this.now().getTime()) return undefined;
+    return { id: record.id, name: record.name, scopes: [...record.scopes] };
   }
 
   /**

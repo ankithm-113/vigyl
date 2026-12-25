@@ -34,8 +34,15 @@ import {
   type ClaimFailure,
   type ClaimResult,
   type PendingApproval,
+  type StepUpRequirement,
   type TwoPersonRequirement,
 } from './hitl';
+import { AgentKeyStore, approvedForLine, customAgentId, isAgentId, type OutboundIdentity } from './agent-identity';
+import { TokenService } from './agent-tokens';
+import { ApiKeyStore } from './api-keys';
+import { PassportStore, combineWithPolicy, evaluatePassport, type PassportState } from './passports';
+import { matchStepUp, stepUpReason } from './step-up';
+import { TotpStore } from './totp';
 import { matchTwoPerson, twoPersonReason, type TwoPersonRequest } from './two-person';
 import { TeamProcess, type TeamProcessResult } from './team-process';
 import type { WarRoomService } from './warroom';
@@ -226,6 +233,8 @@ export interface ApprovalRequiredResult {
   confidence?: ConfidenceView;
   /** Feature 66: the reviewer's concerns on a destructive action. It cannot approve. */
   secondOpinion?: SecondOpinion;
+  /** Part 3 feature 139: approving needs this second factor as well (the app asks for it). */
+  stepUp?: { factor: 'totp' | 'second_approver' | 'either'; rule: string };
 }
 
 /** A refusal. The command was never run. */
@@ -354,6 +363,14 @@ export interface HandleOptions {
    * read-only asks a person even where a typed request would not.
    */
   unattended?: boolean;
+  /**
+   * Part 3 feature 135: the agent acting (agent:<name>), for its passport and
+   * its audit entries. Defaults to agent:executor for a shell command and
+   * agent:mcp-guy for a routed tool call.
+   */
+  agent?: string;
+  /** Part 3 feature 139: a TOTP code sent with an approval (the app's step-up). */
+  stepUp?: { totp?: string };
 }
 
 /**
@@ -415,6 +432,8 @@ function explainClaimFailure(failure: ClaimFailure): string {
       return 'You already approved this. It needs a second, different approver.';
     case 'partial':
       return 'Your approval is recorded. It needs a second, different approver.';
+    case 'step_up':
+      return 'This approval needs step-up: approve it in the Vigyl app with the code from your authenticator (vigyl device totp enroll), or by a second approver where the rule allows it. It is still waiting.';
     default:
       return 'That approval is no longer valid — it expired or was already handled.';
   }
@@ -470,6 +489,13 @@ export class VigylDaemon {
   private readonly policyCache: PolicyCache;
   private readonly grants: GrantStore;
   private readonly grantApprovals: ApprovalStore<GrantRequest>;
+  /** Part 3, features 135-139: agent keys, passports, TOTP secrets, delegation tokens. */
+  private readonly agentKeys: AgentKeyStore;
+  private readonly passports: PassportStore;
+  private readonly totp: TotpStore;
+  private readonly delegations: TokenService;
+  /** approval id -> the agent it was asked for, so the approval's recheck and audit name it. */
+  private readonly approvalAgents = new Map<string, string>();
   /** Part 2: per-server memory, approval learning and its policy suggestions, the reviewer's model. */
   private readonly memory: ServerMemory;
   private readonly learner: ApprovalLearner;
@@ -617,6 +643,21 @@ export class VigylDaemon {
       (call) => `${call.tool} ${JSON.stringify(call.args)}`,
     );
     this.policyCache = new PolicyCache(config.workspace_root);
+    this.agentKeys = new AgentKeyStore(config.workspace_root);
+    this.passports = new PassportStore(config.workspace_root, () => this.trustedIssuers());
+    this.totp = new TotpStore(config.workspace_root);
+    this.delegations = new TokenService({
+      keys: new ApiKeyStore(config.workspace_root),
+      issuer: () => this.agentKeys.issuer(),
+      onIssued: (event) => audit(this.auditState, {
+        type: 'agent_identity',
+        actor: event.sub ?? 'system',
+        ...(event.act === undefined ? {} : { agent: event.act }),
+        target: event.tokenId,
+        outcome: 'success',
+        detail: { step: 'token_' + event.step, expiresAt: event.expiresAt },
+      }),
+    });
     this.grants = new GrantStore({ stateDir: path.join(config.workspace_root, '.vigyl') });
     this.grantApprovals = new ApprovalStore<GrantRequest>(
       config.hitl.timeout_seconds,
@@ -825,7 +866,7 @@ export class VigylDaemon {
       hub: hubForPlaybooks,
       triggers: config.hitl.require_for,
       memoryIncreasePercent: kube.memory_increase_percent,
-      requestApproval: (call, reasons, options) => this.requestToolApproval(call, reasons, options.owner, options.delegates),
+      requestApproval: (call, reasons, options) => this.requestToolApproval(call, reasons, options.owner, options.delegates, 'agent:playbooks'),
       onStopped: (report) => this.emitProposal({ title: 'Kubernetes playbook stopped', text: report }),
     });
     // Month 16: schedules and workflows. Both run requests through handleCommand
@@ -1314,7 +1355,8 @@ export class VigylDaemon {
     // Month 15: the operator's policy, before the HITL classification. It can
     // only add: a deny refuses here, require_approval adds its reasons and
     // approvers, and whatever it says approvalReasons still runs in full.
-    const policy = this.checkPolicy(options.owner, (context) => commandRequest(parsed, context));
+    const commandAgent = this.agentFor(options, 'agent:executor');
+    const policy = this.checkPolicy(options.owner, (context) => commandRequest(parsed, context), commandAgent);
     if (policy.action === 'deny') {
       this.billing.refundCommand?.();
       const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason: policy.message };
@@ -1380,6 +1422,7 @@ export class VigylDaemon {
     }
     if (reasons.length > 0) {
       return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy), {
+        agent: commandAgent,
         policyRuleIds: policy.action === 'require_approval' ? policy.ruleIds : [],
         ...(opinion === undefined ? {} : { secondOpinion: opinion }),
       });
@@ -1427,7 +1470,8 @@ export class VigylDaemon {
     }
 
     // Month 15: policy before the gate; it can only refuse or add reasons.
-    const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
+    const toolAgent = this.agentFor(options, 'agent:mcp-guy');
+    const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context), toolAgent);
     if (policy.action === 'deny') {
       this.billing.refundCommand?.();
       const refusal: CommandResult = { status: 'rejected', command: call.tool, reason: policy.message };
@@ -1472,11 +1516,12 @@ export class VigylDaemon {
     }
     if (gate.needsApproval || reasons.length > 0) {
       this.counts.approvalsRequested += 1;
-      const approval = this.createToolApproval(call, reasons, options.owner, options.delegates, this.approversFor(policy));
+      const approval = this.createToolApproval(call, reasons, options.owner, options.delegates, this.approversFor(policy), toolAgent);
       this.trackDecision(approval.id, this.toolSubject(call, policy.action === 'require_approval' ? policy.ruleIds : []));
-      auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
+      auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id) }, toolAgent);
       return {
         status: 'approval_required',
+        ...this.stepUpView(approval),
         approvalId: approval.id,
         command: `${call.tool} ${JSON.stringify(call.args)}`,
         description: call.description,
@@ -1488,7 +1533,7 @@ export class VigylDaemon {
     }
 
     onProgress(`📋 ${call.description}`);
-    const result = await this.runTool(call);
+    const result = await this.runTool(call, { agent: toolAgent });
     this.remember(options.owner, userMessage, result);
     return result;
   }
@@ -1504,6 +1549,8 @@ export class VigylDaemon {
     onProgress: ProgressReporter,
     options: HandleOptions,
   ): Promise<CommandResult> {
+    // Part 3: a custom agent is agent:custom.<name>, with its own passport.
+    const agent = customAgentId(agentRequest.name);
     const result = await handleAgentRequest(agentRequest, {
       workspaceRoot: this.security.workspaceRoot,
       configuredModel: resolveLlm(this.config).model,
@@ -1514,15 +1561,15 @@ export class VigylDaemon {
       // Month 15: the gate let this call through; the policy still may not.
       // An agent cannot stop to ask, so a policy approval refuses the call.
       callTool: async (call) => {
-        const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
+        const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context), agent);
         if (policy.action === 'deny') return { text: 'Refused by policy: ' + policy.message, isError: true };
         if (policy.action === 'require_approval') {
           return { text: 'Refused: ' + policy.reasons.join('; ') + '. Ask for this tool on its own, so it can be approved.', isError: true };
         }
-        return this.runTool(call);
+        return this.runTool(call, { agent });
       },
       onApprovalNeeded: async (call, gateReasons) => {
-        const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
+        const policy = this.checkPolicy(options.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context), agent);
         if (policy.action === 'deny') return { status: 'rejected', command: call.tool, reason: policy.message };
         const reasons = [...(policy.action === 'require_approval' ? policy.reasons : []), ...gateReasons];
         // Feature 66: a custom agent's destructive tool call is reviewed too.
@@ -1541,10 +1588,11 @@ export class VigylDaemon {
           if (opinion !== undefined) reasons.push(...opinionReasons(opinion));
         }
         this.counts.approvalsRequested += 1;
-        const approval = this.createToolApproval(call, reasons, options.owner, options.delegates, this.approversFor(policy));
-        auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, agent: agentRequest.name, approvalRef: approvalRef(approval.id) });
+        const approval = this.createToolApproval(call, reasons, options.owner, options.delegates, this.approversFor(policy), agent);
+        auditApproval(this.auditState, 'approval_requested', options.owner, call.tool, 'pending', { reasons, agent: agentRequest.name, approvalRef: approvalRef(approval.id) }, agent);
         return {
           status: 'approval_required',
+          ...this.stepUpView(approval),
           approvalId: approval.id,
           command: `${call.tool} ${JSON.stringify(call.args)}`,
           description: call.description,
@@ -1606,6 +1654,7 @@ export class VigylDaemon {
     owner: ApprovalOwner | undefined,
     delegates: readonly ApprovalDelegate[] = [],
     approvers?: ApproverCheck,
+    agent: string = 'agent:mcp-guy',
   ): PendingApproval<McpToolCall> {
     let detail = '';
     try {
@@ -1613,9 +1662,30 @@ export class VigylDaemon {
     } catch {
       detail = '';
     }
-    const twoPerson = this.twoPersonFor({ kind: 'tool', subject: call.tool, detail, risk: toolRisk(this.mcp.findTool(call.tool), call) });
+    const request: TwoPersonRequest = { kind: 'tool', subject: call.tool, detail, risk: toolRisk(this.mcp.findTool(call.tool), call) };
+    const twoPerson = this.twoPersonFor(request);
     if (twoPerson !== undefined) reasons.push(twoPerson.reason);
-    return this.toolApprovals.create(call, reasons, owner, delegates, approvers, twoPerson?.requirement);
+    // Part 3 feature 139: a step-up rule adds its factor (and, for a second approver, the two-person path).
+    const stepUp = this.stepUpFor(request, twoPerson?.requirement);
+    if (stepUp !== undefined) reasons.push(stepUp.reason);
+    const approval = this.toolApprovals.create(call, reasons, owner, delegates, approvers, stepUp?.twoPerson ?? twoPerson?.requirement, stepUp?.stepUp);
+    this.noteApprovalAgent(approval.id, agent);
+    return approval;
+  }
+
+  /** Remember which agent an approval is for (bounded: approvals expire, the map is trimmed). */
+  private noteApprovalAgent(approvalId: string, agent: string): void {
+    this.approvalAgents.set(approvalId, agent);
+    while (this.approvalAgents.size > 1000) {
+      const oldest = this.approvalAgents.keys().next().value;
+      if (oldest === undefined) break;
+      this.approvalAgents.delete(oldest);
+    }
+  }
+
+  /** What the app needs to ask for a second factor, from the pending approval. */
+  private stepUpView(approval: { stepUp?: StepUpRequirement }): { stepUp?: { factor: 'totp' | 'second_approver' | 'either'; rule: string } } {
+    return approval.stepUp === undefined ? {} : { stepUp: { factor: approval.stepUp.factor, rule: approval.stepUp.ruleId } };
   }
 
   /**
@@ -1677,14 +1747,16 @@ export class VigylDaemon {
     given: readonly string[],
     owner: ApprovalOwner | undefined,
     delegates: readonly ApprovalDelegate[] = [],
+    agent: string = 'agent:mcp-guy',
   ): ApprovalRequiredResult {
     // A copy: createToolApproval may add a two-person reason, and the caller's list is its own.
     const reasons = [...given];
     this.counts.approvalsRequested += 1;
-    const approval = this.createToolApproval(call, reasons, owner, delegates);
-    auditApproval(this.auditState, 'approval_requested', owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
+    const approval = this.createToolApproval(call, reasons, owner, delegates, undefined, agent);
+    auditApproval(this.auditState, 'approval_requested', owner, call.tool, 'pending', { reasons, approvalRef: approvalRef(approval.id) }, agent);
     return {
       status: 'approval_required',
+      ...this.stepUpView(approval),
       approvalId: approval.id,
       command: `${call.tool} ${JSON.stringify(call.args)}`,
       description: call.description,
@@ -1738,7 +1810,7 @@ export class VigylDaemon {
     let approval: ApprovalRequiredResult | undefined;
     if (rollback !== undefined) {
       const gate = toolGate(this.mcp.findTool(rollback.tool), rollback, this.config.hitl.require_for);
-      approval = this.requestToolApproval(rollback, ['a rollback is a deploy: Vigyl never rolls back on its own', ...gate.reasons], undefined);
+      approval = this.requestToolApproval(rollback, ['a rollback is a deploy: Vigyl never rolls back on its own', ...gate.reasons], undefined, [], 'agent:monitor');
     }
     this.emitProposal({ title: notice.title, text: notice.text, ...(approval === undefined ? {} : { approval }) });
   }
@@ -1834,7 +1906,7 @@ export class VigylDaemon {
           description: 'Renew certificates due for renewal (certbot renew), for ' + alert.host + '.',
           requiresApproval: true,
         };
-        const approval = this.requestApproval(parsed, ['certbot renew changes certificates on this machine: Vigyl never renews on its own'], undefined);
+        const approval = this.requestApproval(parsed, ['certbot renew changes certificates on this machine: Vigyl never renews on its own'], undefined, [], undefined, { agent: 'agent:monitor' });
         this.emitProposal({ title: alert.title, text: alert.text, approval });
         continue;
       }
@@ -1861,7 +1933,7 @@ export class VigylDaemon {
   }
 
   /** Call a tool that has already been allowed. */
-  private async runTool(call: McpToolCall): Promise<ToolCallResult> {
+  private async runTool(call: McpToolCall, identity?: OutboundIdentity): Promise<ToolCallResult> {
     if (SECRETS_GATE_TOOLS.has(call.tool)) {
       // Part 2, feature 88: a deploy inside a freeze is refused unless an override was approved.
       const frozen = this.devWorkflow.freezeBlock(call.tool);
@@ -1874,7 +1946,7 @@ export class VigylDaemon {
     this.counts.toolCalls += 1;
     this.counts.toolsByServer[call.serverId] = (this.counts.toolsByServer[call.serverId] ?? 0) + 1;
     try {
-      const raw = await this.mcp.callTool(call.tool, call.args);
+      const raw = await this.mcp.callTool(call.tool, call.args, identity);
       if (raw.isError === true) this.counts.toolErrors += 1;
       const text = resultToText(raw);
       if (raw.isError !== true && DEPLOY_TOOLS.has(call.tool)) {
@@ -1926,19 +1998,26 @@ export class VigylDaemon {
     owner: ApprovalOwner | undefined,
     delegates: readonly ApprovalDelegate[] = [],
     approvers?: ApproverCheck,
-    extras: { policyRuleIds?: readonly string[]; secondOpinion?: SecondOpinion } = {},
+    extras: { policyRuleIds?: readonly string[]; secondOpinion?: SecondOpinion; agent?: string } = {},
   ): ApprovalRequiredResult {
     this.counts.approvalsRequested += 1;
     const reasons = [...given];
+    const agent = extras.agent ?? 'agent:executor';
     // Feature 93: a matching two-person rule adds its reason and its requirement.
-    const twoPerson = this.twoPersonFor({ kind: 'command', subject: parsed.command, risk: commandRisk(parsed) });
+    const request: TwoPersonRequest = { kind: 'command', subject: parsed.command, risk: commandRisk(parsed) };
+    const twoPerson = this.twoPersonFor(request);
     if (twoPerson !== undefined) reasons.push(twoPerson.reason);
-    const approval = this.approvals.create(parsed, reasons, owner, delegates, approvers, twoPerson?.requirement);
+    // Part 3 feature 139: a step-up rule adds its factor (and, for a second approver, the two-person path).
+    const stepUp = this.stepUpFor(request, twoPerson?.requirement);
+    if (stepUp !== undefined) reasons.push(stepUp.reason);
+    const approval = this.approvals.create(parsed, reasons, owner, delegates, approvers, stepUp?.twoPerson ?? twoPerson?.requirement, stepUp?.stepUp);
+    this.noteApprovalAgent(approval.id, agent);
     this.trackDecision(approval.id, this.commandSubject(parsed, extras.policyRuleIds ?? []));
-    auditApproval(this.auditState, 'approval_requested', owner, parsed.command, 'pending', { reasons, approvalRef: approvalRef(approval.id) });
+    auditApproval(this.auditState, 'approval_requested', owner, parsed.command, 'pending', { reasons, approvalRef: approvalRef(approval.id) }, agent);
     const confidence = confidenceView(parsed);
     return {
       status: 'approval_required',
+      ...this.stepUpView(approval),
       approvalId: approval.id,
       command: parsed.command,
       description: parsed.description,
@@ -1984,7 +2063,9 @@ export class VigylDaemon {
 
     // Tool approvals live in their own store, so a token for "deploy to
     // production" can never be claimed as a tool call or the reverse.
-    const toolClaim = this.toolApprovals.claim(approvalId, options.owner);
+    const evidence = options.stepUp?.totp === undefined ? {} : { totp: options.stepUp.totp };
+    const approvalAgent = this.approvalAgents.get(approvalId);
+    const toolClaim = this.toolApprovals.claim(approvalId, options.owner, evidence);
     // Feature 93: a two-person tool approval's first yes, or a refused one, ends here.
     const toolTwoPerson = this.twoPersonOutcome(toolClaim, approvalId, options.owner, this.toolApprovals, (call) => ({
       target: call.tool,
@@ -1996,13 +2077,21 @@ export class VigylDaemon {
     if (toolClaim.ok) {
       const call = toolClaim.approval.subject;
       // Month 15: a deny added to the policy since the request still wins.
-      const recheck = this.checkPolicy(toolClaim.approval.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context));
+      // Part 3: and so does the agent's passport, revoked or narrowed since.
+      const toolAgent = approvalAgent ?? 'agent:mcp-guy';
+      const recheck = this.checkPolicy(toolClaim.approval.owner, (context) => toolRequest(this.mcp.findTool(call.tool), call, context), toolAgent);
       if (recheck.action === 'deny') {
-        auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'denied', { policy: recheck.ruleId, approvalRef: approvalRef(approvalId) });
+        auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'denied', { policy: recheck.ruleId, approvalRef: approvalRef(approvalId) }, toolAgent);
         return { status: 'rejected', command: call.tool, reason: recheck.message };
       }
       this.counts.approvalsGranted += 1;
-      auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success', { approvalRef: approvalRef(approvalId), ...votesDetail(toolClaim.votes) });
+      this.approvalAgents.delete(approvalId);
+      auditApproval(this.auditState, 'approval_granted', options.owner, call.tool, 'success', {
+        approvalRef: approvalRef(approvalId),
+        ...votesDetail(toolClaim.votes),
+        ...(toolClaim.stepUp === undefined ? {} : { stepUp: toolClaim.stepUp }),
+        approved: approvedForLine(String(options.owner ?? 'local'), toolAgent),
+      }, toolAgent);
       this.learnDecision(approvalId, 'approved');
       // A playbook start or step (Month 11): the runner runs the approved call and carries on.
       const fromPlaybook = await this.playbooks.approved(approvalId, {
@@ -2014,8 +2103,8 @@ export class VigylDaemon {
         if (fromPlaybook.status !== 'approval_required') this.remember(options.owner, call.description, fromPlaybook);
         return fromPlaybook;
       }
-      onProgress(`📋 ${call.description}`);
-      const toolResult = await this.runTool(call);
+      onProgress('✅ ' + approvedForLine(String(options.owner ?? 'local'), toolAgent) + ': ' + call.description);
+      const toolResult = await this.runTool(call, this.outboundIdentity(call, toolAgent, options.owner));
       this.remember(options.owner, call.description, toolResult);
       this.automationSettled(approvalId, 'approved', toolResult);
       return toolResult;
@@ -2063,7 +2152,7 @@ export class VigylDaemon {
       return { status: 'tool_result', tool: 'handover', description: sent.title, text: sent.kind === 'text' ? sent.text : '', isError: !(sent.kind === 'text' && sent.ok) };
     }
 
-    const claim = this.approvals.claim(approvalId, options.owner);
+    const claim = this.approvals.claim(approvalId, options.owner, evidence);
     const commandTwoPerson = this.twoPersonOutcome(claim, approvalId, options.owner, this.approvals, (parsed) => ({
       target: parsed.command,
       command: parsed.command,
@@ -2083,14 +2172,22 @@ export class VigylDaemon {
     }
 
     // Month 15: a deny added to the policy since the request still wins.
-    const recheck = this.checkPolicy(claim.approval.owner, (context) => commandRequest(claim.approval.subject, context));
+    const commandAgent = approvalAgent ?? 'agent:executor';
+    const recheck = this.checkPolicy(claim.approval.owner, (context) => commandRequest(claim.approval.subject, context), commandAgent);
     if (recheck.action === 'deny') {
-      auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'denied', { policy: recheck.ruleId, approvalRef: approvalRef(approvalId) });
+      auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'denied', { policy: recheck.ruleId, approvalRef: approvalRef(approvalId) }, commandAgent);
       return { status: 'rejected', command: claim.approval.subject.command, reason: recheck.message };
     }
 
     this.counts.approvalsGranted += 1;
-    auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success', { approvalRef: approvalRef(approvalId), ...votesDetail(claim.votes) });
+    this.approvalAgents.delete(approvalId);
+    auditApproval(this.auditState, 'approval_granted', options.owner, claim.approval.subject.command, 'success', {
+      approvalRef: approvalRef(approvalId),
+      ...votesDetail(claim.votes),
+      ...(claim.stepUp === undefined ? {} : { stepUp: claim.stepUp }),
+      approved: approvedForLine(String(options.owner ?? 'local'), commandAgent),
+    }, commandAgent);
+    onProgress('✅ ' + approvedForLine(String(options.owner ?? 'local'), commandAgent));
     this.learnDecision(approvalId, 'approved');
     const result = await this.execute(claim.approval.subject, onProgress, options.owner);
     this.remember(options.owner, claim.approval.subject.description, result);
@@ -2141,7 +2238,7 @@ export class VigylDaemon {
    * (GrantStore.active checks expiry) and every one that lifted a rule is
    * audit-logged.
    */
-  private checkPolicy(owner: ApprovalOwner | undefined, build: (context: RequestContext) => PolicyRequest): PolicyDecision {
+  private checkPolicy(owner: ApprovalOwner | undefined, build: (context: RequestContext) => PolicyRequest, agent?: string): PolicyDecision {
     const load = this.policyCache.get();
     let decision: PolicyDecision;
     let subject = '';
@@ -2150,7 +2247,9 @@ export class VigylDaemon {
       decision = invalidPolicyDecision(load.errors);
     } else {
       const policy = load.policy;
-      if (policy.rules.length === 0) return { action: 'default', grantsUsed: [] };
+      // Part 3 feature 138: the acting agent's passport is read on every request.
+      const passport = agent === undefined ? ({ status: 'none' } as PassportState) : this.passportState(agent);
+      if (policy.rules.length === 0 && passport.status === 'none') return { action: 'default', grantsUsed: [] };
       const user = owner === undefined ? undefined : String(owner);
       const context: RequestContext = {
         role: resolveRole(owner, policy, this.teamRoles),
@@ -2162,6 +2261,8 @@ export class VigylDaemon {
       subject = request.subject;
       kind = request.kind;
       decision = evaluate(policy, request);
+      // Only ever stricter than the policy alone (passports.ts combineWithPolicy).
+      if (agent !== undefined) decision = combineWithPolicy(decision, evaluatePassport(agent, passport, request));
       if (decision.action !== 'deny' && user !== undefined) {
         for (const use of decision.grantsUsed) this.grants.recordUse(use.grantId, user, use.scope, use.ruleId, request.subject);
       }
@@ -2170,12 +2271,78 @@ export class VigylDaemon {
       audit(this.auditState, {
         type: 'policy_decision',
         actor: owner === undefined ? 'system' : String(owner),
+        ...(agent === undefined ? {} : { agent }),
         target: subject.slice(0, 200),
         outcome: decision.action === 'deny' ? 'denied' : 'pending',
         detail: { action: decision.action, rule: decision.ruleId, ...(kind === '' ? {} : { kind }) },
       });
     }
     return decision;
+  }
+
+  // -------------------------------------------------------------------------
+  // Part 3, features 135-139: agent identity, passports, step-up
+  // -------------------------------------------------------------------------
+
+  /** The issuer keys whose passports this server accepts: its own, then passports.trusted_issuers. */
+  private trustedIssuers(): string[] {
+    const own: string[] = [];
+    try {
+      own.push(this.agentKeys.issuer().publicKey);
+    } catch (err) {
+      logger.warn('The issuer key could not be loaded; passports cannot verify', { reason: err instanceof Error ? err.message : String(err) });
+    }
+    return [...own, ...(this.config.passports?.trusted_issuers ?? [])];
+  }
+
+  /** A passport problem the store could not even classify still makes the agent read-only. */
+  private passportState(agent: string): PassportState {
+    try {
+      return this.passports.state(agent);
+    } catch (err) {
+      return { status: 'invalid', reason: 'the passport could not be checked (' + (err instanceof Error ? err.message : String(err)) + ')' };
+    }
+  }
+
+  /** The agent acting for a request: the caller's, or the default for the path. */
+  private agentFor(options: HandleOptions, fallback: string): string {
+    return options.agent !== undefined && isAgentId(options.agent) ? options.agent : fallback;
+  }
+
+  /**
+   * The step-up requirement for a request (step-up.ts), with the two-person
+   * requirement it brings when its factor allows a second approver. A
+   * two-person rule that matched on its own is kept as it is.
+   */
+  private stepUpFor(
+    request: TwoPersonRequest,
+    twoPerson: TwoPersonRequirement | undefined,
+  ): { stepUp: StepUpRequirement; twoPerson: TwoPersonRequirement | undefined; reason: string; factor: 'totp' | 'second_approver' | 'either'; rule: string } | undefined {
+    const match = matchStepUp(this.config.step_up, request);
+    if (match === undefined) return undefined;
+    const stepUp: StepUpRequirement = {
+      ruleId: match.ruleId,
+      factor: match.factor,
+      verifyTotp: (claimer, code) => {
+        const ok = this.totp.verify(String(claimer), code);
+        audit(this.auditState, { type: 'agent_identity', actor: String(claimer), target: 'step-up ' + match.ruleId, outcome: ok ? 'success' : 'denied', detail: { step: 'step_up_totp' } });
+        return ok;
+      },
+    };
+    const needsPerson = match.factor !== 'totp';
+    const pair = twoPerson ?? (needsPerson ? { ruleId: 'step-up:' + match.ruleId, timeoutMs: match.timeoutMs, source: 'step_up' as const } : undefined);
+    return { stepUp, twoPerson: pair, reason: stepUpReason(match), factor: match.factor, rule: match.ruleId };
+  }
+
+  /** The identity for a tool call made after a person approved it, when its server opted in. */
+  private outboundIdentity(call: McpToolCall, agent: string, approver: ApprovalOwner | undefined): OutboundIdentity {
+    if (approver === undefined || !this.mcp.sendsAgentIdentity(call.serverId)) return { agent };
+    try {
+      return { agent, delegation: this.delegations.delegation({ approver: String(approver), agent, audience: 'mcp:' + call.serverId, task: call.tool }) };
+    } catch (err) {
+      logger.warn('No delegation token for the tool call', { tool: call.tool, reason: err instanceof Error ? err.message : String(err) });
+      return { agent };
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -2666,7 +2833,7 @@ export class VigylDaemon {
         description: proposal.description,
         requiresApproval: true,
       };
-      const policy = this.checkPolicy(options.owner, (context) => commandRequest(parsed, context));
+      const policy = this.checkPolicy(options.owner, (context) => commandRequest(parsed, context), 'agent:monitor');
       if (policy.action === 'deny') {
         const refusal: CommandResult = { status: 'rejected', command: parsed.command, reason: policy.message };
         this.remember(options.owner, userMessage, refusal);
@@ -2679,7 +2846,7 @@ export class VigylDaemon {
         ...(policy.action === 'require_approval' ? policy.reasons : []),
         'stopping ' + proposal.process + ' (pid ' + proposal.pid + ') ends what it serves: Vigyl never stops a process without approval',
       ];
-      return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy));
+      return this.requestApproval(parsed, reasons, options.owner, options.delegates, this.approversFor(policy), { agent: 'agent:monitor' });
     }
     // Only the log search calls a model, so only it is charged.
     if (request.kind === 'log_search') {
