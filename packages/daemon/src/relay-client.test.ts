@@ -8,8 +8,10 @@ import type { AddressInfo } from 'node:net';
 import type { IncomingMessage } from 'node:http';
 
 import { E2ESession, parseE2EInit } from './e2e';
+import { maxBase64Chars, MAX_IMAGE_NOTE_CHARS, RELAY_MAX_IMAGE_BYTES } from './image-diagnosis';
 import {
   CLIENT_SIGNING_PREFIX,
+  RELAY_MAX_FRAME_BYTES,
   RelayClient,
   loadOrCreateRelayKey,
   mintClientCredential,
@@ -318,5 +320,23 @@ describe('RelayClient against a stand-in relay', () => {
     await setUp(8_000);
     await waitFor(() => relay.fromDaemon.some((f) => f['t'] === 'refresh'), 'refresh', 9_000);
     assert.equal(relay.upgrades.length, 1, 'no reconnect needed');
+  });
+});
+
+describe('the relay image limit (feature 164)', () => {
+  it('a command frame with the largest relayed image and the longest note, sealed, fits the relay frame with room for its wrapper', () => {
+    const session = E2ESession.fromHandshake({
+      secret: randomBytes(32).toString('hex'),
+      deviceId: 'phone_limit',
+      timestamp: String(Date.now()),
+      clientNonce: randomBytes(16).toString('hex'),
+      serverNonce: randomBytes(32).toString('base64url'),
+    }, 'client');
+    // A three-byte character in every place of the note: the worst case in UTF-8.
+    const note = String.fromCharCode(0x20ac).repeat(MAX_IMAGE_NOTE_CHARS);
+    const frame = JSON.stringify({ id: 'x'.repeat(64), type: 'command', payload: { text: note, image: { mime: 'image/jpeg', data: 'A'.repeat(maxBase64Chars(RELAY_MAX_IMAGE_BYTES)) } } });
+    const sealed = session.seal(frame);
+    // packages/relay keeps 1024 bytes of every frame for its own wrapper.
+    assert.ok(Buffer.byteLength(sealed) <= RELAY_MAX_FRAME_BYTES - 1024, 'sealed ' + Buffer.byteLength(sealed) + ' bytes');
   });
 });

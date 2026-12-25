@@ -1966,7 +1966,8 @@ export {
   type GuiDriver,
   type GuiElementInfo,
 } from './gui-session';
-export { checkImage, diagnoseImage, diagnosisText, type ImageDiagnosis } from './image-diagnosis';
+export { checkImage, diagnoseImage, diagnosisText, FEATURE_IMAGES_RELAY, RELAY_MAX_IMAGE_BYTES, type ImageDiagnosis } from './image-diagnosis';
+export { relayImageRefusal } from './ws-server';
 export { buildInbox, inboxText, renderInboxBody, type InboxItem, type InboxSources } from './inbox';
 export { PanelService, PanelStore, TEMPLATES as PANEL_TEMPLATES, validatePanelDef, type PanelSpec } from './panels';
 export { interfacesWiring, type InterfacesWiring } from './interfaces-wiring';

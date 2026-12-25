@@ -10,7 +10,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, it } from 'node:test';
 
-import { ConfigDrift, diffText, redactLine, sha256, validRef, validRepoFile } from './config-drift';
+import { CheckpointStore } from './checkpoints';
+import { ConfigDrift, diffText, redactLine, sha256, validRef, validRepoFile, type DriftCheckpointInput } from './config-drift';
 import { FirewallDriftTracker, diffRules, firewallCommand, hashLines, normalizeNft, normalizePf, normalizeWindowsRules, snapshotFrom } from './firewall-drift';
 import type { CommandRunner } from './log-analyzer';
 import { PortDriftTracker, baselineFrom, diffListeners, type Listener } from './ports';
@@ -247,6 +248,86 @@ describe('config drift: add, check and restore', () => {
     }
     const after = await service.check(service.list()[0]!);
     assert.ok(after.ok && after.diff.inSync);
+  });
+
+  it('a restore takes its checkpoint before it writes, and /undo can put the drifted file back', async (t) => {
+    if (!hasGit) return t.skip('git is not installed');
+    const store = new CheckpointStore(root);
+    const seen: Array<DriftCheckpointInput & { liveAtCheckpoint: string }> = [];
+    const service = new ConfigDrift({
+      stateDir: state,
+      paths: { workspaceRoot: root, analyzePaths: [] },
+      checkpoint: (input) => {
+        seen.push({ ...input, liveAtCheckpoint: fs.readFileSync(input.live, 'utf8') });
+        return store.record({ ...(input.actor === undefined ? {} : { actor: input.actor }), action: 'drift restore', restore: [{ kind: 'files', files: [{ path: input.relative!, backup: input.copy! }] }] }).id;
+      },
+    });
+    const added = await service.add({ live: 'app.conf', repo: clone, ref: 'main', file: 'etc/app.conf' });
+    assert.ok(added.ok);
+    const check = await service.check(added.entry);
+    assert.ok(check.ok);
+    const restored = await service.restore('d1', check.gitSha256, undefined, 'phone');
+    assert.ok(restored.ok, JSON.stringify(restored));
+    assert.equal(seen.length, 1);
+    assert.ok(seen[0]!.liveAtCheckpoint.includes('8080'), 'the checkpoint came before the write');
+    assert.equal(seen[0]!.inWorkspace, true);
+    assert.equal(seen[0]!.relative, 'app.conf');
+    assert.equal(seen[0]!.actor, 'phone');
+    assert.equal(restored.checkpoint, store.list()[0]!.id);
+    assert.ok(fs.readFileSync(path.join(root, 'app.conf'), 'utf8').includes('port = 80' + NL));
+
+    // The undo path checkpoints.ts already has puts the drifted file back.
+    const point = store.get(restored.checkpoint!)!.restore[0]!;
+    assert.equal(point.kind, 'files');
+    const undone = store.restoreFiles(point as Extract<typeof point, { kind: 'files' }>);
+    assert.ok(typeof undone !== 'string', String(undone));
+    assert.ok(fs.readFileSync(path.join(root, 'app.conf'), 'utf8').includes('8080'));
+  });
+
+  it('no checkpoint, no restore: a failing checkpoint leaves the file as it was', async (t) => {
+    if (!hasGit) return t.skip('git is not installed');
+    const service = new ConfigDrift({
+      stateDir: state,
+      paths: { workspaceRoot: root, analyzePaths: [] },
+      checkpoint: () => {
+        throw new Error('disk full');
+      },
+    });
+    const added = await service.add({ live: 'app.conf', repo: clone, ref: 'main', file: 'etc/app.conf' });
+    assert.ok(added.ok);
+    const check = await service.check(added.entry);
+    assert.ok(check.ok);
+    const restored = await service.restore('d1', check.gitSha256);
+    assert.ok(!restored.ok && restored.reason.includes('checkpoint'));
+    assert.ok(fs.readFileSync(path.join(root, 'app.conf'), 'utf8').includes('8080'));
+  });
+
+  it('a file outside the workspace (analyze.paths) gets a checkpoint that says undo cannot write there', async (t) => {
+    if (!hasGit) return t.skip('git is not installed');
+    const outside = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vigyl-drift-etc-')));
+    try {
+      fs.writeFileSync(path.join(outside, 'app.conf'), 'port = 9090' + NL);
+      const seen: DriftCheckpointInput[] = [];
+      const service = new ConfigDrift({
+        stateDir: state,
+        paths: { workspaceRoot: root, analyzePaths: [outside] },
+        checkpoint: (input) => {
+          seen.push(input);
+          return 'cp-000000000000';
+        },
+      });
+      const added = await service.add({ live: path.join(outside, 'app.conf'), repo: clone, ref: 'main', file: 'etc/app.conf' });
+      assert.ok(added.ok, JSON.stringify(added));
+      const check = await service.check(added.entry);
+      assert.ok(check.ok);
+      const restored = await service.restore(added.entry.id, check.gitSha256);
+      assert.ok(restored.ok, JSON.stringify(restored));
+      assert.equal(seen[0]!.inWorkspace, false);
+      assert.equal(seen[0]!.copy, undefined, 'no copy is written for an undo that cannot happen');
+      assert.ok(fs.readFileSync(seen[0]!.backup, 'utf8').includes('9090'), 'the drift backup still has it');
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it('a live file swapped for a symlink out of the workspace is refused at restore', async (t) => {

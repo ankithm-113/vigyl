@@ -12,6 +12,8 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { CI_FIX_BRANCH_PREFIX, signGithubPayload } from './ci-heal';
 import type { VigylConfig } from './config';
 import { VigylDaemon, type ApprovalRequiredResult } from './daemon';
+import { ApprovalDecider } from './channels/policy';
+import { buildInbox } from './inbox';
 import { logger } from './logger';
 import type { McpClientLike } from './mcp-guy';
 import { REFUSAL_COMMAND, type Supervisor } from './supervisor';
@@ -253,6 +255,42 @@ describe('CI heal in the daemon', () => {
     const pr = calls.find((c) => c.name === 'create_pull_request')!;
     assert.ok(String(pr.arguments['head']).startsWith(CI_FIX_BRANCH_PREFIX));
     assert.equal(pr.arguments['base'], 'main');
+  });
+
+  it('the agent inbox lists a pending heal read-only, for its owner only; its actions are the ordinary approve and deny', async () => {
+    const d = await start();
+    const first = await d.handleCommand('/ci heal github 9', () => undefined, { owner: 7 });
+    assert.equal(first.status, 'approval_required');
+    if (first.status !== 'approval_required') return;
+    const sources = d.inboxSources();
+    const mine = buildInbox(sources, 7);
+    const item = mine.find((entry) => entry.approvalId === first.approvalId);
+    assert.ok(item, 'the heal is in its owner inbox');
+    assert.equal(item.source, 'ci_heal');
+    assert.equal(item.kind, 'approval');
+    assert.equal(item.risk, d.approvalRisk(first.approvalId), 'the same risk the channel rule reads');
+    assert.deepEqual(item.actions, ['approve', 'deny']);
+    assert.equal(buildInbox(sources, 8).some((entry) => entry.approvalId === first.approvalId), false, 'another chat never sees it');
+
+    // A read-only view: changing what the inbox was handed changes nothing that runs.
+    const listed = sources.approvals().find((entry) => entry.id === first.approvalId);
+    assert.ok(listed);
+    const copy = (d as unknown as { ciHealer: { pending(): Array<{ id: string; subject: { args: Record<string, unknown> } }> } }).ciHealer.pending();
+    const plan = copy.find((entry) => entry.id === first.approvalId);
+    assert.ok(plan);
+    plan.subject.args['head'] = 'main';
+
+    // A chat's Approve goes through the channel rule, then daemon.approve with the owner check.
+    const decider = new ApprovalDecider(d, { chatDestructiveApproval: false });
+    const stranger = await decider.decide({ approvalId: first.approvalId, owner: 8, approve: true, capabilities: { buttons: true, threads: false, biometric: false }, channel: 'telegram' });
+    assert.equal(stranger.kind === 'ran' ? stranger.result.status : stranger.kind, 'rejected');
+    assert.deepEqual(writes(), []);
+    const done = await decider.decide({ approvalId: first.approvalId, owner: 7, approve: true, capabilities: { buttons: true, threads: false, biometric: false }, channel: 'telegram' });
+    assert.equal(done.kind, 'ran');
+    assert.equal(done.kind === 'ran' ? done.result.status : '', 'tool_result');
+    const pr = calls.find((c) => c.name === 'create_pull_request')!;
+    assert.ok(String(pr.arguments['head']).startsWith(CI_FIX_BRANCH_PREFIX), 'the original plan ran, not the edited copy');
+    assert.equal(buildInbox(d.inboxSources(), 7).some((entry) => entry.approvalId === first.approvalId), false, 'gone once answered');
   });
 
   it('/ci heal denied: nothing is written', async () => {

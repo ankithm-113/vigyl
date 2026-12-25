@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
@@ -7,7 +7,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import {
   E2ESession,
+  FEATURE_IMAGES_RELAY,
   HEADER_DEVICE,
+  RELAY_MAX_IMAGE_BYTES,
   HEADER_NONCE,
   HEADER_SIGNATURE,
   HEADER_TIMESTAMP,
@@ -18,8 +20,10 @@ import {
   billingCredentialSource,
   loadOrCreateRelayKey,
   parseE2EInit,
+  relayImageRefusal,
   sign,
   type AuthorizedDevice,
+  type ImageDiagnosis,
   type VigylConfig,
 } from '@vigylx/daemon';
 import { createServer as billingServer } from '@vigylx/billing-server';
@@ -57,7 +61,7 @@ class Phone {
   readonly events: Event[] = [];
   socket!: import('ws').WebSocket;
 
-  constructor(private readonly device: AuthorizedDevice) {}
+  constructor(readonly device: AuthorizedDevice) {}
 
   async connect(url: string, credential: string): Promise<void> {
     this.socket = opened(await dial(url, { headers: { Authorization: 'Bearer ' + credential } }));
@@ -80,7 +84,7 @@ class Phone {
     await waitFor(() => this.events.some((e) => e.type === 'hello'), 'hello');
   }
 
-  send(id: string, type: string, payload: Record<string, string>): void {
+  send(id: string, type: string, payload: Record<string, unknown>): void {
     this.socket.send(this.session!.seal(JSON.stringify({ id, type, payload })));
   }
 
@@ -90,7 +94,10 @@ class Phone {
   }
 }
 
-test('a command and an approval run end to end through the relay; the relay never sees them', { timeout: 60_000 }, async (t) => {
+type ImagesOption = { maxBytes: number; diagnose(): Promise<ImageDiagnosis> };
+
+/** Billing server, relay, daemon and a phone joined through the relay. */
+async function chain(t: TestContext, script: Array<{ command: string; requiresApproval: boolean }>, images?: ImagesOption) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'vigyl-relay-e2e-')));
   const stateDir = path.join(root, '.vigyl');
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -142,10 +149,7 @@ test('a command and an approval run end to end through the relay; the relay neve
     monitor: { enabled: false, interval_seconds: 300, cooldown_seconds: 3600, cpu_percent: 90, memory_percent: 90, disk_percent: 85, services: [] },
     daemon: { log_level: 'error', log_retention_days: 7 },
   } as unknown as VigylConfig;
-  const supervisor = fakeSupervisor([
-    { command: 'echo ' + marker + '-RAN', requiresApproval: false },
-    { command: 'echo ' + marker + '-APPROVED', requiresApproval: true },
-  ]);
+  const supervisor = fakeSupervisor(script);
   const daemon = new VigylDaemon(daemonConfig, {
     supervisor: supervisor as never,
     stateDir,
@@ -158,6 +162,7 @@ test('a command and an approval run end to end through the relay; the relay neve
   const ws = new VigylWebSocketServer(daemon, {
     workspaceRoot: root, listen: false, keepaliveMs: 60_000,
     relay: { grantFor: (deviceId) => client?.grantFor(deviceId) },
+    ...(images === undefined ? {} : { images }),
   });
   await ws.start();
   t.after(() => ws.stop());
@@ -182,6 +187,14 @@ test('a command and an approval run end to end through the relay; the relay neve
   assert.ok(grant);
   const phone = new Phone(device);
   await phone.connect('ws://127.0.0.1:' + relayPort + '/connect', grant.credential);
+  return { phone, grant, received, relayPort };
+}
+
+test('a command and an approval run end to end through the relay; the relay never sees them', { timeout: 60_000 }, async (t) => {
+  const { phone, grant, received, relayPort } = await chain(t, [
+    { command: 'echo ' + marker + '-RAN', requiresApproval: false },
+    { command: 'echo ' + marker + '-APPROVED', requiresApproval: true },
+  ]);
 
   // /relay through the relay itself hands back a fresh credential for this device.
   phone.send('g1', 'command', { text: '/relay' });
@@ -223,4 +236,50 @@ test('a command and an approval run end to end through the relay; the relay neve
     [HEADER_SIGNATURE]: sign(stranger.secret, stranger.deviceId, ts, n),
   } }));
   assert.equal((await refused).code, 4001);
+});
+
+/** A PNG of exactly `bytes` bytes: the magic, then zeros. */
+function png(bytes: number): string {
+  const body = Buffer.alloc(bytes);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(body);
+  return body.toString('base64');
+}
+
+test('images through the relay: carried up to the relay limit, refused with a reason above it, never closing the room', { timeout: 60_000 }, async (t) => {
+  let diagnosed = 0;
+  const images: ImagesOption = {
+    maxBytes: 5 * 1024 * 1024,
+    diagnose: async () => {
+      diagnosed += 1;
+      return { kind: 'error_screen', extractedText: 'ECONNREFUSED', diagnosis: 'The service is down.', confidence: 'high', checks: [], dropped: 0, suspicious: false, findings: [] };
+    },
+  };
+  const { phone, grant, relayPort } = await chain(t, [], images);
+  const hello = phone.events.find((e) => e.type === 'hello');
+  const features = (hello?.payload as { features?: string[] } | undefined)?.features ?? [];
+  assert.ok(features.includes('images') && features.includes(FEATURE_IMAGES_RELAY), 'a relayed phone is told the relay limit');
+
+  // 1. At the limit, with the longest note: carried and read.
+  phone.send('i1', 'command', { text: 'n'.repeat(500), image: { mime: 'image/png', data: png(RELAY_MAX_IMAGE_BYTES) } });
+  const read = await phone.reply('i1');
+  assert.equal(read.type, 'success', JSON.stringify(read).slice(0, 300));
+  assert.equal(diagnosed, 1);
+
+  // 2. Over the limit but still inside the relay's frame (an app that ignores images_relay): the daemon refuses with the reason.
+  phone.send('i2', 'command', { text: '', image: { mime: 'image/png', data: png(140 * 1024) } });
+  const refused = await phone.reply('i2');
+  assert.equal(refused.type, 'error');
+  assert.equal(refused.payload.message, relayImageRefusal());
+  assert.equal(diagnosed, 1, 'never read');
+
+  // 3. Too big for the relay's frame at all: the relay closes only this phone (1009), the room stays.
+  // (The 1 KB wrapper margin and its reason are checked exactly in server.test.ts.)
+  const done = closed(phone.socket);
+  phone.send('i3', 'command', { text: '', image: { mime: 'image/png', data: png(200 * 1024) } });
+  const close = await done;
+  assert.equal(close.code, 1009);
+  const again = new Phone(phone.device);
+  await again.connect('ws://127.0.0.1:' + relayPort + '/connect', grant.credential);
+  again.send('p1', 'command', { text: '/relay' });
+  assert.equal((await again.reply('p1')).payload.data?.['status'], 'relay', 'the daemon is still in the room');
 });

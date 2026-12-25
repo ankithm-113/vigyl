@@ -916,11 +916,14 @@ export function auditCommandResult(
   owner: string | number | undefined,
   userMessage: string,
   result: AuditableResult,
+  agent?: string,
 ): void {
   const reason = result.status === 'rejected' || result.status === 'error' ? result.reason : undefined;
   audit(stateDir, {
     type: 'command_run',
     actor: owner === undefined ? 'system' : String(owner),
+    // A schedule's or a workflow's request names its own agent; otherwise inferred from the entry.
+    ...(agent === undefined ? {} : { agent }),
     target: result.command ?? result.tool ?? userMessage,
     outcome: commandOutcome(result.status, result.isError === true),
     detail: {

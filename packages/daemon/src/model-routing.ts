@@ -129,6 +129,9 @@ export function routedProvider(options: RoutedOptions): LlmProvider {
     get model() {
       return first.provider.model;
     },
+    get local() {
+      return first.provider.local;
+    },
     async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
       let chain: RouteEntry[] = [...options.entries];
       let restricted = false;

@@ -36,6 +36,17 @@ export const DEFAULTS = {
   pingMs: 30_000,
 } as const;
 
+/**
+ * Room the relay keeps for its own wrapper ({"t":"msg","c":...,"d":...}) when
+ * it passes a phone's frame on. A phone frame bigger than maxFrameBytes minus
+ * this is refused here and closes only that phone (1009), so the wrapped copy
+ * can never be over the daemon's own cap, which would close the whole room
+ * (feature 164: an image frame is the big one; the daemon tells a relayed
+ * phone to keep images under 128 KB).
+ */
+export const WRAP_OVERHEAD_BYTES = 1024;
+export const FRAME_TOO_LARGE_REASON = 'Frame too large for the relay';
+
 export type RelayLog = (event: string, fields?: Record<string, string | number | boolean>) => void;
 
 export interface RelayServerOptions {
@@ -322,8 +333,14 @@ export class RelayServer {
         ws.close(1003, 'Text frames only');
         return;
       }
+      const text = String(data);
+      if (Buffer.byteLength(text, 'utf8') > this.o.maxFrameBytes - WRAP_OVERHEAD_BYTES) {
+        this.o.log('refused', { reason: 'frame_too_large', room: roomTag(room.id) });
+        ws.close(1009, FRAME_TOO_LARGE_REASON);
+        return;
+      }
       client.lastFrameAt = this.o.now();
-      this.sendToServer(room, { t: 'msg', c: client.id, d: String(data) });
+      this.sendToServer(room, { t: 'msg', c: client.id, d: text });
     });
     ws.on('close', () => {
       this.countIp(ip, -1);

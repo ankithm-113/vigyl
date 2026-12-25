@@ -82,7 +82,19 @@ in the app by an admin or the owner. When approved:
    showed (its SHA-256); otherwise nothing is written;
 2. the live path is checked against the allowed roots again;
 3. a copy of the live file is saved in `.vigyl/drift-backups/` (mode 0600);
-4. the git version is written in place (same file mode), atomically.
+4. a checkpoint is recorded ([UNDO.md](UNDO.md)). For a file inside the
+   workspace it holds a copy in `.vigyl/backups`, so `/undo` can put the
+   drifted file back (that undo is its own approval, a write). For a file
+   outside the workspace (an `analyze.paths` file such as one under `/etc`)
+   `/undo` does not write there, so the checkpoint says so and names the
+   drift backup to copy back by hand. If the checkpoint cannot be recorded,
+   nothing is written;
+5. the git version is written in place (same file mode), atomically.
+
+The restore approval stays destructive (app only) for every file, inside the
+workspace or not: it has been since feature 100, and a checkpoint does not
+lower it. Undoing a restore outside the workspace would need Vigyl to write
+outside it, which it does not do; that part is documented, not built.
 
 Vigyl never restores on its own.
 

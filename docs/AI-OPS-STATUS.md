@@ -18,6 +18,16 @@ at the end; treat those parts as untested against a real service.
 | Portkey | Admin API | `GET /api-keys`, `DELETE /api-keys/{id}`, `GET /providers` and `PUT /providers/{slug}` (`usage_limits`, `rate_limits`; `/virtual-keys` is deprecated), `GET /configs`, `GET`/`PUT /configs/{slug}` (`strategy.mode: fallback`, ordered `targets`); header `x-portkey-api-key` | https://portkey.ai/docs/api-reference/admin-api/introduction, https://portkey.ai/docs/product/ai-gateway/fallbacks |
 | OpenTelemetry GenAI | conventions: Development (`error.type` Stable); now in `semantic-conventions-genai` v0.1.0 | `gen_ai.provider.name` (`gen_ai.system` read as a fallback; deprecated), `gen_ai.request.model`, `gen_ai.response.model`, `gen_ai.operation.name`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, `gen_ai.response.finish_reasons`, `error.type`; opt-in content `gen_ai.input.messages`, `gen_ai.output.messages`. OTLP/HTTP JSON at `/v1/traces`: `intValue` and `*UnixNano` are decimal strings, `doubleValue` a number | https://github.com/open-telemetry/semantic-conventions-genai, https://opentelemetry.io/docs/specs/otlp/ |
 
+### Provider cost APIs (checked 2026-12-25)
+
+| Product | What Vigyl uses | Source |
+|---|---|---|
+| OpenAI Costs API | `GET https://api.openai.com/v1/organization/costs`, `Authorization: Bearer <Admin key>`, `start_time` (Unix seconds), `bucket_width=1d`, `limit`, `page` = the previous `next_page`; `data[].start_time`, `data[].results[].amount.value` (number) and `.currency` (`usd`); `has_more`, `next_page` | https://developers.openai.com/api/reference (organization usage; platform.openai.com/docs/api-reference/usage redirects there) |
+| Anthropic Cost Report | `GET https://api.anthropic.com/v1/organizations/cost_report`, `x-api-key: <Admin key>` (`sk-ant-admin...`), `anthropic-version: 2026-10-21`, `starting_at` (RFC 3339), `bucket_width=1d` (the only value), `limit` (max 31), `page`; `data[].starting_at`, `data[].results[].amount` as a decimal **string in cents** ("123.45" USD is $1.23), `currency` `USD`; `has_more`, `next_page` | https://platform.claude.com/docs/en/api/usage-cost-api, .../admin-api/usage-cost/get-cost-report |
+
+Not polled: the token usage endpoints (`/v1/organization/usage/completions`,
+`/v1/organizations/usage_report/messages`); spend is what the baseline needs.
+
 ## Where the roadmap and the docs differ
 
 - **Inference restarts.** The roadmap asks for "safe restarts". vLLM has no
@@ -30,6 +40,18 @@ at the end; treat those parts as untested against a real service.
   which needs `STORE_MODEL_IN_DB=True` on the proxy.
 
 ## Not verified
+
+- The OpenAI costs section was read partly from summaries: that `/v1/organization/costs`
+  accepts only `bucket_width=1d`, and that `amount.value` is in US dollars (the
+  docs show `"currency": "usd"` but do not say so). Vigyl keeps only results whose
+  currency is `usd`.
+- Anthropic now calls the cost report "legacy" and points new integrations to
+  `GET /v1/organizations/analytics/cost` (beta). Vigyl uses the documented cost
+  report; no sunset date is given. Its reference examples show
+  `Authorization: Bearer` while the guide uses `x-api-key`; Vigyl sends `x-api-key`.
+- Neither vendor states a numeric rate limit; Anthropic says polling once a
+  minute is fine. Vigyl polls once an hour by default.
+- None of this was called against a live account.
 
 - Whether Pinecone index hosts are always under `pinecone.io` (private
   endpoints were not checked). Vigyl sends the key only to `*.pinecone.io`

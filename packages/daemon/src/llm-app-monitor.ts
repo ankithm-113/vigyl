@@ -253,6 +253,19 @@ export interface LlmStats {
   qualitySamples: number;
 }
 
+/** Feature 184 follow-up: one UTC day of an organization's spend, as its provider's cost API reports it. */
+export interface DailySpend {
+  /** Start of the UTC day, ms. */
+  day: number;
+  app: string;
+  usd: number;
+}
+
+/** Days of daily spend kept, and the history a daily spike needs. */
+export const DAILY_KEEP_DAYS = 35;
+export const DAILY_BASELINE_DAYS = 7;
+export const MIN_DAILY_HISTORY = 3;
+
 export interface LlmAppAlert {
   key: string;
   level: 'warning' | 'error';
@@ -272,6 +285,7 @@ export class LlmAppMonitor {
   private calls: LlmCall[] = [];
   private samples: ContentSample[] = [];
   private buckets = new Map<string, Bucket>();
+  private daily = new Map<string, DailySpend>();
   private lastAlert = new Map<string, number>();
   private dirty = false;
 
@@ -290,7 +304,14 @@ export class LlmAppMonitor {
   private load(): void {
     if (this.file === undefined) return;
     try {
-      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as { buckets?: unknown };
+      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as { buckets?: unknown; daily?: unknown };
+      for (const d of arr(raw.daily)) {
+        const o = obj(d);
+        const spend = numberOf(o.usd);
+        if (typeof o.day !== 'number' || typeof o.app !== 'string' || spend === undefined || spend < 0) continue;
+        const entry: DailySpend = { day: o.day, app: clean(o.app, 'unknown'), usd: spend };
+        this.daily.set(entry.day + '|' + entry.app, entry);
+      }
       for (const b of arr(raw.buckets)) {
         const o = obj(b);
         if (typeof o.hour !== 'number' || typeof o.app !== 'string') continue;
@@ -307,7 +328,9 @@ export class LlmAppMonitor {
     if (this.file === undefined || !this.dirty) return;
     const cutoff = this.now() - BUCKET_DAYS * 24 * HOUR;
     for (const [key, b] of this.buckets) if (b.hour < cutoff) this.buckets.delete(key);
-    writeFileAtomic(this.file, JSON.stringify({ version: 1, buckets: [...this.buckets.values()] }));
+    const dailyCutoff = this.now() - DAILY_KEEP_DAYS * 24 * HOUR;
+    for (const [key, d] of this.daily) if (d.day < dailyCutoff) this.daily.delete(key);
+    writeFileAtomic(this.file, JSON.stringify({ version: 1, buckets: [...this.buckets.values()], daily: [...this.daily.values()] }));
     this.dirty = false;
   }
 
@@ -330,6 +353,29 @@ export class LlmAppMonitor {
       if (this.samples.length > MAX_CONTENT_SAMPLES) this.samples = this.samples.slice(-MAX_CONTENT_SAMPLES);
     }
     return parsed.calls.length;
+  }
+
+  /**
+   * Feature 184 follow-up: daily spend from a provider's cost API. Each poll
+   * reads the same days again, so a day's figure REPLACES the stored one
+   * (never adds): polling twice cannot double the spend. Only spend: the
+   * cost APIs carry no prompts, and none are asked for.
+   */
+  ingestDaily(entries: readonly DailySpend[]): number {
+    let n = 0;
+    for (const entry of entries) {
+      if (!Number.isFinite(entry.day) || !Number.isFinite(entry.usd) || entry.usd < 0) continue;
+      const day = Math.floor(entry.day / (24 * HOUR)) * 24 * HOUR;
+      const app = clean(entry.app, 'unknown');
+      this.daily.set(day + '|' + app, { day, app, usd: entry.usd });
+      this.dirty = true;
+      n += 1;
+    }
+    return n;
+  }
+
+  dailySpend(app: string): DailySpend[] {
+    return [...this.daily.values()].filter((d) => d.app === app).sort((a, b) => a.day - b.day);
   }
 
   /** The masked content samples, newest last; empty unless capture is on. */
@@ -405,6 +451,7 @@ export class LlmAppMonitor {
         text: b.app + ' has spent ' + usd(b.spend) + ' on model calls this hour, ' + ratio + ' its ' + cfg.baseline_hours + '-hour average of ' + usd(base.mean) + ' an hour (' + b.requests + ' calls' + (b.unpriced > 0 ? ', ' + b.unpriced + ' unpriced' : '') + '). Nothing was changed. The runaway-cost runbook has the next steps.',
       });
     }
+    alerts.push(...this.dailySpikes(cfg, now));
     const since = now - cfg.burst.window_minutes * 60_000;
     const groups = new Map<string, { app: string; provider: string; n: number; errors: number; types: Map<string, number> }>();
     for (let i = this.calls.length - 1; i >= 0; i -= 1) {
@@ -431,6 +478,45 @@ export class LlmAppMonitor {
       });
     }
     return alerts;
+  }
+
+  /**
+   * The same spike rule on the cost APIs' daily figures: the latest finished
+   * UTC day at least spike_ratio times the mean of the DAILY_BASELINE_DAYS
+   * before it (missing days count as zero), with MIN_DAILY_HISTORY days of
+   * history, and at least 24 x min_hourly_usd.
+   */
+  private dailySpikes(cfg: LlmAppsConfig, now: number): LlmAppAlert[] {
+    const DAY = 24 * HOUR;
+    const latest = Math.floor(now / DAY) * DAY - DAY;
+    const out: LlmAppAlert[] = [];
+    for (const app of new Set([...this.daily.values()].map((d) => d.app))) {
+      const today = this.daily.get(latest + '|' + app);
+      if (today === undefined || today.usd < 24 * cfg.min_hourly_usd) continue;
+      let total = 0;
+      let days = 0;
+      for (let i = 1; i <= DAILY_BASELINE_DAYS; i += 1) {
+        const d = this.daily.get(latest - i * DAY + '|' + app);
+        if (d !== undefined) {
+          total += d.usd;
+          days += 1;
+        }
+      }
+      if (days < MIN_DAILY_HISTORY) continue;
+      const mean = total / DAILY_BASELINE_DAYS;
+      if (today.usd < cfg.spike_ratio * mean) continue;
+      // Once per app and day: the figure does not change hour to hour.
+      const key = 'cost-day:' + app + ':' + latest;
+      if (this.lastAlert.has(key)) continue;
+      this.lastAlert.set(key, now);
+      const ratio = mean > 0 ? (today.usd / mean).toFixed(1) + 'x' : 'new spend';
+      out.push({
+        key, level: 'warning', title: 'LLM cost spike: ' + app,
+        text: app + ' spent ' + usd(today.usd) + ' on ' + new Date(latest).toISOString().slice(0, 10) + ' (UTC), ' + ratio + ' its ' + DAILY_BASELINE_DAYS +
+          '-day average of ' + usd(mean) + ' a day, by the provider cost API. Nothing was changed. The runaway-cost runbook has the next steps.',
+      });
+    }
+    return out;
   }
 
   /** "/llmapps": one line per app for the last hour and the day. */

@@ -113,6 +113,18 @@ Baseline for comparison: `openai:gpt-4o-mini` passed 27 of 30 scenario runs with
 recorded here yet: none was measured for this change. Record yours with the
 model, quantisation, hardware and date.
 
+### What a local call costs
+
+A call to a model on this machine costs nothing: an `ollama`, `lmstudio` or
+`openai_compatible` provider whose base URL is a loopback address
+(`127.0.0.1`, `localhost`, `::1`) records the call as local, and the spend
+ledger (`vigyl llm spend`, the budget cap), the usage ledger (`/llm`,
+`vigyl llm usage`, `vigyl observe llm`, marked `(local)`), task limits and the
+cost-routing savings all price it at 0. The same model name on a remote URL
+keeps its own row and its own price. A loopback URL that is really a gateway
+forwarding to a paid API (a LiteLLM proxy on this machine, say) is still
+counted as local: name its model in `llm.budget.prices` and that price wins.
+
 ## Cost-aware routing
 
 Off by default: with no `llm.routing.cost`, every call goes where it does

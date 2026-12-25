@@ -24,6 +24,18 @@ import { COMMAND_CHECKS, COMMAND_MENU, MAX_TOOL_ARGS_BYTES, type CommandCheckNam
 import { fence } from './supervisor';
 
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+/**
+ * Feature 164 follow-up: the largest image a phone may send through the
+ * hosted relay. The relay caps every frame at 256 KB (relay-client.ts
+ * RELAY_MAX_FRAME_BYTES, packages/relay maxFrameBytes) and a bigger frame
+ * closes the phone's socket, so a relayed phone is told this limit in its
+ * hello (the images_relay feature) and refuses a bigger image itself. 128 KB
+ * as base64 inside the sealed envelope, with a 500-character note, stays
+ * under the cap (relay-client.test.ts checks it).
+ */
+export const RELAY_MAX_IMAGE_BYTES = 128 * 1024;
+/** Hello feature: this connection comes through the relay, so images are capped at RELAY_MAX_IMAGE_BYTES. */
+export const FEATURE_IMAGES_RELAY = 'images_relay';
 export const IMAGE_MIMES = ['image/png', 'image/jpeg'] as const;
 export type ImageMime = (typeof IMAGE_MIMES)[number];
 export const MAX_IMAGE_NOTE_CHARS = 500;

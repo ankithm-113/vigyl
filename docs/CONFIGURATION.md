@@ -1980,7 +1980,11 @@ three MCP servers (`vigyl-mcp-vectordb`, `vigyl-mcp-inference`,
     "spike_ratio": 3,
     "min_hourly_usd": 1,
     "burst": { "window_minutes": 5, "min_errors": 10, "error_ratio": 0.5 },
-    "cooldown_minutes": 30
+    "cooldown_minutes": 30,
+    "usage_apis": {
+      "openai": { "enabled": false, "admin_key_env": "OPENAI_ADMIN_KEY", "app": "openai (organization)", "interval_minutes": 60 },
+      "anthropic": { "enabled": false, "admin_key_env": "ANTHROPIC_ADMIN_KEY", "app": "anthropic (organization)", "interval_minutes": 60 }
+    }
   },
   "model_rollout": {
     "watch_minutes": 30,
@@ -2003,6 +2007,10 @@ three MCP servers (`vigyl-mcp-vectordb`, `vigyl-mcp-inference`,
 | `llm_apps.baseline_hours` / `spike_ratio` / `min_hourly_usd` | `24` / `3` / `1` | a cost spike: this hour at least spike_ratio times the hourly average, and at least min_hourly_usd |
 | `llm_apps.burst.*` | `5` min, `10` errors, `0.5` | a provider failure burst per app and provider |
 | `llm_apps.cooldown_minutes` | `30` | one alert per app or provider per cooldown |
+| `llm_apps.usage_apis.openai.enabled` / `.anthropic.enabled` | `false` | poll the provider's organization cost API (read-only GET) into the same baseline; needs `llm_apps.enabled` |
+| `llm_apps.usage_apis.*.admin_key_env` | `OPENAI_ADMIN_KEY` / `ANTHROPIC_ADMIN_KEY` | the `.env` variable with an organization Admin key; the key is refused in this file, and so are `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, chat tokens and `llm_apps.key_env` |
+| `llm_apps.usage_apis.*.app` | `openai (organization)` / `anthropic (organization)` | the app name the daily spend is kept under |
+| `llm_apps.usage_apis.*.interval_minutes` | `60` | 15 to 1440; cost data is daily, so more often gains nothing |
 | `model_rollout.watch_minutes` | `30` | how long each step is watched; see [MODEL-ROLLOUT.md](MODEL-ROLLOUT.md) |
 | `model_rollout.max_cost_ratio` / `max_error_ratio` / `max_quality_drop` | `1.5` / `2` / `0.1` | what counts as a regression of the new model against the old one |
 | `model_rollout.min_requests` | `20` | fewer calls to the new model in a watch is reported as not enough to judge |

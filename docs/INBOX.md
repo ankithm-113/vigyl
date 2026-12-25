@@ -11,13 +11,21 @@ replaces hunting through notifications and chats.
 
 | Kind | From |
 |---|---|
-| **approval** | every pending approval in every store: commands, tool calls, grants, schedules, runbook steps, handovers, security actions, dev-workflow steps |
+| **approval** | every pending approval in every store: commands, tool calls, CI heals, grants, schedules, runbook steps, handovers, security actions, dev-workflow steps |
 | **question** | an input-required A2A or API task (an approval asked by an `api:` caller), a workflow waiting on a step |
 | **decision** | a policy suggestion, the first step of a runbook (a playbook start) |
 | **summary** | shift handovers and postmortem drafts from the last `summary_days` |
 
-The CI healer keeps its approvals in a private store and is not listed. Its
-approvals still reach the chats as before.
+The CI healer's pending heals come from a read-only copy of its store (each
+plan is copied, so nothing the inbox does can change what an approval runs).
+Approve or Deny on one sends the ordinary frame with the approval id; the CI
+healer's own approve and deny, with its owner check, decide it, and a chat
+goes through the same channel rule as for the heal's card.
+
+A policy suggestion's risk comes from what it would change: one that only adds
+a deny rule ranks as a write; one that removes a rule would loosen the policy,
+so it ranks as destructive and no chat can approve it (it still needs an owner
+or admin).
 
 ## Ranking
 

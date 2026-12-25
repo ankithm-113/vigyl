@@ -21,6 +21,20 @@ what, and which person approved it (part 3, features 135 and 137).
 Custom agents have the `custom.` prefix, so a custom agent named `supervisor`
 can never take the supervisor's id, key or passport.
 
+### Schedules and workflows
+
+A scheduled job's request is sent as `agent:schedules` and a workflow's request
+step as `agent:workflows`, so their `command_run`, `policy_decision` and
+approval entries name them, and an approval says "approved by <person> for
+agent:schedules". Their own passport applies to them, and so does the
+passport of the agent the path would otherwise use (`agent:executor` for a
+shell command, `agent:mcp-guy` for a routed tool call): each passport can only
+make the request stricter, so a narrow `agent:executor` passport still binds a
+schedule, and a wide `agent:schedules` passport lifts nothing. The check runs
+again when the approval is used. Unattended runs keep every rule they had:
+no slash commands, nothing destructive, and anything that is not read-only
+asks a person.
+
 ```
 vigyl agents identities
 ```

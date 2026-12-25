@@ -22,7 +22,7 @@ import * as path from 'node:path';
 
 import { audit } from './audit-log';
 import { BanAllowList, BanManager, type BanProposal } from './auto-ban';
-import { ConfigDrift, formatDriftCheck, type DriftCheck } from './config-drift';
+import { ConfigDrift, formatDriftCheck, type DriftCheck, type DriftCheckpointInput } from './config-drift';
 import type { ApprovalRequiredResult, CommandResult } from './daemon';
 import {
   FirewallDriftTracker,
@@ -122,6 +122,8 @@ export interface SecurityTrustDeps {
   appApprovers: () => readonly ApprovalDelegate[];
   /** The address each paired device last connected from. */
   deviceAddresses?: () => readonly string[];
+  /** Feature 157 follow-up: a checkpoint before a config restore writes (config-drift.ts). */
+  checkpoint?: (input: DriftCheckpointInput) => string;
   /** An alert for the app and the chats. */
   notify: (notice: SecurityNotice) => void;
   /** An alert with an approval (daemon.emitProposal). */
@@ -178,6 +180,7 @@ export class SecurityTrust {
       paths: { workspaceRoot: deps.workspaceRoot, analyzePaths: deps.analyzePaths },
       ...(deps.runner === undefined ? {} : { runner: deps.runner }),
       ...(deps.now === undefined ? {} : { now: deps.now }),
+      ...(deps.checkpoint === undefined ? {} : { checkpoint: deps.checkpoint }),
     });
     if (this.loginConfig.enabled) {
       this.login = new LoginWatcher({
@@ -345,10 +348,11 @@ export class SecurityTrust {
         return text('Ban', 'Banned ' + outcome.record.ip + ' until ' + iso(outcome.record.expiresAt) + ' (' + outcome.command + '). Lift it early with: vigyl bans remove ' + outcome.record.ip);
       }
       case 'restore': {
-        const outcome = await this.configDrift.restore(subject.id, subject.gitSha256, subject.live);
+        const outcome = await this.configDrift.restore(subject.id, subject.gitSha256, subject.live, by);
         audit(this.deps.stateDir, { type: 'drift', actor: by, target: subject.live.slice(0, 200), outcome: outcome.ok ? 'success' : 'failure', detail: { kind: 'config', step: 'restored', id: subject.id } });
         if (!outcome.ok) return text('Config restore', 'Not restored: ' + outcome.reason, true);
-        return text('Config restore', 'Restored ' + outcome.file + ' from git. The previous file is backed up at ' + outcome.backup + '.');
+        return text('Config restore', 'Restored ' + outcome.file + ' from git. The previous file is backed up at ' + outcome.backup + '.' +
+          (outcome.checkpoint === undefined ? '' : ' Checkpoint ' + outcome.checkpoint + ' was taken first (/undo ' + outcome.checkpoint + ').'));
       }
       case 'ports_baseline': {
         writePortsBaseline(this.deps.stateDir, subject.baseline);

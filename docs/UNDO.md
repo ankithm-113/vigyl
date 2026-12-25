@@ -8,6 +8,7 @@ Before a risky action, Vigyl records a restore point where one exists, in
 | A self-heal patch, a clone-and-test fix | the backup of every file it overwrote (`.vigyl/backups`) |
 | A deploy tool (Vercel, Helm, Kubernetes, ArgoCD) | the rollback [deploy watch](DEPLOY-WATCH.md) finds: the last good Vercel deployment it knows, `helm_rollback` to the previous revision, `k8s_rollout_undo`, an ArgoCD history id |
 | An approved `sql_write` | a `db_snapshot` taken just before it, when the database server offers one |
+| An approved config drift restore ([DRIFT.md](DRIFT.md)) | a copy of the drifted file in `.vigyl/backups`, when it is inside the workspace; outside it, a note naming the drift backup (undo does not write outside the workspace) |
 | Any other write or destructive tool call, or a shell command that is not read-only | nothing: recorded so undo can say so |
 
 ## Honest labels

@@ -108,6 +108,8 @@ export interface UsageEntry {
   provider: Provider;
   model: string;
   variant?: string | undefined;
+  /** The call stayed on this machine (LlmProvider.local): priced at 0 unless llm.budget.prices names the model. */
+  local?: boolean | undefined;
   tokens: number;
   inputTokens?: number | undefined;
   outputTokens?: number | undefined;
@@ -122,6 +124,7 @@ interface UsageCell {
   provider: Provider;
   model: string;
   variant?: string;
+  local?: true;
   calls: number;
   errors: number;
   tokens: number;
@@ -144,6 +147,8 @@ export interface UsageRow {
   model: string;
   provider: Provider;
   variant?: string;
+  /** Local calls (priced at 0). */
+  local?: true;
   calls: number;
   errors: number;
   tokens: number;
@@ -183,8 +188,9 @@ export function percentile(values: readonly number[], p: number): number {
   return sorted[Math.min(sorted.length, Math.max(1, rank)) - 1] ?? 0;
 }
 
-function keyOf(entry: Pick<UsageEntry, 'agent' | 'feature' | 'provider' | 'model' | 'variant'>): string {
-  return [entry.agent, entry.feature, entry.provider + ':' + entry.model, entry.variant ?? ''].join('|');
+function keyOf(entry: Pick<UsageEntry, 'agent' | 'feature' | 'provider' | 'model' | 'variant' | 'local'>): string {
+  // A local call keeps its own row: the same model name on a paid endpoint is not free.
+  return [entry.agent, entry.feature, entry.provider + ':' + entry.model, entry.variant ?? ''].join('|') + (entry.local === true ? '|local' : '');
 }
 
 export interface UsageLedgerOptions {
@@ -211,6 +217,7 @@ export class LlmUsageLedger {
       provider: entry.provider,
       model: entry.model,
       ...(entry.variant === undefined ? {} : { variant: entry.variant }),
+      ...(entry.local === true ? { local: true as const } : {}),
       calls: 0,
       errors: 0,
       tokens: 0,
@@ -225,7 +232,7 @@ export class LlmUsageLedger {
     cell.tokens += tokens;
     cell.inputTokens += entry.inputTokens ?? 0;
     cell.outputTokens += entry.outputTokens ?? 0;
-    cell.usd += (tokens / 1_000_000) * priceFor(entry.provider, entry.model, this.options.prices).usdPerMillion;
+    cell.usd += (tokens / 1_000_000) * priceFor(entry.provider, entry.model, this.options.prices, entry.local === true).usdPerMillion;
     cell.latencies.push(Math.max(0, Math.round(entry.durationMs)));
     if (cell.latencies.length > MAX_LATENCY_SAMPLES) cell.latencies.splice(0, cell.latencies.length - MAX_LATENCY_SAMPLES);
     state.cells[key] = cell;
@@ -338,6 +345,7 @@ function buildUsageReport(state: UsageFile, configured: ReadonlyArray<{ provider
       model: cell.model,
       provider: cell.provider,
       ...(cell.variant === undefined ? {} : { variant: cell.variant }),
+      ...(cell.local === true ? { local: true as const } : {}),
       calls: cell.calls,
       errors: cell.errors,
       tokens: cell.tokens,
@@ -431,7 +439,8 @@ export function suggestCheaper(
 ): string[] {
   const out: string[] = [];
   for (const row of rows) {
-    if (row.variant !== undefined || !LOW_RISK_FEATURES.has(row.feature) || row.calls < SUGGEST_MIN_CALLS) continue;
+    // A local row already costs nothing: there is nothing cheaper to suggest.
+    if (row.variant !== undefined || row.local === true || !LOW_RISK_FEATURES.has(row.feature) || row.calls < SUGGEST_MIN_CALLS) continue;
     const current = priceFor(row.provider, row.model, prices).usdPerMillion;
     let best: { provider: Provider; model: string; price: number } | undefined;
     for (const option of configured) {
@@ -467,7 +476,7 @@ export function formatUsage(report: UsageReport): string {
   for (const g of report.byFeature) lines.push('  ' + g.name + ': ' + money(g.usd) + ', ' + g.calls + ' calls, ' + g.tokens + ' tokens, p50 ' + g.p50Ms + ' ms, p95 ' + g.p95Ms + ' ms');
   lines.push('', 'By agent, feature and model:');
   for (const row of report.rows) {
-    lines.push('  ' + row.agent + ' / ' + row.feature + ' / ' + row.provider + ':' + row.model + (row.variant === undefined ? '' : ' [' + row.variant + ']') + ': ' +
+    lines.push('  ' + row.agent + ' / ' + row.feature + ' / ' + row.provider + ':' + row.model + (row.local === true ? ' (local)' : '') + (row.variant === undefined ? '' : ' [' + row.variant + ']') + ': ' +
       money(row.usd) + ', ' + row.calls + ' calls' + (row.errors > 0 ? ' (' + row.errors + ' failed)' : '') + ', p50 ' + row.p50Ms + ' ms, p95 ' + row.p95Ms + ' ms');
   }
   if (report.mostCostly !== undefined) {

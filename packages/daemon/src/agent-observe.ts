@@ -229,6 +229,9 @@ export function observedProvider(inner: LlmProvider, agent: string, variant?: st
     get model() {
       return inner.model;
     },
+    get local() {
+      return inner.local;
+    },
     async structured<S extends z.ZodType>(req: StructuredRequest<S>): Promise<StructuredResponse<z.infer<S>>> {
       const started = now();
       const run = storage.getStore();
@@ -264,6 +267,7 @@ function observeModel(
     provider: provider.name,
     model: provider.model,
     variant,
+    ...(provider.local === true ? { local: true } : {}),
     tokens: response?.totalTokens ?? 0,
     inputTokens: response?.inputTokens,
     outputTokens: response?.outputTokens,

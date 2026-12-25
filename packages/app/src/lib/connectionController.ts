@@ -13,7 +13,7 @@ import type { AlertState } from '../stores/alertStore';
 import { ALERTS_COMMAND, parseAlertsReply } from './alertsProtocol';
 import { FEATURE_INBOX, INBOX_COMMAND, parseInboxReply, type InboxItem } from './inboxProtocol';
 import { READ_COMMANDS } from './voiceAgent';
-import { FEATURE_IMAGES, checkAttachment } from './imageAttach';
+import { FEATURE_IMAGES, FEATURE_IMAGES_RELAY, checkAttachment } from './imageAttach';
 import type { CommandState } from '../stores/commandStore';
 import type { ConnectionState } from '../stores/connectionStore';
 import { approvalKey, requestKey, type Notify } from './notifyEvents';
@@ -535,7 +535,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     async diagnoseImage(note, mime, data) {
       const c = connectedClient();
       if (!features.includes(FEATURE_IMAGES)) throw new Error('This server does not read images (images.enabled is off).');
-      const checked = checkAttachment(mime, data);
+      const checked = checkAttachment(mime, data, features.includes(FEATURE_IMAGES_RELAY));
       if (!checked.ok) throw new Error(checked.reason);
       if (c.commandWithImage === undefined) throw new Error('This app build cannot send images.');
       const request = c.commandWithImage(note, checked.image, (id: string) => panelRequests.add(id));

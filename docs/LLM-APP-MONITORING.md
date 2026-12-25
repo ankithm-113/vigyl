@@ -83,6 +83,48 @@ They go where health alerts go: the app's alert feed and the chats that sent
 Neither changes anything. The runaway-cost and stuck-agent-loop runbooks
 ([RUNBOOKS.md](RUNBOOKS.md)) are the next steps.
 
+## The providers' own cost APIs
+
+Beside OTLP, Vigyl can read what the provider bills your organization, a day
+at a time, into the same baseline and alert path. Both are off by default:
+
+```json
+{
+  "llm_apps": {
+    "enabled": true,
+    "usage_apis": {
+      "openai": { "enabled": true, "admin_key_env": "OPENAI_ADMIN_KEY" },
+      "anthropic": { "enabled": true, "admin_key_env": "ANTHROPIC_ADMIN_KEY" }
+    }
+  }
+}
+```
+
+and in `.env`, an organization **Admin** key for each (not the model key Vigyl
+uses; `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` and the receiver's key are refused
+as `admin_key_env`, and a key written in the config file is refused):
+
+```
+OPENAI_ADMIN_KEY=...
+ANTHROPIC_ADMIN_KEY=...
+```
+
+- OpenAI: `GET https://api.openai.com/v1/organization/costs` (daily buckets).
+- Anthropic: `GET https://api.anthropic.com/v1/organizations/cost_report`
+  (daily buckets; amounts are in cents and converted to dollars).
+
+Every poll (each `interval_minutes`, 60) reads the last eight days again with
+GET and no body, follows `next_page`, and replaces each day's figure, so a
+late or corrected day is picked up and a day is never counted twice. Only the
+spend is kept, under the app name `openai (organization)` or
+`anthropic (organization)`. No prompt or model call is ever sent. An error is
+logged with its HTTP status, never with the key.
+
+A daily cost spike is the latest finished UTC day at least `spike_ratio` times
+the average of the seven days before it, with at least three days of history
+and at least 24 x `min_hourly_usd`. It alerts once per day. The vendors'
+docs and what is not verified are in [AI-OPS-STATUS.md](AI-OPS-STATUS.md).
+
 ## Reading it
 
 `/llmapps` in chat: one line per app with calls, spend, error rate, p95

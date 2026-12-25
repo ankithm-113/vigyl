@@ -47,7 +47,7 @@ import { METRICS_MESSAGES, type MetricsOutcome } from './metrics';
 import type { AnalysisOutcome, ApprovalRequiredResult, BillingStatus } from './daemon';
 import type { InvestigationOutcome } from './investigate-command';
 import { buildInbox, inboxText, type InboxItem, type InboxSources } from './inbox';
-import { checkImage, diagnosisText, maxBase64Chars, MAX_IMAGE_BYTES, type ImageDiagnosis, type ImageInput } from './image-diagnosis';
+import { checkImage, diagnosisText, FEATURE_IMAGES_RELAY, maxBase64Chars, MAX_IMAGE_BYTES, RELAY_MAX_IMAGE_BYTES, type ImageDiagnosis, type ImageInput } from './image-diagnosis';
 import type { ModelImage } from './llm';
 import type { PanelService } from './panels';
 import { IDLE_AGENT_STATE, type AgentState, type AgentStateSource, type McpProgressEntry } from './agent-state';
@@ -115,6 +115,12 @@ const TOTP_CODE = new RegExp('^[0-9]{6}$');
  * stays at MAX_MESSAGE_BYTES.
  */
 export const MAX_IMAGE_FRAME_BYTES = maxBase64Chars(MAX_IMAGE_BYTES) + MAX_MESSAGE_BYTES;
+
+/** What a relayed phone is told about an image over the relay's limit (the app says the same before sending). */
+export function relayImageRefusal(): string {
+  return 'This phone reaches the server through the relay, which carries images up to ' + Math.round(RELAY_MAX_IMAGE_BYTES / 1024) +
+    ' KB. Send a smaller image, or connect on the same network for images up to ' + Math.round(MAX_IMAGE_BYTES / (1024 * 1024)) + ' MB.';
+}
 
 export const HEADER_DEVICE = 'x-vigyl-device';
 export const HEADER_SIGNATURE = 'x-vigyl-signature';
@@ -731,6 +737,8 @@ interface Connected {
   deviceId: string;
   connectedAt: number;
   alive: boolean;
+  /** Came through the hosted relay (admitRelayed): its frames are capped at the relay's size. */
+  relayed: boolean;
 }
 
 export class VigylWebSocketServer {
@@ -1373,7 +1381,7 @@ export class VigylWebSocketServer {
     }
     const remote = request.socket.remoteAddress;
     if (typeof remote === 'string' && remote !== '') this.lastAddresses.set(auth.device.deviceId, remote);
-    this.admit(socket as unknown as DeviceSocket, auth.device);
+    this.admit(socket as unknown as DeviceSocket, auth.device, false);
   }
 
   /**
@@ -1399,11 +1407,11 @@ export class VigylWebSocketServer {
       return false;
     }
     options.beforeAdmit(auth.device);
-    this.admit(socket, auth.device);
+    this.admit(socket, auth.device, true);
     return true;
   }
 
-  private admit(socket: DeviceSocket, device: AuthorizedDevice): void {
+  private admit(socket: DeviceSocket, device: AuthorizedDevice, relayed: boolean): void {
     const auth = { device };
     const key = `${auth.device.deviceId}:${Date.now()}:${randomBytes(4).toString('hex')}`;
     const client: Connected = {
@@ -1411,6 +1419,7 @@ export class VigylWebSocketServer {
       deviceId: auth.device.deviceId,
       connectedAt: Date.now(),
       alive: true,
+      relayed,
     };
     this.clients.set(key, client);
 
@@ -1428,6 +1437,8 @@ export class VigylWebSocketServer {
           ...(this.daemon.healthSnapshot ? ['health'] : []),
           ...(this.options.inbox ? ['inbox'] : []),
           ...(this.options.images ? ['images'] : []),
+          // Feature 164: through the relay a frame is capped at 256 KB, so images are too (the app checks first).
+          ...(this.options.images && relayed ? [FEATURE_IMAGES_RELAY] : []),
           ...(this.options.panels ? ['panels'] : []),
         ],
       },
@@ -1650,6 +1661,10 @@ export class VigylWebSocketServer {
     };
     const images = this.options.images;
     if (images === undefined) return refuse('Images are not enabled on this server (images.enabled).');
+    // An older app that ignores images_relay: still refused with a reason, never half-read.
+    if (client.relayed && typeof input.data === 'string' && input.data.length > maxBase64Chars(RELAY_MAX_IMAGE_BYTES)) {
+      return refuse(relayImageRefusal());
+    }
     const checked = checkImage(input, images.maxBytes);
     if (!checked.ok) return refuse(checked.reason);
     let result: ImageDiagnosis;
