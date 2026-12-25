@@ -109,7 +109,9 @@ test('an old database migrates once: every row and column kept, enterprise accep
     'msp_rotations', 'plugin_purchases',
     // Part 2 features 109-114.
     'credit_accounts', 'credit_purchases', 'program_applications', 'oss_checks', 'affiliates', 'affiliate_referrals',
-    'affiliate_earnings', 'affiliate_payouts', 'payment_fingerprints', 'expert_requests', 'msp_org_health'];
+    'affiliate_earnings', 'affiliate_payouts', 'payment_fingerprints', 'expert_requests', 'msp_org_health',
+    // Part 3 features 180-183.
+    'paid_calls', 'agent_reviews', 'savings_claims', 'savings_invoices', 'usage_reports'];
   assert.deepEqual(indexes(db).filter(index => !referralTables.includes((index as { tbl_name: string }).tbl_name)),
     indexesBefore);
   assert.ok(schemaOf(db, 'licenses')?.includes("CHECK(plan IN ('pro','team','enterprise','msp'))"));

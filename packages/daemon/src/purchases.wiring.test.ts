@@ -80,6 +80,8 @@ describe('purchases through the daemon', () => {
     if (asked.status !== 'approval_required') return;
     assert.equal(pushed.length, 1, 'shown in the app');
     assert.equal(pushed[0]!.approvalId, asked.approvalId);
+    // The chat approval rule sees it as destructive, so chats only offer Deny.
+    assert.equal(d.approvalRisk(asked.approvalId), 'destructive');
 
     for (const owner of [42, 'slack:U1', 'api:key_abcdefabcdef', 'dashboard:local']) {
       const refused = await d.approve(asked.approvalId, noop, { owner });

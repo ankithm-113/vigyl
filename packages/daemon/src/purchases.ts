@@ -374,6 +374,11 @@ export class PurchaseService {
     return this.approvalIds.has(approvalId);
   }
 
+  /** Still waiting for the app (for daemon.approvalRisk: a purchase is always destructive). */
+  isPending(approvalId: string): boolean {
+    return this.approvalIds.has(approvalId) && this.store.peek(approvalId) !== undefined;
+  }
+
   /**
    * Only a paired app device still on the list may approve. A chat id (a
    * number), a prefixed owner ('slack:...', 'api:...', 'dashboard:local') or

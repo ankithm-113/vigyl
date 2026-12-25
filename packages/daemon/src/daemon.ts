@@ -3339,6 +3339,8 @@ export class VigylDaemon {
   approvalRisk(approvalId: string): ApprovalRisk | undefined {
     // The same stores, in the same order, as approve() claims them, so the
     // risk is that of the approval an Approve press would run.
+    // Part 3 feature 179: a purchase is destructive-class, so no chat may approve it.
+    if (this.purchases.isPending(approvalId)) return 'destructive';
     // Part 2 (97-100): bans, restores and baselines are all destructive.
     if (this.securityTrust.peek(approvalId) !== undefined) return 'destructive';
     const ci = this.ciHealer.peek(approvalId);
