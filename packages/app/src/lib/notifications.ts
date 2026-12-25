@@ -6,7 +6,7 @@ import type {
   NotificationRequestInput,
 } from 'expo-notifications';
 import type { NotifyEvent } from './notifyEvents';
-import { APPROVAL_CATEGORY, approvalData, isApprovalId } from './notificationActions';
+import { APPROVAL_CATEGORY, PURCHASE_CATEGORY, approvalData, isApprovalId } from './notificationActions';
 import { formatApprovalNotification } from './approvalText';
 import { redactText } from './redact';
 
@@ -120,11 +120,16 @@ export function createNotifier(api: NotificationApi, options: { platform?: strin
       // Month 14 (Wear OS): an approval gets Deny / Approve on phone. Both
       // only open the app; see lib/notificationActions.ts.
       const approvalId = options.approvalActions ? approvalIdOf(event) : null;
+      // Part 3 (179): a purchase is never approvable from the shade or a watch.
+      const purchase = event.kind === 'approval' && event.purchase === true;
       await api.scheduleNotificationAsync({
         content: {
           ...format(event),
           sound: true,
-          ...(approvalId !== null ? { categoryIdentifier: APPROVAL_CATEGORY, data: approvalData(approvalId) } : {}),
+          ...(approvalId !== null ? {
+            categoryIdentifier: purchase ? PURCHASE_CATEGORY : APPROVAL_CATEGORY,
+            data: approvalData(approvalId, purchase),
+          } : {}),
         },
         trigger: null,
       });

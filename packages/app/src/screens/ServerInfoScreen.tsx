@@ -2,20 +2,31 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { formatPlan, formatUptime, ServerInfoRequestError, type ServerInfo, type ServerInfoActions } from '../lib/serverInfo';
 import { useWorkspaceStore } from '../stores/workspaceStore';
+import type { AutonomyActions, AutonomySummary } from '../lib/autonomyView';
 
 const notConnected = 'Not connected to the server.';
 
-export function ServerInfoScreen({ serverInfo }: Partial<ServerInfoActions>) {
+type Props = Partial<ServerInfoActions & AutonomyActions>;
+
+export function ServerInfoScreen({ serverInfo, autonomy }: Props) {
   const activeId = useWorkspaceStore(s => s.activeId);
   // A switch must discard the previous server's data and any outstanding reply.
-  return <ServerDetails key={activeId} serverInfo={serverInfo} />;
+  return <ServerDetails key={activeId} serverInfo={serverInfo} autonomy={autonomy} />;
 }
 
-function ServerDetails({ serverInfo }: Partial<ServerInfoActions>) {
+/**
+ * Part 3 (168): what the autonomy card shows. 'unsupported' is an older
+ * daemon (never asked); 'unavailable' is a refusal or a reply that did not
+ * read: either way the rest of the screen is unaffected.
+ */
+type AutonomyView = { kind: 'loading' } | { kind: 'unsupported' } | { kind: 'unavailable' } | { kind: 'ok'; summary: AutonomySummary };
+
+function ServerDetails({ serverInfo, autonomy }: Props) {
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const [levels, setLevels] = useState<AutonomyView | null>(null);
 
   useEffect(() => {
     if (!serverInfo) return;
@@ -25,10 +36,20 @@ function ServerDetails({ serverInfo }: Partial<ServerInfoActions>) {
       setError(null);
       try {
         const result = await request();
-        if (current) setInfo(result);
+        if (!current) return;
+        setInfo(result);
+        // Read-only and after /server: its version says whether /autonomy exists.
+        if (autonomy) {
+          setLevels({ kind: 'loading' });
+          autonomy(result.version).then(
+            (summary) => { if (current) setLevels(summary === null ? { kind: 'unsupported' } : { kind: 'ok', summary }); },
+            () => { if (current) setLevels({ kind: 'unavailable' }); },
+          );
+        }
       } catch (reason) {
         if (!current) return;
         setInfo(null);
+        setLevels(null);
         setError(reason instanceof ServerInfoRequestError ? reason.message : notConnected);
       } finally {
         if (current) setBusy(false);
@@ -36,7 +57,7 @@ function ServerDetails({ serverInfo }: Partial<ServerInfoActions>) {
     }
     void load(serverInfo);
     return () => { current = false; };
-  }, [serverInfo, refresh]);
+  }, [serverInfo, autonomy, refresh]);
 
   return (
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -74,6 +95,8 @@ function ServerDetails({ serverInfo }: Partial<ServerInfoActions>) {
             <Row label="MCP Guy" value={info.agents.mcpGuy} />
           </View>
 
+          {levels !== null && <AutonomyCard view={levels} />}
+
           <Text accessibilityRole="header" style={styles.label}>INTEGRATIONS</Text>
           <View style={styles.card}>
             {info.integrations.length === 0 && <Text style={styles.value}>None</Text>}
@@ -93,6 +116,31 @@ function ServerDetails({ serverInfo }: Partial<ServerInfoActions>) {
         </>
       )}
     </ScrollView>
+  );
+}
+
+function AutonomyCard({ view }: { view: AutonomyView }) {
+  return (
+    <>
+      <Text accessibilityRole="header" style={styles.label}>AUTONOMY</Text>
+      <View style={styles.card} testID="autonomy-card">
+        {view.kind === 'loading' && <Text style={styles.muted}>LOADING...</Text>}
+        {view.kind === 'unsupported' && <Text style={styles.muted}>This server version does not report autonomy levels.</Text>}
+        {view.kind === 'unavailable' && <Text style={styles.muted}>Autonomy levels are unavailable right now.</Text>}
+        {view.kind === 'ok' && (
+          <>
+            <Row label="Everything else" value={view.summary.invalid ? 'L1 suggest (autonomy.json invalid)' : view.summary.defaultLevel} />
+            {view.summary.entries.map((entry, index) => (
+              <Row key={index} label={entry.service + ' / ' + entry.action} value={entry.level + ' ' + entry.name + (entry.via === 'earned_trust' ? ' (earned)' : '')} />
+            ))}
+            {view.summary.pending > 0 && (
+              <Text style={styles.muted}>{view.summary.pending + (view.summary.pending === 1 ? ' raise waits' : ' raises wait') + ' for an admin.'}</Text>
+            )}
+            <Text style={styles.muted}>Read-only. Destructive actions always ask. Raising a level is an admin action in chat or the CLI, with step-up.</Text>
+          </>
+        )}
+      </View>
+    </>
   );
 }
 

@@ -23,6 +23,8 @@
 import { GLANCE_ACTIONS, GLANCE_CATEGORY, glanceIntent } from './glance';
 
 export const APPROVAL_CATEGORY = 'vigyl.approval';
+/** Part 3 (179): a purchase's notification. Deny only: a purchase is approved in the app, on its card. */
+export const PURCHASE_CATEGORY = 'vigyl.approval.purchase';
 export const STATUS_CATEGORY = 'vigyl.status';
 export const ACTION_APPROVE = 'vigyl.approve';
 export const ACTION_DENY = 'vigyl.deny';
@@ -55,6 +57,12 @@ export const CATEGORIES: readonly { identifier: string; actions: NotificationAct
     ],
   },
   {
+    identifier: PURCHASE_CATEGORY,
+    actions: [
+      { identifier: ACTION_DENY, buttonTitle: 'Deny', options: { opensAppToForeground: true, isAuthenticationRequired: true } },
+    ],
+  },
+  {
     identifier: STATUS_CATEGORY,
     // Read-only, all three. Health runs only the allow-listed /health check
     // (shortcuts.ts), so nothing on the lock screen can write or approve.
@@ -83,9 +91,9 @@ export function isApprovalId(value: unknown): value is string {
   return typeof value === 'string' && APPROVAL_ID.test(value);
 }
 
-/** The only data an approval notification carries. */
-export function approvalData(approvalId: string): { vigyl: 'approval'; approvalId: string } {
-  return { vigyl: 'approval', approvalId };
+/** The only data an approval notification carries; a purchase is marked so no action can confirm it. */
+export function approvalData(approvalId: string, purchase = false): { vigyl: 'approval'; approvalId: string; purchase?: true } {
+  return purchase ? { vigyl: 'approval', approvalId, purchase: true } : { vigyl: 'approval', approvalId };
 }
 
 export const STATUS_DATA = Object.freeze({ vigyl: 'status' as const });
@@ -117,7 +125,8 @@ export function parseResponse(response: unknown): ActionIntent | null {
   if (record.vigyl === 'approval') {
     if (!isApprovalId(record.approvalId)) return null;
     const approvalId = record.approvalId;
-    if (actionIdentifier === ACTION_APPROVE) return { kind: 'approve', approvalId };
+    // Part 3 (179): a purchase is only opened, whatever the action says.
+    if (actionIdentifier === ACTION_APPROVE) return record.purchase === true ? { kind: 'open_approval', approvalId } : { kind: 'approve', approvalId };
     if (actionIdentifier === ACTION_DENY) return { kind: 'deny', approvalId };
     if (actionIdentifier === DEFAULT_ACTION) return { kind: 'open_approval', approvalId };
     return null;
@@ -139,6 +148,8 @@ export function parseResponse(response: unknown): ActionIntent | null {
 export interface PendingApproval {
   /** The command entry the approval belongs to (HomeActions.deny's first argument). */
   entryId: string;
+  /** Part 3 (179): a purchase, never confirmed from a notification. */
+  purchase?: boolean;
 }
 
 export interface ActionRouterDeps {
@@ -210,6 +221,11 @@ export function createActionRouter(deps: ActionRouterDeps) {
     if (!intent) return 'ignored';
     switch (intent.kind) {
       case 'approve':
+        // Part 3 (179): a purchase this phone holds is only shown, with no prompt.
+        if (deps.findApproval(intent.approvalId)?.purchase === true) {
+          deps.focusApproval(intent.approvalId, false);
+          return 'opened';
+        }
         // Never a decision: the approval is shown and the biometric gate runs.
         deps.focusApproval(intent.approvalId, true);
         return 'opened_for_confirmation';

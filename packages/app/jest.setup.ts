@@ -27,6 +27,11 @@ jest.mock('react-native-gesture-handler', () => {
   };
 });
 
+// The photo picker is native; tests pass their own pick function.
+jest.mock('expo-image-picker', () => ({
+  launchImageLibraryAsync: jest.fn(async () => ({ canceled: true, assets: null })),
+}));
+
 // UI integration tests exercise the JS gate; a device prompt is not available in Jest.
 jest.mock('expo-local-authentication', () => ({
   getEnrolledLevelAsync: async () => 1,

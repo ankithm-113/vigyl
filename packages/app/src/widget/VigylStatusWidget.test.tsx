@@ -84,3 +84,12 @@ test('a failed read draws the off state instead of failing', async () => {
   const element = renderWidget.mock.calls[0]![0] as { props: { snapshot: unknown } };
   expect(element.props.snapshot).toBeNull();
 });
+
+test('part 3: the inbox count is drawn when the record has it, and not otherwise', async () => {
+  const counted = await render(<VigylStatusWidget snapshot={snapshot({ inbox: 3 })} />);
+  expect(screen.getByText('3 waiting in inbox')).toBeTruthy();
+  await counted.unmount();
+  await render(<VigylStatusWidget snapshot={snapshot()} />);
+  expect(screen.queryByText(/waiting in inbox|Inbox clear/)).toBeNull();
+  expect(screen.getByText('Up')).toBeTruthy();
+});

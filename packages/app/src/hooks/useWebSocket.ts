@@ -19,6 +19,7 @@ import { useMobileSettingsStore } from '../stores/mobileSettingsStore';
 import { offlineQueue, useQueueStore } from '../stores/queueStore';
 import type { IncidentSummary, TimelineItem } from '../lib/incidentMode';
 import type { InboxItem } from '../lib/inboxProtocol';
+import type { AutonomyActions } from '../lib/autonomyView';
 
 export function createAppController(): ConnectionController {
   return createConnectionController({
@@ -61,7 +62,7 @@ function attempt(action: () => string | undefined): boolean {
  * the controller; HomeScreen keeps the bar disabled then, so this only guards
  * the gap between a drop and the next render.
  */
-export type AppActions = HomeActions & MetricsActions & ServerInfoActions & OnCallActions & {
+export type AppActions = HomeActions & MetricsActions & ServerInfoActions & OnCallActions & AutonomyActions & {
   team: TeamActions;
   billing: BillingActions;
   /** Read-only refresh for the status notification. False when not connected. */
@@ -77,6 +78,8 @@ export type AppActions = HomeActions & MetricsActions & ServerInfoActions & OnCa
   inbox: () => Promise<InboxItem[] | null>;
   /** Part 3 (161): the voice agent's fixed read-only commands. */
   readOnly: (command: string) => Promise<string | null>;
+  /** Part 3 (164): diagnose a screenshot. */
+  diagnoseImage: NonNullable<HomeActions['diagnoseImage']>;
 };
 
 /** Low-bandwidth mode is read at send time, so a change applies to the next command. */
@@ -124,7 +127,12 @@ export function useWebSocket(createController: () => ConnectionController = crea
       incidentTimeline: (id) => controller.current?.incidentTimeline(id) ?? notConnected(),
       inbox: () => controller.current?.inbox() ?? notConnected(),
       readOnly: (command) => controller.current?.readOnly(command) ?? notConnected(),
-      approve: (entryId, approvalId) => attempt(() => controller.current?.approve(entryId, approvalId)),
+      // Part 3 (139): the code goes straight to the frame; nothing here keeps it.
+      approve: (entryId, approvalId, evidence) => attempt(() => evidence === undefined
+        ? controller.current?.approve(entryId, approvalId)
+        : controller.current?.approve(entryId, approvalId, evidence)),
+      diagnoseImage: (note, mime, data) => controller.current?.diagnoseImage(note, mime, data) ?? notConnected(),
+      autonomy: (version) => controller.current?.autonomy(version) ?? notConnected(),
       deny: (entryId, approvalId) => attempt(() => controller.current?.deny(entryId, approvalId)),
       metrics: () => controller.current?.metrics() ?? notConnected(),
       serverInfo: () => controller.current?.serverInfo() ?? notConnected(),

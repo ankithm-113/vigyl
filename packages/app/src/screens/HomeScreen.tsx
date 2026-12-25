@@ -18,11 +18,15 @@ import { useApprovalFocusStore } from '../stores/approvalFocusStore';
 import type { SpeechApi } from '../lib/voice';
 import { QueuePanel } from '../components/QueuePanel';
 import { IncidentBanner } from '../components/IncidentBanner';
+import { ImageAttachButton, type PickImage } from '../components/ImageAttachButton';
+import { isPurchaseApproval } from '../lib/purchaseCard';
+import { FEATURE_IMAGES } from '../lib/imageAttach';
 
 /** Each returns false when the action was refused (nothing was sent). */
 export interface HomeActions {
   send(text: string): boolean | void;
-  approve(entryId: string, approvalId: string): boolean | void;
+  /** `evidence.totp` (part 3, 139): a step-up code, only ever passed by the approval card after the device check. */
+  approve(entryId: string, approvalId: string, evidence?: { totp: string }): boolean | void;
   deny(entryId: string, approvalId: string): boolean | void;
   /**
    * Part 2 (feature 67): keep a command typed with no connection for later.
@@ -31,15 +35,21 @@ export interface HomeActions {
   queue?(workspaceId: string, text: string): { ok: true } | { ok: false; message: string };
   /** Part 2 (feature 71): the full output behind a summarized result. */
   fullLogs?(entryId: string): Promise<boolean>;
+  /** Part 3 (feature 164): what the server offers; the attach button needs 'images'. */
+  features?(): readonly string[];
+  /** Part 3 (feature 164): diagnose a screenshot; the reply text. Rejects with the reason. */
+  diagnoseImage?(note: string, mime: string, data: string): Promise<string>;
 }
 
 const EXAMPLES = ['run the tests', 'show disk usage', 'what changed on main?'];
 
-export function HomeScreen({ actions, speech, openIncident }: {
+export function HomeScreen({ actions, speech, openIncident, pickImage }: {
   actions: HomeActions;
   speech?: () => SpeechApi | null;
   /** Part 2 (feature 72): enter incident mode from the banner. */
   openIncident?: () => void;
+  /** Part 3 (164): the image picker, injectable in tests. */
+  pickImage?: PickImage;
 }) {
   const [draft, setDraft] = useState('');
   const commands = useCommandStore(s => s.commands);
@@ -57,6 +67,8 @@ export function HomeScreen({ actions, speech, openIncident }: {
   const pending = workspace && (awaiting.find(entry => entry.approval?.approvalId === focus.approvalId) ?? awaiting[0]);
   const voiceEnabled = useSettingsStore(s => s.voice);
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
+  // Part 3 (164): the last image diagnosis, or why it was refused.
+  const [diagnosis, setDiagnosis] = useState<{ ok: boolean; text: string } | null>(null);
   // Approvals are answered over the socket. While it is down the modal hides
   // (a tap would go nowhere) and comes back on reconnect: the daemon still
   // holds the approval for this device.
@@ -66,6 +78,9 @@ export function HomeScreen({ actions, speech, openIncident }: {
   const queueable = !connected && workspace !== undefined && typeof actions.queue === 'function' &&
     status !== 'unauthorized' && !needsPlaintextConfirmation(workspace);
   const disabled = !workspace || (!connected && !queueable);
+  // Read on each render: a reconnect to another daemon changes what it offers.
+  const imagesOffered = connected && typeof actions.diagnoseImage === 'function' &&
+    (actions.features?.() ?? []).includes(FEATURE_IMAGES);
 
   const handleSend = (text: string): boolean => {
     if (disabled || !workspace) return false;
@@ -166,19 +181,48 @@ export function HomeScreen({ actions, speech, openIncident }: {
         <Text style={styles.voiceMessage} accessibilityLiveRegion="polite" testID="voice-message">{voiceMessage}</Text>
       )}
 
+      {diagnosis !== null && (
+        <Pressable
+          onPress={() => setDiagnosis(null)}
+          accessibilityRole="button"
+          accessibilityHint="Dismisses the image result"
+          style={styles.diagnosis}
+          testID="image-diagnosis"
+        >
+          <Text style={[styles.diagnosisText, !diagnosis.ok && styles.diagnosisError]} selectable>{diagnosis.text}</Text>
+        </Pressable>
+      )}
+
       <CommandBar
         onSend={handleSend}
         disabled={disabled}
         value={draft}
         onChangeText={setDraft}
-        accessory={voiceEnabled ? (
-          // Speech only fills the box; with an approval on screen it stays off.
-          <VoiceButton
-            onTranscript={setDraft}
-            disabled={disabled || Boolean(waiting)}
-            onMessage={setVoiceMessage}
-            {...(speech ? { getApi: speech } : {})}
-          />
+        accessory={voiceEnabled || imagesOffered ? (
+          <>
+            {imagesOffered && actions.diagnoseImage && (
+              // The typed text goes with the image as its note; nothing runs from an image.
+              <ImageAttachButton
+                disabled={Boolean(waiting)}
+                note={draft}
+                diagnose={actions.diagnoseImage}
+                onResult={(result) => {
+                  setDiagnosis(result);
+                  if (result.ok) setDraft('');
+                }}
+                {...(pickImage ? { pick: pickImage } : {})}
+              />
+            )}
+            {voiceEnabled && (
+              // Speech only fills the box; with an approval on screen it stays off.
+              <VoiceButton
+                onTranscript={setDraft}
+                disabled={disabled || Boolean(waiting)}
+                onMessage={setVoiceMessage}
+                {...(speech ? { getApi: speech } : {})}
+              />
+            )}
+          </>
         ) : undefined}
       />
 
@@ -194,9 +238,12 @@ export function HomeScreen({ actions, speech, openIncident }: {
           approval={waiting.approval}
           request={waiting.text}
           now={serverNow}
-          confirmOnOpen={focus.confirm && focus.approvalId === waiting.approval.approvalId}
+          // Part 3 (179): a purchase is never confirmed from a notification or the inbox.
+          confirmOnOpen={focus.confirm && focus.approvalId === waiting.approval.approvalId && !isPurchaseApproval(waiting.approval)}
           onConfirmOnOpen={() => focus.take(waiting.approval!.approvalId)}
-          onApprove={(approvalId) => actions.approve(waiting.id, approvalId)}
+          onApprove={(approvalId, evidence) => evidence === undefined
+            ? actions.approve(waiting.id, approvalId)
+            : actions.approve(waiting.id, approvalId, evidence)}
           onDeny={(approvalId) => actions.deny(waiting.id, approvalId)}
         />
       )}
@@ -211,6 +258,9 @@ export function HomeScreen({ actions, speech, openIncident }: {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
+  diagnosis: { marginHorizontal: 16, marginBottom: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#1f1f1f', backgroundColor: '#0d0d0d' },
+  diagnosisText: { color: '#ccc', fontFamily: 'SpaceMono', fontSize: 12, lineHeight: 18 },
+  diagnosisError: { color: '#ff4e4e' },
   header: {
     flexDirection: 'row',
     justifyContent: 'space-between',

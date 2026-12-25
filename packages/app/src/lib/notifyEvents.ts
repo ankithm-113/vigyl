@@ -10,7 +10,8 @@
  */
 export type NotifyEvent =
   /** Part 2: `server` (the display name) and `reasons` make the text precise (approvalText.ts). */
-  | { kind: 'approval'; key: string; command?: string; message: string; server?: string; reasons?: readonly string[] }
+  /** Part 3 (179): `purchase` gets a notification with Deny only (notificationActions.ts). */
+  | { kind: 'approval'; key: string; command?: string; message: string; server?: string; reasons?: readonly string[]; purchase?: boolean }
   | { kind: 'error'; key: string; request: string; message: string }
   | { kind: 'healed'; key: string; request: string; patches: number };
 

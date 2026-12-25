@@ -24,6 +24,14 @@ import {
   FEATURE_INCIDENTS, INCIDENT_LIST_COMMAND, incidentText, parseIncidentList, parseTimeline, timelineCommand,
   type IncidentSummary, type TimelineItem,
 } from './incidentMode';
+import { isStepUpRefusal, isTotpCode, parseStepUp } from './stepUp';
+import { purchaseIdOf } from './purchaseCard';
+import { AUTONOMY_COMMAND, parseAutonomyReply, supportsAutonomy, type AutonomyActions } from './autonomyView';
+
+/** What an approve may carry besides the approval id. */
+export interface ApproveEvidence {
+  totp?: string;
+}
 
 /**
  * The one owner of the connection lifecycle.
@@ -74,7 +82,7 @@ export interface ControllerDeps {
   alerts?: Store<AlertState>;
 }
 
-export interface ConnectionController extends ServerInfoActions, OnCallActions, MetricsActions {
+export interface ConnectionController extends ServerInfoActions, OnCallActions, MetricsActions, AutonomyActions {
   /**
    * Send a command. Returns its request id. Throws if not connected.
    * `lowBandwidth` (part 2) asks for a summarized result when the server can.
@@ -87,7 +95,11 @@ export interface ConnectionController extends ServerInfoActions, OnCallActions, 
   /** Part 2: incidents (`/incident list`); null when the server does not offer them. */
   incidents(): Promise<IncidentSummary[] | null>;
   incidentTimeline(id: string): Promise<TimelineItem[] | null>;
-  approve(entryId: string, approvalId: string): string;
+  /**
+   * `evidence.totp` (part 3, 139): a step-up code, already behind the
+   * biometric. Sent once with the frame and not kept here.
+   */
+  approve(entryId: string, approvalId: string, evidence?: ApproveEvidence): string;
   deny(entryId: string, approvalId: string): string;
   /** Team state and admin actions (Days 17-18). Reject if not connected. */
   team: TeamActions;
@@ -255,7 +267,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       // message") have no command to name, and a busy refusal of an approval
       // puts the approval back on screen instead: neither notifies.
       const text = requestText.get(event.id);
-      if (text !== undefined && data?.status !== 'busy') {
+      if (text !== undefined && data?.status !== 'busy' && !isStepUpRefusal(event)) {
         notify({ kind: 'error', key: requestKey('error', event.id), request: text, message: event.payload.message ?? 'Command failed' });
       }
     });
@@ -272,6 +284,8 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
         if (commands().commands.some(entry => entry.id === entryId)) return;
         commands().addCommand('On call · ' + p.requestedBy, entryId);
       } else if (panelRequests.has(event.id)) return;
+      // Part 3 (139): only the daemon's own shape counts as step-up.
+      const stepUp = parseStepUp(p.stepUp);
       commands().markAwaitingApproval(entryId, {
         ...attribution,
         approvalId: p.approvalId ?? '',
@@ -279,6 +293,7 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
         reasons: p.reasons ?? [],
         ...(p.expiresAt !== undefined ? { expiresAt: p.expiresAt } : {}),
         ...(p.command !== undefined ? { command: p.command } : {}),
+        ...(stepUp !== undefined ? { stepUp } : {}),
       });
       // Keyed by the daemon's approvalId: the same approval reached twice (a
       // busy refusal, a replay) is one notification.
@@ -291,6 +306,8 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
           message: p.message ?? '',
           server: workspace.name,
           reasons: [...(p.reasons ?? [])],
+          // Part 3 (179): a purchase's notification has no Approve action.
+          ...(purchaseIdOf(p.command) !== null ? { purchase: true } : {}),
         });
       }
     });
@@ -378,22 +395,32 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
     return request.id;
   }
 
-  function decide(kind: 'approve' | 'deny', entryId: string, approvalId: string): string {
+  function decide(kind: 'approve' | 'deny', entryId: string, approvalId: string, evidence: ApproveEvidence = {}): string {
     const c = connectedClient();
     const before = commands().commands.find((e) => e.id === entryId)?.approval;
+    // Part 3 (139): a code is only ever six digits; anything else sends nothing.
+    const totp = kind === 'approve' ? evidence.totp : undefined;
+    if (totp !== undefined && !isTotpCode(totp)) throw new Error('A step-up code is six digits.');
     const register: BeforeSend = (id) => {
       remember(id, commands().commands.find((e) => e.id === entryId)?.text ?? 'A command');
       commands().linkRequest(id, entryId);
       commands().recordApprovalDecision(id, kind === 'approve' ? 'approved' : 'denied');
     };
-    const request = kind === 'approve' ? c.approve(approvalId, register) : c.deny(approvalId, register);
+    const request = kind === 'approve'
+      ? c.approve(approvalId, register, totp !== undefined ? { totp } : {})
+      : c.deny(approvalId, register);
     // A busy daemon refuses before claiming the approval, so it is still valid:
     // put it back in front of the user instead of ending the entry as an error.
+    // A step-up refusal (no, wrong or used code) leaves it waiting too: it
+    // comes back with the daemon's reason on the card.
     request.result.then((event) => {
       const data = event.payload.data as { status?: unknown } | undefined;
-      if (client === c && event.type === 'error' && data?.status === 'busy' && before) {
-        const { decision: _decision, ...approval } = before;
+      if (client !== c || event.type !== 'error' || !before) return;
+      const { decision: _decision, notice: _notice, ...approval } = before;
+      if (data?.status === 'busy') {
         commands().markAwaitingApproval(request.id, approval);
+      } else if (kind === 'approve' && approval.stepUp !== undefined && isStepUpRefusal(event)) {
+        commands().markAwaitingApproval(request.id, { ...approval, notice: String(event.payload.message).slice(0, 300) });
       }
     }, () => undefined);
     return watch(request, c);
@@ -514,8 +541,17 @@ export function createConnectionController(deps: ControllerDeps): ConnectionCont
       const text = await incidentRequest(command);
       return text === null ? null : parseTimeline(text);
     },
-    approve: (entryId, approvalId) => decide('approve', entryId, approvalId),
+    approve: (entryId, approvalId, evidence) => decide('approve', entryId, approvalId, evidence),
     deny: (entryId, approvalId) => decide('deny', entryId, approvalId),
+    async autonomy(version) {
+      connectedClient();
+      if (!supportsAutonomy(version)) return null;
+      const event = await panelRequest(AUTONOMY_COMMAND);
+      if (event.type !== 'success') throw new Error(event.payload.message ?? 'The server refused.');
+      const summary = parseAutonomyReply(event);
+      if (summary === null) throw new Error('Unexpected reply from the server.');
+      return summary;
+    },
     team,
     oncall: () => schedule(onCallCommand()),
     addShift: async (deviceId, start, end) => schedule(addShiftCommand(deviceId, start, end, connection().serverNow())),
