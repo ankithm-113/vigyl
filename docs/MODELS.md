@@ -10,7 +10,7 @@ providers sit behind it:
 | `ollama` | a local [Ollama](https://ollama.com) server | none | `format` = the JSON schema (constrained decoding; good, but small models still drift) |
 | `lmstudio` | LM Studio's local server | none | `json_schema` response format (depends on the loaded model) |
 | `gemini` | Google Gemini API | `GEMINI_API_KEY`, in `.env` only | `responseSchema`, a subset of JSON Schema (Vigyl drops what it cannot express) |
-| `openai_compatible` | any server speaking OpenAI's `/chat/completions` (vLLM, llama.cpp, a gateway) | from the `.env` variable `api_key_env` names | whatever that server does with `json_schema`; some ignore it |
+| `openai_compatible` | any server speaking OpenAI's `/chat/completions` (vLLM, llama.cpp, a gateway) | from the `.env` variable `api_key_env` names | whatever that server does with `json_schema`; some ignore it. `schema_mode` steps down to JSON in the prompt ([LOCAL-MODELS.md](LOCAL-MODELS.md)) |
 
 ## Every answer is validated
 
