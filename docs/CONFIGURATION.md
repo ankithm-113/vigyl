@@ -715,6 +715,31 @@ Four optional blocks (part 2, features 91-96), all read with defaults:
 War rooms ([WAR-ROOM.md](WAR-ROOM.md)) and scorecards ([SCORECARDS.md](SCORECARDS.md))
 need no configuration.
 
+## Identity and access for agents
+
+Part 3, features 135-140. Every block is optional; with none of them, nothing
+changes.
+
+```json
+{
+  "step_up": {
+    "timeout_minutes": 15,
+    "rules": [{ "id": "destructive", "min_risk": "destructive", "factor": "totp" }]
+  },
+  "passports": { "trusted_issuers": [] },
+  "mcp_servers": [{ "name": "internal-tools", "command": "node", "args": ["server.js"], "agent_identity": true }]
+}
+```
+
+| Setting | Default | See |
+|---|---|---|
+| `step_up` | no rules: an approval needs one tap (and the biometric prompt in the app) | [STEP-UP.md](STEP-UP.md) |
+| `passports.trusted_issuers` | only this server's own issuer key | [PASSPORTS.md](PASSPORTS.md) |
+| `mcp_servers[].agent_identity` | `false`: no agent id or delegation token is sent | [AGENT-IDENTITY.md](AGENT-IDENTITY.md) |
+
+Short-lived tokens ([TOKENS.md](TOKENS.md)) are on whenever the REST API is
+(`api.enabled`). The inventory ([NHI.md](NHI.md)) needs no configuration.
+
 ## Environment variables
 
 | Variable | Overrides |

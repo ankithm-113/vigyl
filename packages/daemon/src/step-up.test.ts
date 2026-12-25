@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import { ApprovalStore, type StepUpRequirement, type TwoPersonRequirement } from './hitl';
 import { StepUpConfigSchema, matchStepUp } from './step-up';
 import type { ParsedCommand } from './supervisor';
+import { parseClientMessage } from './ws-server';
 
 const PARSED: ParsedCommand = { action: 'exec', target: 'db', command: 'rm -rf /srv/data', isDestructive: true, description: 'Delete the data.', requiresApproval: true };
 
@@ -137,5 +138,18 @@ describe('a second_approver or either step-up approval', () => {
     const noCode = store.claim(approval.id, 'phone-c');
     assert.equal(noCode.ok === false && noCode.failure, 'step_up');
     assert.ok(store.claim(approval.id, 'phone-c', { totp: '333333' }).ok);
+  });
+});
+
+describe('the approve frame carries the code', () => {
+  it('accepts exactly six digits and nothing else', () => {
+    const frame = (payload: Record<string, unknown>): string => JSON.stringify({ id: 'm1', type: 'approve', payload: { approvalId: 'a1', ...payload } });
+    assert.deepEqual(parseClientMessage(frame({ totp: '123456' })).message?.payload, { approvalId: 'a1', totp: '123456' });
+    assert.deepEqual(parseClientMessage(frame({})).message?.payload, { approvalId: 'a1' });
+    for (const bad of ['12345', '1234567', 'abcdef', 123456, ' 123456']) {
+      assert.ok(parseClientMessage(frame({ totp: bad })).reason, String(bad));
+    }
+    // A deny frame never carries one.
+    assert.deepEqual(parseClientMessage(JSON.stringify({ id: 'm2', type: 'deny', payload: { approvalId: 'a1', totp: '123456' } })).message?.payload, { approvalId: 'a1' });
   });
 });
