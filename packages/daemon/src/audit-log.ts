@@ -77,6 +77,13 @@ export const AUDIT_EVENT_TYPES = [
   'policy_suggestion',
   // Part 2 feature 91: a shift handover; detail.step is drafted, edited, send_requested, sent or send_refused.
   'handover',
+  // Part 3: an A2A task received (a2a-server.ts) or sent (a2a-client.ts), a delegation contract's
+  // life (delegations.ts; detail.step), a hand-off to a coding agent, a SKILL.md imported as a draft.
+  'a2a_task',
+  'a2a_call',
+  'delegation',
+  'handoff',
+  'skill_import',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

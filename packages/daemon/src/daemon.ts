@@ -65,6 +65,20 @@ import { LOG_DIR, logger } from './logger';
 import { SessionStore, type ChatKey, type SessionTurn } from './session';
 import { SelfHealingLoop, type AppliedPatch, type ProgressReporter, type StopReason } from './self-heal';
 import { Supervisor, SupervisorError, isRefusal, type ParsedCommand } from './supervisor';
+import { isRunTestsRequest, readRepoGuidance, repoCommandReasons } from './repo-guidance';
+import { DelegationStore } from './delegations';
+import {
+  DEFAULT_HANDOFF_LABELS,
+  HANDOFF_SKILL,
+  HandoffStore,
+  buildBrief,
+  issueCall,
+  parseHandoffCommand,
+  watchHandoff,
+  type CiEvidence,
+  type HandoffCommand,
+} from './handoff';
+import { unfence } from './ci-heal';
 import type { ErrorType } from './monitor';
 import { AgentStateTracker, type AgentStateReporter, type AgentStateSource } from './agent-state';
 import { CiHealConfigSchema, DeployWatchConfigSchema, IncidentsConfigSchema, InvestigateConfigSchema, KubernetesConfigSchema, MetricsConfigSchema, StatusPageConfigSchema, resolveLlm, type VigylConfig } from './config';
@@ -1086,6 +1100,13 @@ export class VigylDaemon {
     // Part 2: /handover, /warroom, /scorecard, /impact, /slo. They run nothing and are not billed.
     if (this.teamProcess.isCommand(userMessage)) return this.teamProcessCommand(userMessage, options);
 
+    // Part 3, feature 133: "/handoff ..." and "/handoffs". Not charged; opening an issue asks first.
+    const handoffCommand = parseHandoffCommand(userMessage);
+    if (handoffCommand !== undefined) {
+      if (options.unattended === true) return { status: 'rejected', reason: 'Scheduled jobs and workflows send plain requests, not slash commands.' };
+      return this.handleHandoffCommand(handoffCommand, options);
+    }
+
     // Month 15: "/grant ..." and "/grants". Not charged and never a model call.
     const grantCommand = parseGrantCommand(userMessage);
     if (grantCommand !== undefined) return this.handleGrantCommand(grantCommand, options);
@@ -1176,7 +1197,23 @@ export class VigylDaemon {
     if (routed) return routed;
 
     let parsed: ParsedCommand;
-    try {
+    // Part 3, feature 131: "run the tests" uses the repo's own test command
+    // (AGENTS.md) instead of the model's guess. It then goes through every
+    // check below like any command, plus repoCommandReasons' own.
+    const repoReasons: string[] = [];
+    const repoTest = isRunTestsRequest(userMessage) ? readRepoGuidance(this.security.workspaceRoot) : undefined;
+    if (repoTest?.testCommand !== undefined) {
+      const source = repoTest.sources.test ?? 'AGENTS.md';
+      parsed = {
+        action: 'test',
+        target: 'tests',
+        command: repoTest.testCommand,
+        isDestructive: false,
+        description: 'Run the tests with the command from ' + source + ': ' + repoTest.testCommand,
+        requiresApproval: false,
+      };
+      repoReasons.push(...repoCommandReasons(repoTest.testCommand, source));
+    } else try {
       onProgress('🧠 Working out what to run...');
       // Context is fetched per chat and never merged across chats: one user's
       // output must not steer the model while parsing another user's message.
@@ -1240,6 +1277,7 @@ export class VigylDaemon {
       ...(policy.action === 'require_approval' ? policy.reasons : []),
       ...approvalReasons(parsed, this.config.hitl.require_for, this.security),
       ...confidenceReasons(parsed),
+      ...repoReasons,
     ];
     // Part 2 feature 96: a low error budget adds a reason to a deploy; only slo.block_when_exhausted refuses one.
     if (isDeployCommand(parsed)) {
@@ -2857,6 +2895,108 @@ export class VigylDaemon {
    * `/incident ...` and `/seen-before ...` from any channel. The owner scopes
    * status-update approvals; nothing here reaches the shell or the session.
    */
+  /** Part 3, feature 134: delegation contracts, in the workspace's .vigyl. */
+  get delegations(): DelegationStore {
+    return new DelegationStore({ stateDir: this.auditState });
+  }
+
+  /**
+   * Part 3, feature 133: package the evidence for a coding agent. The brief
+   * is always written to .vigyl/handoffs/<id>.md; a GitHub issue is only
+   * proposed, through requestToolApproval like any create_issue call.
+   */
+  private async handleHandoffCommand(command: HandoffCommand, options: HandleOptions): Promise<CommandResult> {
+    const reply = (text: string, isError = false): ToolCallResult => ({ status: 'tool_result', tool: 'handoff', description: 'Hand-off', text, isError });
+    const settings = this.config.handoff;
+    const labels = settings?.labels ?? [...DEFAULT_HANDOFF_LABELS];
+    const store = new HandoffStore(this.auditState);
+    const by = options.owner === undefined ? 'system' : String(options.owner);
+    if (command.kind === 'usage') return reply(command.message, true);
+    if (command.kind === 'list') {
+      const all = store.list();
+      if (all.length === 0) return reply('No hand-offs yet. ' + 'Start one with /handoff <incident id> or /handoff ci <owner/repo>@<sha>.');
+      return reply(all.slice(-20).reverse().map((h) => h.id + '  ' + h.createdAt + '  ' + h.subject + (h.repo === undefined ? '  (file only)' : '  ' + h.repo)).join(String.fromCharCode(10)));
+    }
+    if (command.kind === 'status') {
+      const record = store.get(command.id);
+      if (record === undefined) return reply('No hand-off ' + command.id + '.', true);
+      const result = await watchHandoff(record, {
+        hub: {
+          callTool: async (name, args) => {
+            const raw = await this.mcp.callTool(name, args);
+            return { isError: raw.isError === true, text: resultToText(raw) };
+          },
+        },
+        delegations: this.delegations,
+        parse: (text) => {
+          try {
+            return JSON.parse(unfence(text));
+          } catch {
+            return undefined;
+          }
+        },
+      });
+      return reply(result.message, result.status === 'error');
+    }
+
+    const label = command.label ?? labels[0] ?? DEFAULT_HANDOFF_LABELS[0];
+    if (!labels.includes(label)) return reply('Label "' + label + '" is not in handoff.labels (' + labels.join(', ') + ').', true);
+    let incident;
+    let ci: CiEvidence | undefined;
+    let repo: string | undefined;
+    if ('incident' in command.subject) {
+      incident = this.incidents.store.get(command.subject.incident);
+      if (incident === undefined) return reply('No incident ' + command.subject.incident + '.', true);
+      repo = settings?.repo;
+    } else {
+      const wanted = command.subject.ci;
+      const record = this.ciHealer.state.list().reverse().find((r) => r.repo === wanted.repo && r.sha.startsWith(wanted.sha));
+      ci = record === undefined
+        ? { provider: 'github', repo: wanted.repo, sha: wanted.sha }
+        : {
+          provider: record.provider,
+          repo: record.repo,
+          sha: record.sha,
+          status: record.status,
+          ...(record.category === undefined ? {} : { category: record.category }),
+          ...(record.branch === undefined ? {} : { branch: record.branch }),
+          ...(record.url === undefined ? {} : { url: record.url }),
+        };
+      repo = ci.provider === 'github' ? ci.repo : undefined;
+    }
+    const issueTool = this.mcp.findTool('create_issue');
+    const toIssue = !command.fileOnly && repo !== undefined && issueTool !== undefined;
+    const timeLimitMinutes = settings?.time_limit_minutes ?? 24 * 60;
+    const id = store.newId();
+    const delegation = this.delegations.create('handoff', toIssue ? 'github:' + repo : 'file', {
+      task: 'Fix the cause of ' + (incident === undefined ? 'the CI failure in ' + (ci?.repo ?? '') + '@' + (ci?.sha.slice(0, 7) ?? '') : 'incident ' + incident.id) + ' in a pull request',
+      allowedSkills: [HANDOFF_SKILL],
+      timeLimitMinutes,
+      ...(settings?.cost_cap_usd === undefined ? {} : { costCapUsd: settings.cost_cap_usd }),
+    }, by);
+    const logs = incident === undefined ? [] : incident.events.filter((e) => e.kind === 'alert').map((e) => e.at + '  ' + e.text);
+    const brief = buildBrief({ id, delegationId: delegation.id, timeLimitMinutes, logs, ...(incident === undefined ? {} : { incident }), ...(ci === undefined ? {} : { ci }) });
+    const saved = store.save({
+      id,
+      delegationId: delegation.id,
+      subject: brief.title.slice(0, 300),
+      ...(toIssue && repo !== undefined ? { repo, label } : {}),
+      createdAt: new Date().toISOString(),
+      createdBy: by.slice(0, 200),
+    }, brief.body);
+    audit(this.auditState, { type: 'handoff', actor: by, target: id, outcome: 'success', detail: { step: 'brief_written', delegation: delegation.id, issue: toIssue } });
+    if (!toIssue || repo === undefined || issueTool === undefined) {
+      const why = command.fileOnly ? '' : repo === undefined
+        ? ' No repository is set (handoff.repo), so no issue was proposed.'
+        : ' The GitHub create_issue tool is not connected, so no issue was proposed.';
+      return reply('Hand-off ' + id + ' written to ' + saved.file + ' for a CLI coding agent (delegation ' + delegation.id + ').' + why);
+    }
+    const call = issueCall(repo, brief, label, issueTool.serverId);
+    const approval = this.requestToolApproval(call, ['opening an issue on ' + repo + ' is a write to GitHub; a person approves it'], options.owner, options.delegates ?? []);
+    store.update(id, { issueApprovalId: approval.approvalId });
+    return approval;
+  }
+
   async incidentCommand(text: string, owner?: ChatKey): Promise<ToolCallResult> {
     const outcome = await runIncidentCommand(this.incidents, text, owner);
     // An open war room shows the incident's status and timeline: send it again.

@@ -59,7 +59,10 @@ export const RUNBOOK_LIMITS = {
 export const RUNBOOK_ID_PATTERN = new RegExp('^[a-z0-9][a-z0-9-]{0,47}$');
 const TOOL_NAME_PATTERN = new RegExp('^[A-Za-z][A-Za-z0-9_.-]{0,63}$');
 const STEP_PATTERN = new RegExp('^[ ]*([0-9]+)[.)][ ]+(.*)$');
-const FRONT_KEYS = ['id', 'title', 'triggers', 'owner', 'service'] as const;
+// reviewed and imported_from (part 3, feature 132): a SKILL.md import writes
+// reviewed: false, and such a runbook never loads or runs until a person
+// changes it to true by hand (skills.ts).
+const FRONT_KEYS = ['id', 'title', 'triggers', 'owner', 'service', 'reviewed', 'imported_from'] as const;
 type FrontKey = (typeof FRONT_KEYS)[number];
 
 export type RunbookAction =
@@ -87,6 +90,17 @@ export interface Runbook {
   steps: RunbookStep[];
   /** Where it was read from, when it came from a file. */
   file?: string;
+  /** false: an imported draft nobody has reviewed yet. It is never run. */
+  reviewed?: boolean;
+  /** Where an imported draft came from, e.g. "skill pdf-tools". */
+  importedFrom?: string;
+}
+
+/** Why a runbook may not run, or undefined. Only an explicit reviewed: false stops one. */
+export function unreviewedReason(runbook: Pick<Runbook, 'reviewed' | 'importedFrom' | 'id'>): string | undefined {
+  if (runbook.reviewed !== false) return undefined;
+  return 'runbook "' + runbook.id + '" is an unreviewed import' + (runbook.importedFrom === undefined ? '' : ' (' + runbook.importedFrom + ')') +
+    ': read every step, then change "reviewed: false" to "reviewed: true" by hand';
 }
 
 export interface RunbookParseIssue {
@@ -204,6 +218,15 @@ export function parseRunbook(source: string, file?: string): RunbookParseResult 
       }
     }
   }
+  let reviewed: boolean | undefined;
+  if (front.reviewed !== undefined) {
+    if (front.reviewed === 'true') reviewed = true;
+    else if (front.reviewed === 'false') reviewed = false;
+    else errors.push({ line: lineOf('reviewed'), message: 'reviewed must be true or false' });
+  }
+  if (front.imported_from !== undefined && (typeof front.imported_from !== 'string' || front.imported_from.length > 200)) {
+    errors.push({ line: lineOf('imported_from'), message: 'imported_from must be text, up to 200 characters' });
+  }
   for (const key of ['title', 'owner', 'service'] as const) {
     const value = front[key];
     if (value !== undefined && (typeof value !== 'string' || value.trim() === '' || value.length > 200)) {
@@ -251,6 +274,8 @@ export function parseRunbook(source: string, file?: string): RunbookParseResult 
     ...(typeof front.owner === 'string' ? { owner: front.owner.trim() } : {}),
     ...(typeof front.service === 'string' ? { service: front.service.trim() } : {}),
     ...(file === undefined ? {} : { file }),
+    ...(reviewed === undefined ? {} : { reviewed }),
+    ...(typeof front.imported_from === 'string' && front.imported_from.trim() !== '' ? { importedFrom: front.imported_from.trim() } : {}),
   };
   return { ok: true, runbook };
 }
@@ -407,6 +432,11 @@ export function loadRunbooks(workspaceRoot: string): LoadedRunbooks {
     const loaded = loadRunbookFile(file);
     if (!loaded.ok) {
       result.skipped.push({ file, reason: loaded.reason });
+      continue;
+    }
+    const unreviewed = unreviewedReason(loaded.runbook);
+    if (unreviewed !== undefined) {
+      result.skipped.push({ file, reason: unreviewed });
       continue;
     }
     if (result.runbooks.has(loaded.runbook.id)) {
@@ -811,6 +841,13 @@ export async function runRunbook(runbook: Runbook, deps: RunbookRunDeps, options
     index,
     steps,
   });
+
+  // An unreviewed import never runs, however it reached here.
+  const unreviewed = unreviewedReason(runbook);
+  if (unreviewed !== undefined) {
+    deps.onProgress?.(unreviewed);
+    return { status: 'blocked', runbookId: runbook.id, at: runbook.steps[start]?.n ?? 1, index: start, steps };
+  }
 
   for (let index = start; index < runbook.steps.length; index += 1) {
     const step = runbook.steps[index] as RunbookStep;

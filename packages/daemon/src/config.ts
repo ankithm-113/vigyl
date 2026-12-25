@@ -1295,6 +1295,39 @@ export const VigylConfigSchema = z
       .strict()
       .prefault({}),
 
+    /**
+     * Part 3, features 129-130: the A2A endpoint (POST /a2a) and agent card
+     * (/.well-known/agent-card.json) on the API listener. Off by default and
+     * needs api.enabled too. public_url is what the card advertises (https,
+     * through your TLS proxy); without it no card is served. Optional: a
+     * config built in code needs no block.
+     */
+    a2a: z
+      .object({
+        enabled: z.boolean().default(false),
+        public_url: z.string().url().refine((value) => value.startsWith('https://'), 'a2a.public_url must be https').optional(),
+        name: z.string().min(1).max(64).optional(),
+        description: z.string().min(1).max(500).optional(),
+      })
+      .strict()
+      .optional(),
+
+    /**
+     * Part 3, feature 133: /handoff. repo is where incident hand-offs open an
+     * issue (owner/name); a CI hand-off uses its own repo. labels are the ones
+     * /handoff --label may use, the first being the default. time_limit_minutes
+     * is the delegation contract's: Vigyl stops watching for the PR after it.
+     */
+    handoff: z
+      .object({
+        repo: z.string().regex(new RegExp('^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$')).optional(),
+        labels: z.array(z.string().regex(new RegExp('^[A-Za-z0-9][A-Za-z0-9 ._-]{0,49}$'))).min(1).max(10).default(['claude-code', 'codex', 'copilot']),
+        time_limit_minutes: z.number().int().min(1).max(7 * 24 * 60).default(24 * 60),
+        cost_cap_usd: z.number().min(0).max(10_000).optional(),
+      })
+      .strict()
+      .optional(),
+
     analyze: AnalyzeConfigSchema.prefault({}),
 
     // Optional (not prefault): configs built in code predate it; readers use the schema defaults when absent.

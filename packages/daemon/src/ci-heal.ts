@@ -37,6 +37,7 @@ import { logger } from './logger';
 import { resultToText, toolGate, type McpCallResult, type McpTool } from './mcp-guy';
 import { classifyError } from './monitor';
 import type { UnvalidatedPatch } from './supervisor';
+import { fetchRepoGuidance, guidanceForModel } from './repo-guidance';
 
 const NL = String.fromCharCode(10);
 const BACKSLASH = String.fromCharCode(92);
@@ -530,7 +531,7 @@ export interface CiHub {
 
 /** The supervisor's patch path. Supervisor has it; tests fake it. */
 export interface CiPatcher {
-  generatePatch(errorContext: string, codeContext: string, workspaceRoot: string): Promise<UnvalidatedPatch | undefined>;
+  generatePatch(errorContext: string, codeContext: string, workspaceRoot: string, repoGuidance?: string): Promise<UnvalidatedPatch | undefined>;
 }
 
 export interface CiPlan {
@@ -970,11 +971,22 @@ export class CiHealer {
       return 'failed:The log does not point at a file Vigyl could read, so there is no fix to propose. ' + classification.reason;
     }
 
+    // Part 3, feature 131: the repo's AGENTS.md (CLAUDE.md, .cursorrules) at that commit, read-only.
+    // Fenced by generatePatch like the log; it decides nothing about the approval below.
+    const guidance = await fetchRepoGuidance(async (name) => {
+      const found = event.provider === 'github'
+        ? await this.read('get_file_content', { ...where, path: name, ref: sha })
+        : await this.read('gitlab_get_file', { ...where, path: name, ref: sha });
+      if (typeof found === 'string') return undefined;
+      const content = obj(resultJson(found)).content;
+      return typeof content === 'string' ? content : undefined;
+    });
     // The log goes to the model only through generatePatch, which fences it as untrusted data.
     const patch = await this.options.patcher.generatePatch(
       log,
       'File: ' + file + NL + original,
       'the root of the ' + event.provider + ' repository ' + event.repo + ' at commit ' + sha,
+      guidanceForModel(guidance),
     );
     if (patch === undefined) return 'failed:The model did not offer a fix it was confident in.';
     const patchPath = patch.filePath.split(BACKSLASH).join('/').replace(new RegExp('^[.]/'), '');
@@ -997,6 +1009,7 @@ export class CiHealer {
       '',
       '**Change:** ' + explanation,
       '',
+      ...(guidance?.testCommand === undefined ? [] : ['**Test with:** `' + guidance.testCommand.split('`').join('') + '` (from ' + (guidance.sources.test ?? 'AGENTS.md') + ')', '']),
       'A person approved opening this pull request. Review it before merging; Vigyl never merges.',
     ].join(NL);
     const files = [{ path: file, content: patch.contents }];

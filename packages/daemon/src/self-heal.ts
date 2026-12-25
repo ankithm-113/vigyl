@@ -20,6 +20,7 @@
  *
  * Overwritten files are backed up first, so a bad patch is recoverable.
  */
+import { guidanceForModel, readRepoGuidance } from './repo-guidance';
 import * as fs from 'fs';
 import * as path from 'path';
 import { logger } from './logger';
@@ -365,7 +366,9 @@ export class SelfHealingLoop {
     const errorText = context.rawLines.slice(-this.config.self_heal.context_lines).join('\n');
 
     try {
-      return await this.supervisor.generatePatch(errorText, code.text, this.config.workspace_root);
+      // Part 3, feature 131: the workspace's AGENTS.md (and CLAUDE.md, .cursorrules), fenced for the model.
+      const guidance = guidanceForModel(readRepoGuidance(this.config.workspace_root));
+      return await this.supervisor.generatePatch(errorText, code.text, this.config.workspace_root, guidance);
     } catch (err) {
       logger.warn('Patch generation failed', {
         reason: err instanceof Error ? err.message : String(err),
