@@ -32,6 +32,7 @@ import { TwoPersonConfigSchema } from './two-person';
 import { StepUpConfigSchema } from './step-up';
 import { SloConfigSchema } from './slo';
 import { HandoverConfigSchema, ImpactConfigSchema } from './team-process-config';
+import { PURCHASES_STRIPE_KEY_ENV, PurchasesConfigSchema } from './purchases-config';
 
 /**
  * Load .env into process.env.
@@ -1397,6 +1398,12 @@ export const VigylConfigSchema = z
       .strict()
       .optional(),
 
+    /**
+     * Part 3 feature 179: agent purchases. Off by default; every purchase
+     * needs the app's approval and there is no threshold (purchases-config.ts).
+     */
+    purchases: PurchasesConfigSchema.optional(),
+
     analyze: AnalyzeConfigSchema.prefault({}),
 
     // Optional (not prefault): configs built in code predate it; readers use the schema defaults when absent.
@@ -2029,6 +2036,18 @@ function applyEnvOverrides(base: Record<string, unknown>): Record<string, unknow
   if (Object.keys(statusUpdates).length > 0) {
     incidents['status_updates'] = statusUpdates;
     merged['incidents'] = incidents;
+  }
+
+  // Part 3 feature 179: the Stripe key that pays approved purchases is .env-only.
+  if (isRecord(base['purchases']) && isRecord(base['purchases']['stripe']) && 'secret_key' in base['purchases']['stripe']) {
+    throw new ConfigError(
+      'purchases.stripe.secret_key must not be in ' + CONFIG_FILENAME + '. ' +
+        'Remove it and put the key in .env as ' + PURCHASES_STRIPE_KEY_ENV + '.',
+    );
+  }
+  const purchaseKey = process.env[PURCHASES_STRIPE_KEY_ENV];
+  if (purchaseKey !== undefined && purchaseKey.trim() !== '' && isRecord(base['purchases']) && isRecord(base['purchases']['stripe'])) {
+    merged['purchases'] = { ...base['purchases'], stripe: { ...base['purchases']['stripe'], secret_key: purchaseKey.trim() } };
   }
 
   const workspace = process.env['VIGYL_WORKSPACE'];

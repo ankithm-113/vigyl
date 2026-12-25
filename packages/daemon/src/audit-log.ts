@@ -99,6 +99,8 @@ export const AUDIT_EVENT_TYPES = [
   // Part 3, features 135-140: tokens minted, passports issued or revoked, step-up
   // checks, TOTP enrolment and NHI revocations; detail.step says which.
   'agent_identity',
+  // Part 3 feature 179: an agent purchase; detail.step is requested, refused, approved, paid, failed, denied or expired.
+  'purchase',
 ] as const;
 
 export type AuditEventType = (typeof AUDIT_EVENT_TYPES)[number];

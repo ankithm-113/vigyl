@@ -1834,3 +1834,42 @@ export { runRedTeam, generateVariants, attacksFor, redTeamFailed, writeFinding, 
 export { createAgentProvider, routedProvider, shouldFallBack, abEligible, FALLBACK_KINDS } from './model-routing';
 export { TelemetryConfigSchema, TracesConfigSchema, RedTeamConfigSchema, type TelemetryConfig, type TracesConfig, type RedTeamConfig } from './observability-config';
 export { modelChainSpecs, resolveModelSpec } from './config';
+// Part 3 features 179-182: agent purchases, usage metering and packaged agents.
+export { PurchasesConfigSchema, defaultPurchasesConfig, PURCHASES_STRIPE_KEY_ENV, type PurchasesConfig, type Payee } from './purchases-config';
+export {
+  PurchaseService,
+  loadPurchases,
+  savePurchases,
+  setPurchaseBudget,
+  formatPurchases,
+  formatReceipt,
+  formatAmount,
+  parseAmount,
+  looksLikeCardNumber,
+  parsePurchaseCommand,
+  purchasesPath,
+  PURCHASES_FILENAME,
+  type PaymentProvider,
+  type PaymentOrder,
+  type PaymentOutcome,
+  type PurchaseRecord,
+  type PurchasesFile,
+  type PurchaseBudget,
+  type PurchaseRequestInput,
+} from './purchases';
+export { StripePurchaseProvider, purchaseProviderFor, paymentIntentBody } from './stripe-purchases';
+export { parsePaymentRequired, chooseRequirement, quoteToRequest, X402Provider, type X402Signer, type X402Quote } from './x402';
+export { meterUsage, signUsageReport, formatUsageReport, usageSigningInput, workspaceRef, isPeriod, type UsageMeterReport, type SignedUsageReport } from './usage-metering';
+export {
+  AgentPackageSchema,
+  parseAgentPackage,
+  packageDigest,
+  reviewProblem,
+  checkAgentPackage,
+  installAgentPackage,
+  installedPackages,
+  packagedAgentProblem,
+  describeAgentPackage,
+  AgentPackageError,
+  type AgentPackage,
+} from './agent-packages';

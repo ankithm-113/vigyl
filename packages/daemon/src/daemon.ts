@@ -150,6 +150,10 @@ import { configureLlmBudget, localReachable, LlmSpendLedger } from './llm-budget
 import { configureObservability, observeDenial, runObserved } from './agent-observe';
 import { createAgentProvider } from './model-routing';
 import { LlmUsageLedger } from './llm-usage';
+import { PurchaseService, parsePurchaseCommand, type PaymentProvider, type PurchaseCommand, type PurchaseRequestInput, type PurchaseRequestOutcome } from './purchases';
+import { defaultPurchasesConfig } from './purchases-config';
+import { purchaseProviderFor } from './stripe-purchases';
+import { packagedAgentProblem } from './agent-packages';
 import { OtlpHttpExporter, type SpanSink } from './telemetry';
 import { TraceStore } from './traces';
 import type { ClaimCheck } from './claims';
@@ -567,6 +571,8 @@ export class VigylDaemon {
   private readonly memory: ServerMemory;
   private readonly learner: ApprovalLearner;
   private readonly suggestionApprovals: ApprovalStore<PolicySuggestion>;
+  /** Part 3 feature 179: agent purchases, approved only from the app (purchases.ts). */
+  private readonly purchases: PurchaseService;
   private readonly reviewerLlm: LlmProvider | undefined;
   private readonly teamRoles: TeamRoles;
   /** Part 2 (97-100): login watch, bans, port/firewall/config drift and their approvals. */
@@ -689,6 +695,8 @@ export class VigylDaemon {
       reviewer?: LlmProvider;
       /** Part 2: the built-in health's command runner and platform; tests pass fakes. */
       health?: Pick<BuiltinHealthOptions, 'runner' | 'platform'>;
+      /** Part 3 feature 179: what pays an approved purchase; tests pass a fake. Default: purchases.provider. */
+      purchaseProvider?: PaymentProvider;
     } = {},
   ) {
     const stateDir = parts.stateDir ?? path.dirname(LOG_DIR);
@@ -710,6 +718,15 @@ export class VigylDaemon {
       chatDestructiveApproval: config.channels?.chat_destructive_approval === true,
     });
     this.approvals = new ApprovalStore(config.hitl.timeout_seconds);
+    // Part 3 feature 179: off by default; the provider is only ever called after the app's yes.
+    this.purchases = new PurchaseService({
+      config: () => this.config.purchases ?? defaultPurchasesConfig(),
+      stateDir: path.join(config.workspace_root, '.vigyl'),
+      provider: () => parts.purchaseProvider ?? purchaseProviderFor(this.config.purchases),
+      appApprovers: () => this.appApprovers(),
+      push: (card, requestedBy) => this.appRoute?.push(card, requestedBy),
+      audit: (input) => audit(this.auditState, input),
+    });
     this.toolApprovals = new ApprovalStore<McpToolCall>(
       config.hitl.timeout_seconds,
       (call) => `${call.tool} ${JSON.stringify(call.args)}`,
@@ -1167,7 +1184,7 @@ export class VigylDaemon {
     this.stopAlertTrigger?.();
     this.stopAlertTrigger = undefined;
     this.playbooks.clear();
-    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear() + this.suggestionApprovals.clear() + this.devWorkflow.clear();
+    const dropped = this.approvals.clear() + this.toolApprovals.clear() + this.ciHealer.clear() + this.runbooks.clear() + this.grantApprovals.clear() + this.scheduler.clear() + this.workflows.clear() + this.suggestionApprovals.clear() + this.devWorkflow.clear() + this.purchases.clear();
     await this.mcp.close();
     this.sessions.clearAll();
     // Nothing is running any more; the done flash timer must not outlive stop.
@@ -1360,6 +1377,13 @@ export class VigylDaemon {
     if (handoffCommand !== undefined) {
       if (options.unattended === true) return { status: 'rejected', reason: 'Scheduled jobs and workflows send plain requests, not slash commands.' };
       return this.handleHandoffCommand(handoffCommand, options);
+    }
+
+    // Part 3 feature 179: "/purchase ..." asks (the app approves), "/purchases" lists. Not charged, no model call.
+    const purchaseCommand = parsePurchaseCommand(userMessage);
+    if (purchaseCommand !== undefined) {
+      if (options.unattended === true) return { status: 'rejected', reason: 'Scheduled jobs and workflows send plain requests, not slash commands.' };
+      return this.handlePurchaseCommand(purchaseCommand, options);
     }
 
     // Month 15: "/grant ..." and "/grants". Not charged and never a model call.
@@ -1809,6 +1833,9 @@ export class VigylDaemon {
     // name that is not an agent name never runs (handleAgentRequest refuses it
     // before any tool call), so its stand-in id is never consulted.
     const agent = isAgentId('agent:custom.' + agentRequest.name) ? customAgentId(agentRequest.name) : 'agent:custom.invalid';
+    // Part 3 feature 182: a packaged agent runs only as the reviewed file that was installed.
+    const packaged = packagedAgentProblem(this.security.workspaceRoot, agentRequest.name);
+    if (packaged !== undefined) return { status: 'rejected', reason: packaged };
     const result = await handleAgentRequest(agentRequest, {
       workspaceRoot: this.security.workspaceRoot,
       configuredModel: resolveLlm(this.config).model,
@@ -2331,6 +2358,13 @@ export class VigylDaemon {
     options: HandleOptions,
   ): Promise<CommandResult> {
 
+    // Part 3 feature 179: a purchase. Its own store only lets a paired app device claim it.
+    const purchase = await this.purchases.approve(approvalId, options.owner);
+    if (purchase !== undefined) {
+      if (purchase.status === 'tool_result' && !purchase.isError) this.counts.approvalsGranted += 1;
+      return purchase;
+    }
+
     if (this.executor.isRunning) {
       return { status: 'busy', reason: 'A command is already running. Wait for it to finish.' };
     }
@@ -2499,6 +2533,11 @@ export class VigylDaemon {
   }
 
   private denyUnobserved(approvalId: string, options: HandleOptions): boolean {
+    // Part 3 feature 179: denying a purchase spends nothing.
+    if (this.purchases.deny(approvalId, options.owner)) {
+      this.counts.approvalsDenied += 1;
+      return true;
+    }
     if (this.ciHealer.deny(approvalId, options.owner)) {
       this.counts.approvalsDenied += 1;
       return true;
@@ -3003,6 +3042,30 @@ export class VigylDaemon {
       audit(this.auditState, { type: 'grant', actor: by, target: approval.id, outcome: 'failure', detail: { step: 'approved', reason } });
       return { status: 'rejected', reason };
     }
+  }
+
+  /**
+   * Part 3 feature 179: an agent asks to buy something. The answer is a
+   * refusal (off, no budget, over a cap, invalid) or the card that was sent
+   * to the app; nothing is paid until a paired app device approves it.
+   */
+  requestPurchase(input: PurchaseRequestInput, requestedBy: string): PurchaseRequestOutcome {
+    const outcome = this.purchases.request(input, requestedBy);
+    if (outcome.ok) this.counts.approvalsRequested += 1;
+    return outcome;
+  }
+
+  /** Part 3 feature 179: what /purchases shows, for the dashboard. */
+  purchasesView(): ReturnType<PurchaseService['list']> {
+    return this.purchases.list();
+  }
+
+  private handlePurchaseCommand(command: PurchaseCommand, options: HandleOptions): CommandResult {
+    if (command.kind === 'list') return this.purchases.command();
+    if (command.kind === 'usage') return { status: 'rejected', reason: command.message };
+    const outcome = this.requestPurchase(command.input, options.owner === undefined ? 'local' : String(options.owner));
+    if (!outcome.ok) return { status: 'rejected', reason: outcome.reason };
+    return { ...outcome.card, reasons: [...outcome.card.reasons, 'approve it in the Vigyl app; this chat cannot'] };
   }
 
   private denyGrant(approvalId: string, owner: ApprovalOwner | undefined): boolean {
