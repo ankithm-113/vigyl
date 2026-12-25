@@ -1011,7 +1011,7 @@ export class TelegramInterface {
    * teardown, the final canary promote) is refused here and goes to the app.
    */
   private installDevWorkflowCommands(): void {
-    for (const name of ['previews', 'freeze', 'canary', 'deps'] as const) {
+    for (const name of ['previews', 'freeze', 'canary', 'deps', 'rollout', 'llmapps'] as const) {
       this.bot.command(name, async (ctx) => {
         await ctx.replyWithChatAction('typing').catch(() => undefined);
         await this.runCommand(ctx, ('/' + name + ' ' + ctx.match.trim()).trim());
