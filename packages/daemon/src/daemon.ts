@@ -159,6 +159,7 @@ import { TeamManager } from './team';
 // Part 2, features 61-66: smarter agents.
 import { confidenceReasons, confidenceView, type ConfidenceView } from './confidence';
 import { ServerMemory, formatFacts, parseMemoryCommand, type MemoryCommand } from './server-memory';
+import { buildRepoGraph, formatSuspects, rankSuspects, type RepoGraph } from './repo-graph';
 import { LayeredMemory, chatSession, formatMemoryItems, parseNoteCommand, type NoteCommand } from './layered-memory';
 import { ApprovalLearner, applySuggestion, commandShape, type Decision, type DecisionSubject, type PolicySuggestion } from './approval-learning';
 import { opinionReasons, reviewPlan, type ReviewPlan, type SecondOpinion } from './second-opinion';
@@ -611,6 +612,11 @@ export class VigylDaemon {
     this.executor = parts.executor ?? new Executor(config);
     this.supervisor = parts.supervisor ?? new Supervisor(resolveLlm(config, 'supervisor'));
     this.selfHeal = new SelfHealingLoop(this.executor, this.supervisor, config);
+    // Part 3 feature 152: a failure the loop could not fix names the likely files and owners.
+    this.selfHeal.attachSuspects(async (lines) => {
+      const suspects = rankSuspects(await this.repoGraph(), { outputLines: lines, limit: 3 });
+      return suspects.length === 0 ? undefined : 'Likely files and owners (repo graph):' + String.fromCharCode(10) + formatSuspects(suspects);
+    });
     // A config built by hand (tests, embedders) may lack the section.
     this.channels = new ChannelRegistry(this, {
       chatDestructiveApproval: config.channels?.chat_destructive_approval === true,
@@ -1129,6 +1135,8 @@ export class VigylDaemon {
         actor: options.owner === undefined ? 'system' : String(options.owner),
         alerts: () => this.alerts.recent(),
         ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+        suspects: async (incident, outputLines) =>
+          rankSuspects(await this.repoGraph(), { outputLines, ...(incident.service === undefined ? {} : { service: incident.service }) }),
       });
       outcome = await runInvestigation(incident, deps, { enabled: settings.enabled, billing: this.billing });
     } catch (err) {
@@ -2210,6 +2218,22 @@ export class VigylDaemon {
     } catch {
       return undefined;
     }
+  }
+
+  private repoGraphCache: { at: number; graph: Promise<RepoGraph> } | undefined;
+
+  /** Feature 152: the workspace's repo graph, rebuilt at most every ten minutes. */
+  private repoGraph(): Promise<RepoGraph> {
+    const now = Date.now();
+    if (this.repoGraphCache === undefined || now - this.repoGraphCache.at > 600_000) {
+      const catalog = loadCatalog(this.config.workspace_root);
+      const graph = buildRepoGraph(this.config.workspace_root, catalog.ok ? { services: catalog.catalog.services.values() } : {});
+      this.repoGraphCache = { at: now, graph };
+      graph.catch(() => {
+        this.repoGraphCache = undefined;
+      });
+    }
+    return this.repoGraphCache.graph;
   }
 
   /** The caller's semantic memory: the server's with no memory.teams, else their team's or their own (feature 149). */

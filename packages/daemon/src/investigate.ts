@@ -40,6 +40,7 @@ import {
 } from './read-only';
 import { FENCE_CLOSE, FENCE_OPEN, fence } from './supervisor';
 import { compactText, compactionEnabled } from './compactor';
+import { formatSuspects, type Suspect } from './repo-graph';
 
 const NL = String.fromCharCode(10);
 const TAB = String.fromCharCode(9);
@@ -119,6 +120,8 @@ export interface InvestigationResult {
   durationMs: number;
   /** True when the total time limit stopped checks from running. */
   timedOut: boolean;
+  /** Part 3 feature 152: the likely files and their owners, from the repo graph. Not given to the model. */
+  suspects?: Suspect[];
 }
 
 /** Runs one allow-listed command. Default: a fresh Executor (PTY, sandbox, blocklist). */
@@ -139,6 +142,8 @@ export interface InvestigateDeps {
   health?: () => Promise<HealthMetrics | undefined>;
   logAnalysis?: (incident: IncidentInput) => Promise<string | undefined>;
   correlate?: (spikeAt: number, windowMin: number) => Promise<CorrelationResult>;
+  /** Part 3 feature 152: rank suspect files from the repo graph, given the check output. */
+  suspects?: (incident: IncidentInput, outputLines: readonly string[]) => Promise<Suspect[]>;
   settings?: Partial<InvestigateSettings>;
   /** Test seams in ms; otherwise the settings' seconds. */
   checkTimeoutMs?: number;
@@ -749,9 +754,19 @@ export async function investigate(rawIncident: IncidentInput, deps: InvestigateD
     refused: outcomes.filter((o) => o.status === 'refused').length,
     timedOut,
   });
+  let suspects: Suspect[] | undefined;
+  if (deps.suspects !== undefined) {
+    try {
+      const outputLines = withChecks.flatMap((h) => h.checks.flatMap((check) => check.output.split(NL)));
+      suspects = await deps.suspects(incident, [...incident.symptoms, ...outputLines]);
+    } catch {
+      suspects = undefined;
+    }
+  }
   return {
     incident,
     hypotheses: ranked,
+    ...(suspects === undefined || suspects.length === 0 ? {} : { suspects }),
     ...(correlation ? { correlation } : {}),
     evidence: { alerts: alerts.length, health: health !== undefined, logs: logs !== undefined, changes: correlation?.changes.length ?? 0 },
     durationMs: now() - started,
@@ -787,6 +802,7 @@ export function formatInvestigation(result: InvestigationResult): string {
   const skipped = result.correlation?.skipped ?? [];
   if (skipped.length > 0) lines.push('', `Skipped sources: ${skipped.map((s) => s.source).join(', ')}`);
   if (result.timedOut) lines.push('', 'Some checks did not run: the time limit was reached.');
+  if (result.suspects !== undefined && result.suspects.length > 0) lines.push('', 'Likely files and owners (repo graph):', formatSuspects(result.suspects));
   lines.push('', 'Investigation only reads; nothing was changed.');
   return lines.join(NL);
 }
