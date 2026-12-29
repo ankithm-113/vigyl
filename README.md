@@ -46,6 +46,8 @@ What works today:
   Helm ([docs/MCP-HELM.md](docs/MCP-HELM.md)), Terraform ([docs/MCP-TERRAFORM.md](docs/MCP-TERRAFORM.md))
   and Pulumi ([docs/MCP-PULUMI.md](docs/MCP-PULUMI.md)). Upgrades, applies and `pulumi up` run only a
   preview you approved. Not yet tested against real clusters or clouds.
+- **[Nomad](docs/MCP-NOMAD.md)** shows queued, running and failed allocations
+  by task group for one configured job (read-only).
 - **ArgoCD** (`vigyl-mcp-argocd`): application status, drift and history;
   sync and rollback only with approval ([docs/ARGOCD.md](docs/ARGOCD.md)).
   Not yet tested against a real ArgoCD.
