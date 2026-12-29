@@ -23,6 +23,7 @@ const CHANNEL_LABELS: Readonly<Record<string, string>> = {
   slack: 'Slack',
   discord: 'Discord',
   teams: 'Teams',
+  'google-chat': 'Google Chat',
 };
 
 export function channelLabel(id: string): string {

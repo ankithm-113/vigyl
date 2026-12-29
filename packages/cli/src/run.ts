@@ -19,6 +19,7 @@ import {
   type DashboardServer,
   DiscordChannel,
   TEAMS_MESSAGES_PATH,
+  GOOGLE_CHAT_PATH, googleChatFromEnv,
   TeamsChannel,
   OnCallStore,
   RelayClient,
@@ -344,6 +345,8 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       .register(new DiscordChannel(discordOptionsFromConfig(config.discord), daemon.channels.decider))
       .catch((err: unknown) => logger.error('Discord could not be registered', { reason: redactSecrets(String(err)) }));
   }
+  const googleChat = config.webhooks.enabled ? googleChatFromEnv(daemon.channels.decider) : undefined;
+  if (googleChat) await daemon.channels.register(googleChat);
   let teams: TeamsChannel | undefined;
   if (config.teams?.enabled === true) {
     teams = new TeamsChannel(teamsOptionsFromConfig(config.teams), daemon.channels.decider);
@@ -403,7 +406,10 @@ export async function runForeground(cwd: string = process.cwd()): Promise<number
       },
       // Month 12: github/gitlab webhooks feed CI heal (ci_heal.enabled), which asks in the private chats.
       ci: (input) => daemon.handleCiWebhook(input),
-      ...(teams === undefined ? {} : { routes: { [TEAMS_MESSAGES_PATH]: teams.handleHttp } }),
+      routes: {
+        ...(teams ? { [TEAMS_MESSAGES_PATH]: teams.handleHttp } : {}),
+        ...(googleChat ? { [GOOGLE_CHAT_PATH]: googleChat.handleHttp } : {}),
+      },
       rawRoutes,
     });
     if (webhooks === undefined) {

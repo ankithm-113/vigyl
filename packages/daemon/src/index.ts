@@ -370,6 +370,7 @@ export {
   type DecisionInput,
 } from './channels/policy';
 export { ChannelRegistry, type ChannelRegistryOptions } from './channels/registry';
+export { GOOGLE_CHAT_PATH, googleChatFromEnv, GoogleChatChannel } from './channels/google-chat';
 export { SlackChannel } from './channels/slack-adapter';
 export { TelegramChannel } from './channels/telegram';
 export {
